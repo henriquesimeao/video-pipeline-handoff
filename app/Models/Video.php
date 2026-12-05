@@ -114,6 +114,7 @@ final class Video extends Model
             'renderer' => Renderer::class,
             'status' => VideoStatus::class,
             'duration_ms' => 'integer',
+            'seo' => 'array',
             'published_at' => 'datetime',
         ];
     }
