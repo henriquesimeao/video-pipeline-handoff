@@ -10,14 +10,18 @@ T01 Docker + Laravel 13 + pacotes base
  └─ T02 Migrations, models, enums, factories e seeds da Fase 1           ┘
      ├─ T03 Filament: CRUD de canais, vozes, personagens, templates, preços   ┐ paralelo
      └─ T04 Importador: schema + regras + revisões + avisos (sem UI)          ┘
-         └─ T05 Filament: tela de import (upload e colar) e tela do roteiro
+         ├─ T03b Correções da revisão da T03 (decisão 44, excluídos)   ┐
+         ├─ T04b Correções da revisão da T04 (checksum, $ref cíclico)  ├ paralelo
+         └─ T05 Filament: tela de import e tela do roteiro             ┘
 ```
 
 | Tarefa | Status |
 |---|---|
-| T01 | concluída e revisada (commit na main) |
-| T01b | concluída e revisada (commit na main) |
-| T02 | concluída e revisada (merge na main) |
-| T03 | em execução (worktree `t03`) |
-| T04 | concluída e revisada (merge na main) |
-| T05 | especificada |
+| T01 | concluída e revisada |
+| T01b | concluída e revisada |
+| T02 | concluída e revisada |
+| T03 | concluída e revisada (correções na T03b) |
+| T04 | concluída e revisada (correções na T04b) |
+| T03b | em execução (worktree `t03b`) |
+| T04b | em execução (worktree `t04b`) |
+| T05 | em execução (worktree `t05`) |
