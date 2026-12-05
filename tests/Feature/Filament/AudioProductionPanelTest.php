@@ -47,6 +47,8 @@ beforeEach(function (): void {
     Event::fake([VideoAudioCompleted::class]);
     config()->set('services.elevenlabs.key', 'sk_test_panel');
     AudioFakes::price();
+    // A Pro account by default («Produzir» reads the plan); tests call fakeApi() again to change the answers.
+    AudioFakes::fakeApi();
     $this->actingAs(User::factory()->create());
 });
 
@@ -351,7 +353,7 @@ describe('«Créditos ElevenLabs» widget', function (): void {
     });
 
     it('says "indisponível" when the account cannot be read', function (): void {
-        Http::fake(['api.elevenlabs.io/*' => Http::response(['detail' => 'down'], 500)]);
+        AudioFakes::fakeApi(subscription: fn (): mixed => Http::response(['detail' => 'down'], 500));
 
         Livewire::test(ElevenLabsCreditsWidget::class)->assertSee('indisponível');
     });

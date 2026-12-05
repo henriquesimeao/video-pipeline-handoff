@@ -44,6 +44,8 @@ beforeEach(function (): void {
     Event::fake([VideoAudioCompleted::class]);
     config()->set('services.elevenlabs.key', 'sk_test_audio');
     AudioFakes::price();
+    // A Pro account by default («Produzir» reads the plan); tests call fakeApi() again to change the answers.
+    AudioFakes::fakeApi();
 });
 
 function production(): AudioProduction
@@ -180,6 +182,7 @@ describe('generation', function (): void {
                 'billed_credits' => mb_strlen($narrations['s002']),
                 'model_id' => 'eleven_multilingual_v2',
                 'reused_from_asset_id' => null,
+                'cost_ledger_id' => CostLedger::query()->where('pipeline_step_id', $steps[1]->getKey())->sole()->getKey(),
             ])
             ->and($alignment->meta)->toBe(['has_alignment' => true])
             ->and(Wav::durationMs((string) $disk->get($audio->path)))->toBe(500);
@@ -317,6 +320,7 @@ describe('budget gate (decision 59)', function (): void {
     it('suggests the projected total rounded up to the cent and refuses less', function (): void {
         Bus::fake();
         $video = production()->start(AudioFakes::revision());
+        stepOf($video, 's001')->forceFill(['status' => PipelineStepStatus::Paused, 'error' => PauseReason::Budget->prefix().' teste'])->save();
         $projected = app(VideoBudget::class)->check($video, '0')->projectedTotalUsd;
 
         expect(production()->suggestedLimit($video))->toBe(UsdFormat::ceilToCent($projected))
@@ -496,7 +500,7 @@ describe('retries', function (): void {
             ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(1);
     });
 
-    it('fails the step on an unexpected error without retrying', function (): void {
+    it('fails the step on an unexpected error without retrying, and ends normally so a chain goes on', function (): void {
         Bus::fake();
         $step = stepOf(production()->start(AudioFakes::revision()), 's001');
         AudioFakes::fakeApi(fn (): mixed => throw new RuntimeException('disk exploded'));
@@ -504,7 +508,7 @@ describe('retries', function (): void {
         $job = (new GenerateSceneAudio($step->getKey()))->withFakeQueueInteractions();
         $job->handle(app(SceneAudioGenerator::class));
 
-        $job->assertFailed();
+        $job->assertNotFailed()->assertNotReleased();
         expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
             ->and($step->error)->toContain('Erro inesperado');
     });

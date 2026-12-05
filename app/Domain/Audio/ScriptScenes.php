@@ -9,8 +9,9 @@ use App\Models\ScriptRevision;
 
 /**
  * Scenes of a script revision payload in script order, with the pause rule shared with the captions (T10):
- * before scene i > 0, `pause_section_change_ms` when its `section` differs from scene i−1's (a missing section
- * counts as its own value), else `pause_between_scenes_ms` (decision 55).
+ * before scene i > 0, `pause_section_change_ms` when its `section` differs from scene i−1's, else
+ * `pause_between_scenes_ms` (decision 55). A missing or null `section` is normalised to `''` (as the captions do),
+ * so a scene without section followed by one with `""` is not a section change.
  *
  * The payload was validated by the importer, so every scene has a `scene_id` and a non-empty `narration`;
  * entries without them are skipped.
@@ -48,7 +49,7 @@ final readonly class ScriptScenes
             $scenes[] = new ScriptScene(
                 index: count($scenes),
                 sceneId: $sceneId,
-                section: is_string($item['section'] ?? null) ? $item['section'] : null,
+                section: is_string($item['section'] ?? null) ? $item['section'] : '',
                 narration: $narration,
                 delivery: is_string($item['delivery'] ?? null) && $item['delivery'] !== '' ? $item['delivery'] : null,
             );
