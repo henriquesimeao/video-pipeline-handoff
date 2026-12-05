@@ -15,6 +15,8 @@ On a fresh clone:
 
 ```sh
 cp .env.example .env          # then set DB_PASSWORD and DB_ROOT_PASSWORD (compose refuses to start without them)
+# Also set RENDERER_TOKEN (compose refuses to start without it): e.g. `openssl rand -hex 32`. API keys (ELEVENLABS_API_KEY,
+# GEMINI_API_KEY) go only in .env, never in commits or chats.
 # Optional, before the first build: HOST_UID / HOST_GID in .env set the container user.
 # The `media` volume keeps the owner it was created with, so do not change them afterwards.
 docker compose up -d --build
