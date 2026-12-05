@@ -45,7 +45,7 @@ the `.ai/rules` directory and the skills it mentions do not exist here — ignor
 - English for code, tables, columns, JSON and enum values. Filament UI labels in pt_BR.
 - Files always as `disk` + `path` columns; never absolute paths in the database.
 - Enums as PHP backed enums in `app/Enums`, stored as strings.
-- `script_revisions` and `provider_prices` are immutable through Eloquent guards (decision 41): never use query-builder
+- `script_revisions`, `provider_prices`, `cost_ledger`, `budget_approvals` and `provider_quota_approvals` are immutable through Eloquent guards (decision 41): never use query-builder
   `update()`/`delete()` on them, nor `saveQuietly()`, `updateQuietly()`, `deleteQuietly()` or `Model::withoutEvents()`.
 - Prices and costs as `decimal` columns, handled as strings/BCMath, never floats.
 - Strict types (`declare(strict_types=1);`) in new PHP files. Final classes by default.

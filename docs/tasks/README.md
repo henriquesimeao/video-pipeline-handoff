@@ -41,11 +41,11 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 
 | Tarefa | Status |
 |---|---|
-| T04d | em execução |
-| T07 | em execução |
-| T08 | em execução |
-| T09 | a especificar (depois de T07 e T08) |
-| T10 | a especificar (depois de T08) |
+| T04d | revisada; rodada final na T04e (em execução) |
+| T07 | revisada; correções na T07b (em execução) |
+| T08 | revisada; correções na T08b (em execução) |
+| T09 | especificada; aguarda T07 e T08 integradas |
+| T10 | especificada; aguarda T07 e T08 integradas |
 
 ## Verificação de clone do zero (05/12/2026)
 
