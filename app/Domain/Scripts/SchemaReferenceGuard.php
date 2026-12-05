@@ -27,10 +27,8 @@ use stdClass;
  *
  * Subschemas under `$defs`/`definitions` are checked even when no `$ref` uses them: a cycle in an unused
  * definition is rejected on purpose, since the next edit of the template could start using it.
- *
- * Not final only so tests can spy on how often the importer calls it (once per template per import, decision 62).
  */
-class SchemaReferenceGuard
+final class SchemaReferenceGuard
 {
     /**
      * Subschemas a template may have. Real templates have dozens; a very long `$ref` chain (tens of thousands)
@@ -49,7 +47,16 @@ class SchemaReferenceGuard
      */
     public function problem(object|bool $schema): ?string
     {
-        return $this->analyse($schema)['problem'];
+        return $this->analyse(new SchemaDocument($schema))['problem'];
+    }
+
+    /**
+     * Same as {@see self::problem()}, reading the schema through a document the caller reuses afterwards (the
+     * importer shares it with {@see SchemaWorkBudget::workUsedIn()}).
+     */
+    public function problemIn(SchemaDocument $document): ?string
+    {
+        return $this->analyse($document)['problem'];
     }
 
     /**
@@ -60,12 +67,12 @@ class SchemaReferenceGuard
      */
     public function subschemas(object|bool $schema): array
     {
-        $analysis = $this->analyse($schema);
+        $document = new SchemaDocument($schema);
+        $analysis = $this->analyse($document);
         if ($analysis['problem'] !== null) {
             return [];
         }
 
-        $document = new SchemaDocument($schema);
         $subschemas = [];
 
         foreach (array_keys($analysis['edges']) as $pointer) {
@@ -84,7 +91,7 @@ class SchemaReferenceGuard
      */
     public function unresolvedReference(object|bool $schema): ?string
     {
-        $analysis = $this->analyse($schema);
+        $analysis = $this->analyse(new SchemaDocument($schema));
 
         return $analysis['problem'] === null ? $analysis['unresolved'] : null;
     }
@@ -92,9 +99,8 @@ class SchemaReferenceGuard
     /**
      * @return array{problem: ?string, unresolved: ?string, edges: array<string, list<string>>}
      */
-    private function analyse(object|bool $schema): array
+    private function analyse(SchemaDocument $document): array
     {
-        $document = new SchemaDocument($schema);
         $failed = static fn (string $problem): array => ['problem' => $problem, 'unresolved' => null, 'edges' => []];
 
         $treeProblem = $document->treeProblem();

@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use App\Domain\Scripts\SchemaDocument;
+use App\Domain\Scripts\SchemaReferenceGuard;
 use App\Domain\Scripts\SchemaWorkBudget;
 
 /**
@@ -38,31 +40,31 @@ it('counts the root and each subschema applied to the data', function (string $s
     expect(schemaWork($schema, $data))->toBe($expected);
 })->with([
     'root only' => ['{"type": "object"}', '{"a": 1}', 1],
-    'properties present in the data' => ['{"properties": {"a": {"type": "string"}, "b": {"type": "string"}}}', '{"a": "x"}', 2],
-    'additionalProperties only for unchecked properties, plus 4 properties × 1 pattern' => [
+    'properties: its keys, then the ones present in the data' => ['{"properties": {"a": {"type": "string"}, "b": {"type": "string"}}}', '{"a": "x"}', 1 + 2 + 1],
+    'additionalProperties only for unchecked properties, plus 4 properties × 1 pattern and the loop' => [
         '{"properties": {"a": true}, "patternProperties": {"^x": true}, "additionalProperties": {"type": "string"}}',
         '{"a": 1, "x1": 2, "b": 3, "c": 4}',
-        5 + 4,
+        1 + 1 + 4 + 4 + 4,
     ],
-    'propertyNames for every name' => ['{"propertyNames": {"maxLength": 3}}', '{"a": 1, "b": 2}', 3],
-    'dependentSchemas only when the property is present, with its required name' => [
+    'propertyNames for every name' => ['{"propertyNames": {"maxLength": 3}}', '{"a": 1, "b": 2}', 1 + 2 + 2],
+    'dependentSchemas: its keys, then the present ones with their required name' => [
         '{"dependentSchemas": {"a": {"required": ["b"]}, "z": {"required": ["b"]}}}',
         '{"a": 1}',
-        2 + 1,
+        1 + 2 + 1 + 1,
     ],
-    'prefixItems, then items for the rest' => ['{"prefixItems": [true, true], "items": {"type": "string"}}', '[1, 2, 3, 4]', 5],
-    'contains for every item' => ['{"contains": {"type": "string"}}', '[1, 2, 3]', 4],
+    'prefixItems, then items for the rest' => ['{"prefixItems": [true, true], "items": {"type": "string"}}', '[1, 2, 3, 4]', 1 + 4 + 4],
+    'contains for every item' => ['{"contains": {"type": "string"}}', '[1, 2, 3]', 1 + 3 + 3],
     'all branches of anyOf and if/then/else' => ['{"anyOf": [true, true], "if": true, "then": true, "else": true}', '1', 6],
-    '$ref and its target' => ['{"$defs": {"s": {"type": "string"}}, "properties": {"a": {"$ref": "#/$defs/s"}}}', '{"a": "x"}', 3],
+    '$ref and its target' => ['{"$defs": {"s": {"type": "string"}}, "properties": {"a": {"$ref": "#/$defs/s"}}}', '{"a": "x"}', 1 + 1 + 2],
     'draft-07 ignores keywords next to $ref' => [
         '{"$schema": "http://json-schema.org/draft-07/schema#", "definitions": {"s": true}, "properties": {"a": {"$ref": "#/definitions/s", "allOf": [true, true], "enum": [1, 2, 3]}}}',
         '{"a": 1}',
-        3,
+        1 + 1 + 2,
     ],
     'draft 2020-12 applies keywords next to $ref' => [
         '{"$defs": {"s": true}, "properties": {"a": {"$ref": "#/$defs/s", "allOf": [true, true]}}}',
         '{"a": 1}',
-        5,
+        1 + 1 + 4,
     ],
 ]);
 
@@ -74,23 +76,23 @@ describe('keyword costs (decision 62)', function (): void {
         'uniqueItems on an odd count' => ['{"uniqueItems": true}', '[1, 2, 3]', 1 + 3],
         'uniqueItems: false costs nothing' => ['{"uniqueItems": false}', '[1, 2, 3, 4, 5]', 1],
         'uniqueItems only on lists' => ['{"uniqueItems": true}', '{"a": 1, "b": 2}', 1],
-        'patternProperties: properties × patterns, even without a match' => [
+        'patternProperties: properties × patterns, even without a match, plus the loop' => [
             '{"patternProperties": {"^x": true, "^y": true, "^z": true}}',
             '{"a": 1, "b": 2}',
-            1 + 6,
+            1 + 6 + 2,
         ],
         'patternProperties only on objects' => ['{"patternProperties": {"^x": true}}', '[1, 2]', 1],
         'enum: its entries, on any value' => ['{"enum": [1, 2, 3, "a"]}', '"a"', 1 + 4],
         'const: 1' => ['{"const": {"a": [1, 2, 3]}}', '{"a": [1, 2, 3]}', 1 + 1],
         'required: its names, on objects' => ['{"required": ["a", "b", "c"]}', '{"a": 1}', 1 + 3],
         'required ignored on other values' => ['{"required": ["a", "b", "c"]}', '"a"', 1],
-        'dependentRequired: every name listed' => ['{"dependentRequired": {"a": ["b", "c"], "z": ["y"]}}', '{"a": 1}', 1 + 3],
+        'dependentRequired: its keys and every name listed' => ['{"dependentRequired": {"a": ["b", "c"], "z": ["y"]}}', '{"a": 1}', 1 + 2 + 3],
         'draft-07 dependencies in list form' => [
             '{"$schema": "http://json-schema.org/draft-07/schema#", "dependencies": {"a": ["b", "c"]}}',
             '{"a": 1}',
-            1 + 2,
+            1 + 1 + 2,
         ],
-        'every application pays its keywords' => ['{"items": {"enum": [1, 2]}}', '[1, 2, 1]', 1 + 3 * (1 + 2)],
+        'every application pays its keywords' => ['{"items": {"enum": [1, 2]}}', '[1, 2, 1]', 1 + 3 + 3 * (1 + 2)],
     ]);
 
     it('rejects uniqueItems over 25 000 numbers fast', function (): void {
@@ -139,10 +141,11 @@ it('stops as soon as a schema applies itself twice per data level (review H2)', 
     'properties and a matching patternProperties, 30 nested objects' => [DOUBLING_PROPERTIES_SCHEMA, nestedParams(30, 'c')],
 ]);
 
-it('counts 2^(d+2) − 3 units for the doubling schema over d nested lists', function (): void {
-    // Root, `properties.t`, then each level: `n`, its two `allOf` branches, and through each branch the
-    // `items` schema and its `$ref` back to `n`.
-    expect(schemaWork(DOUBLING_ITEMS_SCHEMA, nestedParams(14)))->toBe(2 ** 16 - 3);
+it('counts 5·2^d − 4 units for the doubling schema over d nested lists', function (): void {
+    // Root and its one `properties` key, `properties.t`, then each level: `n`, its two `allOf` branches, and
+    // through each branch the loop over the (single) item, the `items` schema and its `$ref` back to `n`.
+    // The innermost list is empty, so its branches loop over nothing.
+    expect(schemaWork(DOUBLING_ITEMS_SCHEMA, nestedParams(14)))->toBe(5 * 2 ** 14 - 4);
 });
 
 it('stays far below the limit for a realistic binary tree', function (): void {
@@ -159,15 +162,16 @@ it('stays far below the limit for a realistic binary tree', function (): void {
     $schema = '{"$defs": {"node": {"type": "object", "required": ["value"], "properties": {"value": {"type": "string"},
         "left": {"$ref": "#/$defs/node"}, "right": {"$ref": "#/$defs/node"}}}}, "$ref": "#/$defs/node"}';
 
-    // 6 levels = 63 nodes: each node is reached through a `$ref`, plus its `value`, plus its `required` name.
-    expect(schemaWork($schema, (string) json_encode($tree(6))))->toBe(1 + 63 + 62 + 63 + 63);
+    // 6 levels = 63 nodes: each node is reached through a `$ref` (62 of them through `left`/`right`), plus its
+    // `value`, its `required` name and the 3 keys of `properties`.
+    expect(schemaWork($schema, (string) json_encode($tree(6))))->toBe(1 + 63 + 62 + 63 + 63 + 3 * 63);
 });
 
 it('honours the remaining budget', function (): void {
     $schema = '{"properties": {"a": true, "b": true}}';
 
-    expect(schemaWork($schema, '{"a": 1, "b": 2}', 2))->toBeNull()
-        ->and(schemaWork($schema, '{"a": 1, "b": 2}', 3))->toBe(3)
+    expect(schemaWork($schema, '{"a": 1, "b": 2}', 4))->toBeNull()
+        ->and(schemaWork($schema, '{"a": 1, "b": 2}', 5))->toBe(5)
         ->and(schemaWork($schema, '{"a": 1, "b": 2}', 0))->toBeNull();
 });
 
@@ -176,6 +180,65 @@ it('keeps no state between calls', function (): void {
     $schema = json_decode('{"patternProperties": {"^a": true}}');
     $data = json_decode('{"a": 1, "b": 2}');
 
-    expect($budget->workUsed($schema, $data, 100))->toBe(1 + 2 + 1)
-        ->and($budget->workUsed($schema, $data, 100))->toBe(1 + 2 + 1);
+    // Root, 2 properties × 1 pattern, the loop over 2 properties, the match of "a".
+    expect($budget->workUsed($schema, $data, 100))->toBe(1 + 2 + 2 + 1)
+        ->and($budget->workUsed($schema, $data, 100))->toBe(1 + 2 + 2 + 1);
+});
+
+it('gives the same count through a shared document, call after call', function (): void {
+    $budget = new SchemaWorkBudget;
+    $document = new SchemaDocument(json_decode(DOUBLING_ITEMS_SCHEMA));
+    $data = json_decode(nestedParams(10));
+
+    expect($budget->workUsedIn($document, $data, 1_000_000))->toBe(5 * 2 ** 10 - 4)
+        ->and($budget->workUsedIn($document, $data, 1_000_000))->toBe(5 * 2 ** 10 - 4);
+});
+
+describe('loops over the data (review M1, M3)', function (): void {
+    it('loops only when a keyword targets the properties or items', function (string $schema, string $data, int $expected): void {
+        expect(schemaWork($schema, $data))->toBe($expected);
+    })->with([
+        'no keyword for the properties: no loop' => ['{"type": "object", "minProperties": 1}', '{"a": 1, "b": 2, "c": 3}', 1],
+        'no keyword for the items: no loop' => ['{"type": "array", "minItems": 1}', '[1, 2, 3]', 1],
+        'only prefixItems: the leading items' => ['{"prefixItems": [true, true]}', '[1, 2, 3, 4, 5]', 1 + 2 + 2],
+        'only items as a list (draft-07): the leading items' => [
+            '{"$schema": "http://json-schema.org/draft-07/schema#", "items": [true]}',
+            '[1, 2, 3]',
+            1 + 1 + 1,
+        ],
+        'only properties: its keys, not the data' => ['{"properties": {"a": true}}', '{"a": 1, "b": 2, "c": 3}', 1 + 1 + 1],
+    ]);
+
+    it('handles a doubling allOf (~8 000 applications) over 100 000 properties fast', function (array $leaf, ?int $expected): void {
+        // 11 levels of `allOf: [{"$ref": next}, {"$ref": next}]`: 2^13 − 3 = 8 189 applications to the same
+        // value, just within the guard's limit of 10 000. With a leaf that loops over the properties, each of
+        // the 2 048 leaves costs 100 000; without one, nothing loops (before, every application looped).
+        $defs = ['l11' => $leaf];
+        for ($level = 10; $level >= 0; $level--) {
+            $next = '#/$defs/l'.($level + 1);
+            $defs["l{$level}"] = ['allOf' => [['$ref' => $next], ['$ref' => $next]]];
+        }
+        $schema = (string) json_encode(['$defs' => $defs, '$ref' => '#/$defs/l0']);
+        $data = (string) json_encode(array_fill_keys(array_map(fn (int $i): string => "p{$i}", range(1, 100_000)), 1));
+
+        expect((new SchemaReferenceGuard)->problem(json_decode($schema)))->toBeNull();
+
+        $started = hrtime(true);
+
+        expect(schemaWork($schema, $data, 1_000_000))->toBe($expected)
+            ->and((hrtime(true) - $started) / 1e9)->toBeLessThan(2.0);
+    })->with([
+        'leaf looping over the properties: rejected' => [['additionalProperties' => ['type' => 'integer']], null],
+        'leaf without property keywords: root + 8 189 applications' => [['minProperties' => 1], 1 + 8189],
+    ]);
+
+    it('rejects items with 1 999 properties over 99 000 empty objects fast', function (): void {
+        $properties = array_fill_keys(array_map(fn (int $i): string => "p{$i}", range(1, 1999)), ['type' => 'string']);
+        $schema = (string) json_encode(['items' => ['properties' => $properties]]);
+        $data = '['.implode(',', array_fill(0, 99_000, '{}')).']';
+        $started = hrtime(true);
+
+        expect(schemaWork($schema, $data, 1_000_000))->toBeNull()
+            ->and((hrtime(true) - $started) / 1e9)->toBeLessThan(2.0);
+    });
 });

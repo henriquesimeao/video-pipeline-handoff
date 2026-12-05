@@ -9,6 +9,7 @@ use App\Models\Character;
 use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\Template;
+use Closure;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
@@ -23,9 +24,14 @@ use Throwable;
  * Imports an approved script (JSON, contract `docs/contracts/script.schema.v1.json`) as a new script or as a
  * new revision of an existing one.
  *
- * Stages: parse → schema → business rules (errors) → warnings → persist. Each stage collects all of its issues
- * and the import stops after the first stage with errors; nothing is persisted unless there are no errors.
- * Business rules: decisions 25, 26, 34, 35 and 36.
+ * Stages: parse (including the size caps of decision 65) → schema → business rules (errors) → warnings →
+ * persist. Each stage collects all of its issues and the import stops after the first stage with errors;
+ * nothing is persisted unless there are no errors. Business rules: decisions 25, 26, 34, 35 and 36.
+ *
+ * Template params (decisions 46, 47, 62 and 65): each template is decoded, guarded and compiled once per
+ * import; one work budget covers every scene; while the budget walk and Opis run, `pcre.backtrack_limit` is
+ * lowered to 10 000, so a template `pattern` that would backtrack more fails to match: the value is reported
+ * invalid (Opis' behaviour for a failed `preg_match`) instead of taking seconds.
  */
 final class ScriptImporter
 {
@@ -64,8 +70,25 @@ final class ScriptImporter
         'maxItems' => 'schema_max_items',
     ];
 
-    /** Default of `pipeline.template_schema.max_applications`: work units per import (decisions 47 and 62). */
-    private const int DEFAULT_MAX_WORK_UNITS = 100_000;
+    /** Default of `pipeline.template_schema.max_applications`: work units per import (decisions 47, 62 and 65). */
+    private const int DEFAULT_MAX_WORK_UNITS = 1_000_000;
+
+    /**
+     * Size caps checked right after parsing, before the contract (decision 65): `uniqueItems` without
+     * `maxItems` in contract v1 compares every pair, so a huge list would make the contract validation slow.
+     * Field label → [JSON path of the list, with `*` for every index of a parent list; maximum items].
+     *
+     * @var array<string, array{list<string>, int}>
+     */
+    private const array MAX_ITEMS = [
+        'scenes' => [['scenes'], 1000],
+        'seo.tags' => [['seo', 'tags'], 100],
+        'source_ids' => [['scenes', '*', 'source_ids'], 50],
+        'scene_ids' => [['shorts', '*', 'scene_ids'], 200],
+    ];
+
+    /** `pcre.backtrack_limit` while template params are validated (walker and Opis, decision 65). */
+    private const string TEMPLATE_BACKTRACK_LIMIT = '10000';
 
     public function __construct(
         private readonly JsonSchemaValidator $validator,
@@ -96,6 +119,11 @@ final class ScriptImporter
 
         /** @var array<string, mixed> $data */
         $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+
+        $errors = $this->tooManyItems($document, $data);
+        if ($errors !== []) {
+            return ImportResult::failed($errors);
+        }
 
         // `1e400` decodes to INF, which the checksum cannot encode and the schema cannot compare.
         $errors = $this->nonFiniteNumbers($document, [], $data);
@@ -140,6 +168,68 @@ final class ScriptImporter
 
             return ImportResult::failed([$this->importConflict($data)]);
         }
+    }
+
+    /**
+     * One `too_many_items` error per list over its cap ({@see self::MAX_ITEMS}). Only JSON lists count; any other
+     * type is left to the contract.
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<ImportIssue>
+     */
+    private function tooManyItems(stdClass $document, array $data): array
+    {
+        $errors = [];
+
+        foreach (self::MAX_ITEMS as $field => [$path, $max]) {
+            foreach ($this->listsAt($document, $path, []) as [$listPath, $count]) {
+                if ($count > $max) {
+                    $errors[] = $this->issue(
+                        'too_many_items',
+                        sprintf('«%s» tem %d itens; o máximo é %d.', $field, $count, $max),
+                        $listPath,
+                        $data,
+                    );
+                }
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * Lists found at `$path` (`*` = every index of a list), with their concrete path and item count.
+     *
+     * @param  list<string>  $path
+     * @param  list<string|int>  $prefix
+     * @return list<array{list<string|int>, int}>
+     */
+    private function listsAt(mixed $value, array $path, array $prefix): array
+    {
+        if ($path === []) {
+            return is_array($value) ? [[$prefix, count($value)]] : [];
+        }
+
+        $segment = array_shift($path);
+
+        if ($segment === '*') {
+            if (! is_array($value)) {
+                return [];
+            }
+
+            $found = [];
+            foreach ($value as $index => $item) {
+                array_push($found, ...$this->listsAt($item, $path, [...$prefix, (int) $index]));
+            }
+
+            return $found;
+        }
+
+        if (! $value instanceof stdClass || ! property_exists($value, $segment)) {
+            return [];
+        }
+
+        return $this->listsAt($value->{$segment}, $path, [...$prefix, $segment]);
     }
 
     /**
@@ -414,7 +504,8 @@ final class ScriptImporter
      *
      * One work budget covers every scene of the import (decision 62): when it runs out, the scene where it ran
      * out gets one issue and the params of the remaining scenes are not validated. Each template's schema is
-     * decoded and checked by the reference guard once per import; the budget still walks every scene's params.
+     * decoded, checked by the reference guard and compiled by Opis once per import (decisions 62 and 65); the
+     * budget still walks every scene's params.
      *
      * @param  array<string, mixed>  $data
      * @return list<ImportIssue>
@@ -424,7 +515,7 @@ final class ScriptImporter
         $errors = [];
         /** @var array<string, Template|null> $templates */
         $templates = [];
-        /** @var array<string, stdClass|bool|ImportIssue> $schemas template key → usable schema, or why it is not */
+        /** @var array<string, CompiledTemplateSchema|ImportIssue> $schemas template key → schema prepared for this import, or why it is not usable */
         $schemas = [];
         $limit = $this->maxWorkUnits();
         $remaining = $limit;
@@ -453,10 +544,10 @@ final class ScriptImporter
             }
 
             $paramsPath = ['scenes', $sceneIndex, 'visual', 'params'];
-            $schema = $schemas[$key] ??= $this->usableSchema($template);
+            $compiled = $schemas[$key] ??= $this->compileTemplate($template);
 
-            if ($schema instanceof ImportIssue) {
-                $errors[] = $this->issue($schema->code, $schema->message, $paramsPath, $data);
+            if ($compiled instanceof ImportIssue) {
+                $errors[] = $this->issue($compiled->code, $compiled->message, $paramsPath, $data);
 
                 continue;
             }
@@ -468,7 +559,7 @@ final class ScriptImporter
             $params = data_get($document, ['scenes', $sceneIndex, 'visual', 'params']) ?? new stdClass;
 
             // Without cycles, a schema can still apply itself several times per level of the data (decisions 47, 62).
-            $used = $this->workBudget->workUsed($schema, $params, $remaining);
+            $used = $this->withTemplateRegexLimit(fn (): ?int => $this->workBudget->workUsedIn($compiled->document, $params, $remaining));
             if ($used === null) {
                 $exhausted = true;
                 $errors[] = $this->issue(
@@ -486,7 +577,7 @@ final class ScriptImporter
 
             $remaining -= $used;
 
-            foreach ($this->validateParams($template, $schema, $params) as $violation) {
+            foreach ($this->validateParams($template, $compiled, $params) as $violation) {
                 if ($violation instanceof ImportIssue) {
                     $errors[] = $this->issue($violation->code, $violation->message, $paramsPath, $data);
 
@@ -507,9 +598,11 @@ final class ScriptImporter
 
     /**
      * The template's schema decoded from the stored JSON text (objects, never the array cast, which would turn
-     * `{}` into `[]`), once the reference guard accepted it; otherwise the `invalid_template_schema` issue.
+     * `{}` into `[]`) and prepared for this import once the reference guard accepted it: one document and one
+     * Opis validator, shared by every scene using the template (decision 65). Otherwise the
+     * `invalid_template_schema` issue.
      */
-    private function usableSchema(Template $template): stdClass|bool|ImportIssue
+    private function compileTemplate(Template $template): CompiledTemplateSchema|ImportIssue
     {
         $raw = $template->getRawOriginal('params_schema');
         $schema = is_string($raw) ? json_decode($raw, false) : null;
@@ -518,13 +611,15 @@ final class ScriptImporter
             return $this->invalidTemplateSchema($template, 'o schema deve ser um objeto JSON');
         }
 
+        $document = new SchemaDocument($schema);
+
         // Opis recurses forever on `$ref` cycles and dies with an uncatchable out-of-memory error.
-        $referenceProblem = $this->referenceGuard->problem($schema);
+        $referenceProblem = $this->referenceGuard->problemIn($document);
         if ($referenceProblem !== null) {
             return $this->invalidTemplateSchema($template, $referenceProblem);
         }
 
-        return $schema;
+        return new CompiledTemplateSchema($document, $this->validator->newOpisValidator());
     }
 
     /**
@@ -532,10 +627,10 @@ final class ScriptImporter
      *
      * @return list<SchemaViolation|ImportIssue>
      */
-    private function validateParams(Template $template, object|bool $schema, mixed $params): array
+    private function validateParams(Template $template, CompiledTemplateSchema $compiled, mixed $params): array
     {
         try {
-            return $this->validator->validate($params, $schema);
+            return $this->withTemplateRegexLimit(fn (): array => $this->validator->validate($params, $compiled->schema(), $compiled->opis));
         } catch (SchemaException $exception) {
             return [$this->invalidTemplateSchema($template, $exception->getMessage())];
         } catch (Throwable $exception) {
@@ -543,6 +638,28 @@ final class ScriptImporter
             report($exception);
 
             return [$this->invalidTemplateSchema($template, 'o schema não pôde ser aplicado')];
+        }
+    }
+
+    /**
+     * Runs `$callback` with `pcre.backtrack_limit` lowered to {@see self::TEMPLATE_BACKTRACK_LIMIT}, restoring
+     * the previous value afterwards, also when it throws (decision 65).
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $callback
+     * @return T
+     */
+    private function withTemplateRegexLimit(Closure $callback): mixed
+    {
+        $previous = ini_set('pcre.backtrack_limit', self::TEMPLATE_BACKTRACK_LIMIT);
+
+        try {
+            return $callback();
+        } finally {
+            if ($previous !== false) {
+                ini_set('pcre.backtrack_limit', $previous);
+            }
         }
     }
 

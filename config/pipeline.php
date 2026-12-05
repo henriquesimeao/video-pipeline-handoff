@@ -28,13 +28,14 @@ return [
     |--------------------------------------------------------------------------
     |
     | Before validating visual.params against a template's params_schema, the
-    | importer counts the schema applications the validation needs on the
-    | actual params and rejects the scene above this limit (decision 47).
+    | importer counts the work units the validation needs on the actual params
+    | of all scenes and rejects the import above this limit (decisions 47, 62
+    | and 65).
     |
     */
 
     'template_schema' => [
-        'max_applications' => 100_000,
+        'max_applications' => 1_000_000,
     ],
 
 ];

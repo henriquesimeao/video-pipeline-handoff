@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 use App\Domain\Scripts\ImportIssue;
 use App\Domain\Scripts\ImportResult;
-use App\Domain\Scripts\SchemaReferenceGuard;
+use App\Domain\Scripts\JsonSchemaValidator;
+use App\Domain\Scripts\SchemaDocument;
 use App\Models\Channel;
 use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\Template;
-use Mockery\MockInterface;
+use Opis\JsonSchema\Parsers\SchemaParser;
+use Tests\Support\CountingSchemaParser;
+use Tests\Support\ParseCounter;
 use Tests\Support\ScriptFixtures;
 
 /*
@@ -116,29 +119,45 @@ describe('work budget on the actual params (review H2, decision 47)', function (
             ->and($result->errors)->toBe([]);
     });
 
-    it('costs the example 13 work units and reads the limit from config', function (): void {
-        // s002 (timeline): root + 2 params + 2 required names = 5; s003 and s004 (labeled_diagram):
-        // root + 2 params + 1 required name = 4 each.
-        config(['pipeline.template_schema.max_applications' => 12]);
+    it('costs the example 25 work units and reads the limit from config', function (): void {
+        // s002 (timeline): root + 2 keys of properties + 2 required names + loop over 2 params (because of
+        // additionalProperties) + 2 params = 9; s003 and s004 (labeled_diagram): root + 2 keys + 1 required
+        // name + loop over 2 params + 2 params = 8 each.
+        config(['pipeline.template_schema.max_applications' => 24]);
 
         $result = importScript(ScriptFixtures::exampleJson());
 
         expect(issueCodes($result))->toBe(['invalid_template_params'])
             ->and($result->errors[0]->sceneId)->toBe('s004')
-            ->and($result->errors[0]->message)->toContain('limite de 12 unidades de trabalho por import');
+            ->and($result->errors[0]->message)->toContain('limite de 24 unidades de trabalho por import');
 
-        config(['pipeline.template_schema.max_applications' => 13]);
+        config(['pipeline.template_schema.max_applications' => 25]);
 
         expect(importScript(ScriptFixtures::exampleJson())->ok)->toBeTrue();
     });
+
+    it('shares the counter between two template keys', function (): void {
+        // s002 (timeline) uses 9 units; s003 (labeled_diagram) needs 8 more.
+        config(['pipeline.template_schema.max_applications' => 16]);
+
+        $result = importScript(ScriptFixtures::exampleJson());
+
+        expect(issueCodes($result))->toBe(['invalid_template_params'])
+            ->and($result->errors[0]->sceneId)->toBe('s003');
+
+        // With 17 units, s002 and s003 fit and s004 (labeled_diagram again) runs out.
+        config(['pipeline.template_schema.max_applications' => 17]);
+
+        expect(importScript(ScriptFixtures::exampleJson())->errors[0]->sceneId)->toBe('s004');
+    });
 });
 
-const BUDGET_EXHAUSTED_MESSAGE = 'Os parâmetros de template deste roteiro exigem validação cara demais no total (limite de 100.000 unidades de trabalho por import); simplifique os templates ou os parâmetros.';
+const BUDGET_EXHAUSTED_MESSAGE = 'Os parâmetros de template deste roteiro exigem validação cara demais no total (limite de 1.000.000 unidades de trabalho por import); simplifique os templates ou os parâmetros.';
 
 const DOUBLING_TEMPLATE_SCHEMA = '{"$defs": {"n": {"allOf": [{"items": {"$ref": "#/$defs/n"}}, {"items": {"$ref": "#/$defs/n"}}]}}, "properties": {"t": {"$ref": "#/$defs/n"}}}';
 
-/** Work units of {@see DOUBLING_TEMPLATE_SCHEMA} over 14 nested lists: 2^16 − 3 (see the unit test). */
-const DOUBLING_14_LEVELS_UNITS = 65_533;
+/** Work units of {@see DOUBLING_TEMPLATE_SCHEMA} over 14 nested lists: 5·2^14 − 4 (see the unit test). */
+const DOUBLING_14_LEVELS_UNITS = 81_916;
 
 /**
  * The example with its scenes replaced by `$count` copies of scene s002 (timeline template), each with `$params`,
@@ -174,10 +193,10 @@ describe('one work budget for the whole import (decision 62)', function (): void
 
         $result = importScript($json);
 
-        // s000 uses 65 533 of the 100 000 units; s001 needs another 65 533.
+        // Each scene uses 81 916 units: s000…s011 use 982 992 of the 1 000 000; s012 needs another 81 916.
         expect((hrtime(true) - $started) / 1e9)->toBeLessThan(5.0)
             ->and(array_map(fn (ImportIssue $issue): array => [$issue->code, $issue->path, $issue->sceneId, $issue->message], $result->errors))
-            ->toBe([['invalid_template_params', '/scenes/1/visual/params', 's001', BUDGET_EXHAUSTED_MESSAGE]]);
+            ->toBe([['invalid_template_params', '/scenes/12/visual/params', 's012', BUDGET_EXHAUSTED_MESSAGE]]);
         assertNothingImported();
     });
 
@@ -203,9 +222,10 @@ describe('one work budget for the whole import (decision 62)', function (): void
 
     it('stops validating the params of the scenes after the one where the budget ran out', function (): void {
         channelTimeline('{"type": "object", "required": ["year"], "properties": {"year": {"type": "string"}}}');
-        config(['pipeline.template_schema.max_applications' => 7]);
+        config(['pipeline.template_schema.max_applications' => 11]);
 
-        // Each scene costs 3 (root, year, one required name); its params are invalid (year is a number).
+        // Each scene costs 4 (root, one key of properties, year, one required name); its params are invalid
+        // (year is a number). s000 and s001 use 8 units; s002 needs 4 more.
         $result = importScript(scenesWithParams(5, ['year' => 1853]));
 
         expect(array_map(fn (ImportIssue $issue): array => [$issue->code, $issue->sceneId], $result->errors))->toBe([
@@ -213,30 +233,38 @@ describe('one work budget for the whole import (decision 62)', function (): void
             ['invalid_template_params', 's001'],
             ['invalid_template_params', 's002'],
         ])
-            ->and($result->errors[2]->message)->toContain('limite de 7 unidades de trabalho por import')
+            ->and($result->errors[2]->message)->toContain('limite de 11 unidades de trabalho por import')
             ->and($result->errors[0]->path)->toBe('/scenes/0/visual/params/year');
     });
 
-    it('decodes and guards a template used by 200 scenes once', function (): void {
-        $this->partialMock(SchemaReferenceGuard::class, function (MockInterface $guard): void {
-            $guard->shouldReceive('problem')->once()->passthru();
-        });
+    it('decodes, guards and compiles a template used by 200 scenes once', function (): void {
+        $counter = new ParseCounter;
+        app()->instance(JsonSchemaValidator::class, new JsonSchemaValidator(fn (): SchemaParser => new CountingSchemaParser($counter)));
+        $params = ['year' => '1853', 'label' => 'Otis'];
 
-        $result = importScript(scenesWithParams(200, ['year' => '1853', 'label' => 'Otis']));
+        $documents = SchemaDocument::createdCount();
+        expect(importScript(scenesWithParams(1, $params))->ok)->toBeTrue()
+            ->and(SchemaDocument::createdCount() - $documents)->toBe(1);
+        $parsesForOneScene = $counter->templateParses();
 
-        expect($result->ok)->toBeTrue();
+        $counter->roots = [];
+        $documents = SchemaDocument::createdCount();
+
+        expect(importScript(scenesWithParams(200, $params))->ok)->toBeTrue()
+            ->and(SchemaDocument::createdCount() - $documents)->toBe(1)
+            ->and($counter->templateParses())->toBe($parsesForOneScene)
+            ->and($parsesForOneScene)->toBeGreaterThan(0);
     });
 
     it('reports a bad template schema on every scene using it, guarding it once', function (): void {
         channelTimeline('{"$ref": "#"}');
-        $this->partialMock(SchemaReferenceGuard::class, function (MockInterface $guard): void {
-            $guard->shouldReceive('problem')->once()->passthru();
-        });
+        $documents = SchemaDocument::createdCount();
 
         $result = importScript(scenesWithParams(3, ['year' => '1853', 'label' => 'Otis']));
 
         expect(issueCodes($result))->toBe(array_fill(0, 3, 'invalid_template_schema'))
-            ->and(array_map(fn (ImportIssue $issue): ?string => $issue->sceneId, $result->errors))->toBe(['s000', 's001', 's002']);
+            ->and(array_map(fn (ImportIssue $issue): ?string => $issue->sceneId, $result->errors))->toBe(['s000', 's001', 's002'])
+            ->and(SchemaDocument::createdCount() - $documents)->toBe(1);
     });
 });
 

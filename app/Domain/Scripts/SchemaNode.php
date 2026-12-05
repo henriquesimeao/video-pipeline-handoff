@@ -32,6 +32,8 @@ final readonly class SchemaNode
      * @param  int  $requiredCount  names in `required`
      * @param  int  $dependentRequiredCount  names listed in `dependentRequired` (and in the list form of
      *                                       `dependencies` before draft 2019-09)
+     * @param  int  $objectKeyCount  keys of `properties`, `dependentSchemas`, `dependentRequired` and
+     *                               `dependencies` (each as the object's draft applies it)
      */
     public function __construct(
         public bool $hasRef,
@@ -58,7 +60,35 @@ final readonly class SchemaNode
         public bool $hasConst = false,
         public int $requiredCount = 0,
         public int $dependentRequiredCount = 0,
+        public int $objectKeyCount = 0,
     ) {}
+
+    /**
+     * Whether Opis loops over every property of an object value for this node (`patternProperties`,
+     * `additionalProperties`, `unevaluatedProperties`, `propertyNames`). With only `properties`, Opis loops
+     * over the schema's keys instead.
+     */
+    public function loopsOverProperties(): bool
+    {
+        return $this->patternProperties !== []
+            || $this->additionalProperties !== null
+            || $this->unevaluatedProperties !== null
+            || $this->propertyNames !== null;
+    }
+
+    /**
+     * How many items of a list of `$count` items this node applies subschemas to: all of them with `items`,
+     * `additionalItems`, `contains` or `unevaluatedItems`, only the leading ones with just `prefixItems` or
+     * `items` as a list, none otherwise.
+     */
+    public function itemsToVisit(int $count): int
+    {
+        if ($this->items !== null || $this->additionalItems !== null || $this->contains !== null || $this->unevaluatedItems !== null) {
+            return $count;
+        }
+
+        return min($count, max(count($this->prefixItems), count($this->tupleItems)));
+    }
 
     /**
      * Pointers of the subschemas applied to the same value, except the `$ref` targets.
