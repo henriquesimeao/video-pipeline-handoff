@@ -1,0 +1,61 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Audio\ElevenLabs;
+
+use Carbon\CarbonImmutable;
+
+/**
+ * Account usage from `GET /v1/user/subscription` (decision 61: the real quota is the account's, including
+ * usage outside this system). Credits = characters for TTS.
+ */
+final readonly class Subscription
+{
+    /**
+     * @param  int|'unlimited'|null  $maxCreditLimitExtension
+     */
+    public function __construct(
+        public int $characterCount,
+        public int $characterLimit,
+        public ?CarbonImmutable $resetsAt,
+        public ?string $tier,
+        public ?string $status,
+        public bool $canExtendCharacterLimit,
+        public int|string|null $maxCreditLimitExtension,
+    ) {}
+
+    /**
+     * @throws ElevenLabsServerError when `character_count` or `character_limit` is missing
+     */
+    public static function fromApi(mixed $data): self
+    {
+        $count = is_array($data) ? ($data['character_count'] ?? null) : null;
+        $limit = is_array($data) ? ($data['character_limit'] ?? null) : null;
+
+        if (! is_array($data) || ! is_int($count) || ! is_int($limit)) {
+            throw ElevenLabsServerError::withoutStatus('invalid_response', 'subscription without character_count/character_limit.');
+        }
+
+        $reset = $data['next_character_count_reset_unix'] ?? null;
+        $extension = $data['max_credit_limit_extension'] ?? null;
+
+        return new self(
+            characterCount: $count,
+            characterLimit: $limit,
+            resetsAt: is_int($reset) ? CarbonImmutable::createFromTimestampUTC($reset) : null,
+            tier: is_string($data['tier'] ?? null) ? $data['tier'] : null,
+            status: is_string($data['status'] ?? null) ? $data['status'] : null,
+            canExtendCharacterLimit: ($data['can_extend_character_limit'] ?? false) === true,
+            maxCreditLimitExtension: is_int($extension) || $extension === 'unlimited' ? $extension : null,
+        );
+    }
+
+    /**
+     * Credits left in the current cycle (never negative).
+     */
+    public function remaining(): int
+    {
+        return max(0, $this->characterLimit - $this->characterCount);
+    }
+}
