@@ -17,6 +17,8 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
 /**
  * Approved script. Its `id` is the `script_id` the skill sends back when importing a new revision.
  * The content lives in immutable {@see ScriptRevision} rows; `current_revision` is the latest number.
+ *
+ * @property ScriptFormat $format
  */
 #[Fillable([
     'channel_id',

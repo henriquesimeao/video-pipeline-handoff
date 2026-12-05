@@ -2,6 +2,9 @@
 
 declare(strict_types=1);
 
+use App\Domain\Scripts\ImportIssue;
+use App\Domain\Scripts\ImportResult;
+use App\Domain\Scripts\ScriptImporter;
 use Tests\TestCase;
 
 /*
@@ -57,3 +60,23 @@ expect()->extend('toBeJsonEquivalentTo', function (array $expected) {
 
     return $this;
 });
+
+/**
+ * Runs the script importer (T04) on a JSON text.
+ */
+function importScript(string $json): ImportResult
+{
+    return app(ScriptImporter::class)->import($json);
+}
+
+/**
+ * Codes of the errors (or warnings) of an import result, in order.
+ *
+ * @return list<string>
+ */
+function issueCodes(ImportResult $result, string $kind = 'errors'): array
+{
+    $issues = $kind === 'warnings' ? $result->warnings : $result->errors;
+
+    return array_map(static fn (ImportIssue $issue): string => $issue->code, $issues);
+}
