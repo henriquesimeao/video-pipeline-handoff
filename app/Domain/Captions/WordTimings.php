@@ -12,11 +12,14 @@ namespace App\Domain\Captions;
  * and its end the end of its last one.
  *
  * Character times come from {@see SceneAlignmentFile::timingSource()}:
- * - exact, when the timed characters are `text_sent`: the first `tag_prefix_length` characters (the audio tag
- *   prefix, decision 52) are skipped and the rest maps one to one to the narration; also exact when the timed
- *   characters are the narration itself;
- * - approximate (`estimated`), when they differ (e.g. `normalized_alignment` spells numbers out): each narration
- *   character takes the time of the timed character at the same relative position;
+ * - exact, when the non-whitespace code points of the timed items equal the narration's, in order (whitespace
+ *   differences are ignored: double spaces, newlines, non-breaking spaces). The timed items that spell the audio tag
+ *   prefix (the first `tag_prefix_length` characters of `text_sent`, decision 52) are skipped first; a timed item
+ *   with several code points (`👋🏽`) gives its times to all of them;
+ * - approximate (`estimated`), when they differ (e.g. `normalized_alignment` spells numbers out): narration
+ *   character i of n covers the timed items from ⌊i·m/n⌋ to ⌊(i+1)·m/n⌋ − 1 (at least one) of the m items after the
+ *   prefix; a word starts at the first item of its first character and ends at the last item of its last character,
+ *   so the last character of the narration ends with the last timed item;
  * - estimated, when the file has no timings: the words are spread over `duration_ms` in proportion to their length.
  *
  * Times are clamped so that, within a scene, every word ends at or after its start, starts at or after the previous
@@ -33,29 +36,55 @@ final class WordTimings
     {
         $characters = mb_str_split($scene->narration);
         $spans = self::wordSpans($characters);
+        $source = $scene->timingSource();
 
         if ($spans === []) {
             return [];
         }
 
-        $source = $scene->timingSource();
-        $mapping = $source === null ? null : self::characterMapping($scene, $source, count($characters));
-
-        if ($source === null || $mapping === null) {
+        if ($source === null) {
             return self::distribute($scene, $spans);
         }
 
-        [$offset, $exact] = $mapping;
+        $prefixItems = self::prefixItemCount($scene, $source);
+        $exact = null;
+
+        foreach (array_unique([$prefixItems ?? 0, 0]) as $firstItem) {
+            $exact ??= self::exactMapping($characters, $source, $firstItem);
+        }
+
+        if ($exact !== null) {
+            return self::words($scene, $source, $spans, static fn (int $first, int $last): array => [$exact[$first], $exact[$last]], false);
+        }
+
+        $offset = $prefixItems ?? 0;
         $available = $source->count() - $offset;
+        $length = count($characters);
+
+        if ($available <= 0) {
+            return self::distribute($scene, $spans);
+        }
+
+        return self::words($scene, $source, $spans, static fn (int $first, int $last): array => [
+            $offset + intdiv($first * $available, $length),
+            $offset + max(intdiv($last * $available, $length), intdiv(($last + 1) * $available, $length) - 1),
+        ], true);
+    }
+
+    /**
+     * @param  list<array{int, int, string}>  $spans
+     * @param  callable(int, int): array{int, int}  $items  first and last timed item of a word, from its first and last narration character
+     * @return list<Word>
+     */
+    private static function words(SceneAlignmentFile $scene, CharacterAlignment $source, array $spans, callable $items, bool $estimated): array
+    {
         $words = [];
         $previousEnd = 0;
 
         foreach ($spans as [$first, $last, $text]) {
-            $startIndex = $exact ? $offset + $first : $offset + intdiv($first * $available, count($characters));
-            $endIndex = $exact ? $offset + $last : $offset + intdiv($last * $available, count($characters));
-
-            [$start, $end] = self::clamp($source->startsMs[$startIndex], $source->endsMs[$endIndex], $previousEnd, $scene->durationMs);
-            $words[] = new Word($scene->sceneId, $text, $start, $end, ! $exact);
+            [$startItem, $endItem] = $items($first, $last);
+            [$start, $end] = self::clamp($source->startsMs[$startItem], $source->endsMs[$endItem], $previousEnd, $scene->durationMs);
+            $words[] = new Word($scene->sceneId, $text, $start, $end, $estimated);
             $previousEnd = $end;
         }
 
@@ -74,7 +103,7 @@ final class WordTimings
         $start = null;
 
         foreach ($characters as $index => $character) {
-            $isSpace = preg_match(self::WHITESPACE, $character) === 1;
+            $isSpace = self::isWhitespace($character);
 
             if (! $isSpace && $start === null) {
                 $start = $index;
@@ -94,29 +123,66 @@ final class WordTimings
     }
 
     /**
-     * Index of the timed character of the narration's first character, and whether the mapping is one to one.
-     * Null when there is no timed character to map to.
-     *
-     * @return array{int, bool}|null
+     * Number of timed items that spell the tag prefix exactly (0 without prefix); null when the timed items do not
+     * start with it (e.g. the timings cover the narration only).
      */
-    private static function characterMapping(SceneAlignmentFile $scene, CharacterAlignment $source, int $narrationLength): ?array
+    private static function prefixItemCount(SceneAlignmentFile $scene, CharacterAlignment $source): ?int
     {
-        $timed = $source->text();
-        $oneCharacterEach = mb_strlen($timed) === $source->count();
+        if ($scene->tagPrefixLength === 0) {
+            return 0;
+        }
+
         $prefix = mb_substr($scene->textSent, 0, $scene->tagPrefixLength);
+        $spelled = '';
 
-        if ($oneCharacterEach && $timed === $scene->textSent
-            && mb_substr($scene->textSent, $scene->tagPrefixLength) === $scene->narration) {
-            return [$scene->tagPrefixLength, true];
+        foreach ($source->characters as $index => $item) {
+            $spelled .= $item;
+            $length = mb_strlen($spelled);
+
+            if ($length >= $scene->tagPrefixLength) {
+                return $length === $scene->tagPrefixLength && $spelled === $prefix ? $index + 1 : null;
+            }
         }
 
-        if ($oneCharacterEach && $timed === $scene->narration) {
-            return [0, true];
+        return null;
+    }
+
+    /**
+     * Timed item of every non-whitespace narration character, when the non-whitespace code points of the items
+     * from `$firstItem` on equal the narration's; null otherwise.
+     *
+     * @param  list<string>  $characters  narration code points
+     * @return array<int, int>|null
+     */
+    private static function exactMapping(array $characters, CharacterAlignment $source, int $firstItem): ?array
+    {
+        $timed = [];
+
+        for ($item = $firstItem; $item < $source->count(); $item++) {
+            foreach (mb_str_split($source->characters[$item]) as $codePoint) {
+                if (! self::isWhitespace($codePoint)) {
+                    $timed[] = [$codePoint, $item];
+                }
+            }
         }
 
-        $offset = $prefix !== '' && $oneCharacterEach && str_starts_with($timed, $prefix) ? $scene->tagPrefixLength : 0;
+        $mapping = [];
+        $next = 0;
 
-        return $source->count() - $offset > 0 && $narrationLength > 0 ? [$offset, false] : null;
+        foreach ($characters as $index => $character) {
+            if (self::isWhitespace($character)) {
+                continue;
+            }
+
+            if (! isset($timed[$next]) || $timed[$next][0] !== $character) {
+                return null;
+            }
+
+            $mapping[$index] = $timed[$next][1];
+            $next++;
+        }
+
+        return $next === count($timed) ? $mapping : null;
     }
 
     /**
@@ -160,5 +226,10 @@ final class WordTimings
         }
 
         return [$start, $end];
+    }
+
+    private static function isWhitespace(string $character): bool
+    {
+        return preg_match(self::WHITESPACE, $character) === 1;
     }
 }

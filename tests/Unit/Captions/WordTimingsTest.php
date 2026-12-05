@@ -71,12 +71,86 @@ it('falls back to normalized_alignment, by relative position, as estimated', fun
 
     $words = WordTimings::fromScene(sceneFrom($file));
 
-    // 13 narration characters over 28 timed ones: character i takes timed character ⌊i × 28 / 13⌋.
+    // 13 narration characters over 28 timed ones: character i covers timed ⌊i × 28 / 13⌋ to ⌊(i + 1) × 28 / 13⌋ − 1.
     expect(wordRows($words))->toBe([
-        ['In', 0, 300],     // chars 0–1 → timed 0–2
-        ['1854,', 600, 1600], // chars 3–7 → timed 6–15
-        ['Otis', 1900, 2600], // chars 9–12 → timed 19–25
+        ['In', 0, 400],        // chars 0–1 → timed 0–3
+        ['1854,', 600, 1700],  // chars 3–7 → timed 6–16
+        ['Otis', 1900, 2800],  // chars 9–12 → timed 19–27: the last character ends with the last timed one
     ])->and(array_unique(array_map(fn (Word $word): bool => $word->estimated, $words)))->toBe([true]);
+});
+
+it('ends the last word with the last timed character on the approximate path', function (string $narration, string $timed): void {
+    $file = AlignmentFixtures::file('s001', $narration, prefix: '[calm] ', durationMs: 60_000, timedAs: null);
+    $file['alignment'] = AlignmentFixtures::evenTimings(mb_str_split('[calm] '.$timed), 100);
+
+    $words = WordTimings::fromScene(sceneFrom($file));
+
+    expect($words[array_key_last($words)]->endMs)->toBe(mb_strlen('[calm] '.$timed) * 100)
+        ->and($words[0]->startMs)->toBe(700) // the 7 prefix characters are skipped
+        ->and($words[0]->estimated)->toBeTrue();
+})->with([
+    'more timed characters' => ['Built in 1854.', 'Built in eighteen fifty-four.'],
+    'fewer timed characters' => ['Doctor Smith arrived.', 'Dr Smith arrived.'],
+]);
+
+it('maps a multibyte tag and narration exactly, with a multi-code-point item', function (): void {
+    $prefix = '[sussurrando — calmo] ';
+    $narration = 'Ação 👋🏽 número 1854.';
+    // ElevenLabs gives "👋🏽" (two code points) as one item.
+    $items = [...mb_str_split($prefix), 'A', 'ç', 'ã', 'o', ' ', '👋🏽', ' ', ...mb_str_split('número 1854.')];
+    $file = AlignmentFixtures::file('s001', $narration, prefix: $prefix, durationMs: 60_000);
+    $file['alignment'] = AlignmentFixtures::evenTimings($items, 100);
+
+    $words = WordTimings::fromScene(sceneFrom($file));
+
+    // The prefix has 22 characters (items 0–21); "Ação" is items 22–25, "👋🏽" item 27, "número" 29–34, "1854." 36–40.
+    expect(wordRows($words))->toBe([
+        ['Ação', 2_200, 2_600],
+        ['👋🏽', 2_700, 2_800],
+        ['número', 2_900, 3_500],
+        ['1854.', 3_600, 4_100],
+    ])->and(array_unique(array_map(fn (Word $word): bool => $word->estimated, $words)))->toBe([false]);
+});
+
+it('maps exactly when only the whitespace differs', function (string $narration, string $timedNarration): void {
+    $file = AlignmentFixtures::file('s001', $narration, prefix: '[warm] ', durationMs: 60_000);
+    $file['alignment'] = AlignmentFixtures::evenTimings(mb_str_split('[warm] '.$timedNarration), 100);
+
+    $words = WordTimings::fromScene(sceneFrom($file));
+
+    expect(array_column(wordRows($words), 0))->toBe(['Hi', 'there,', 'friend.'])
+        ->and($words[0]->startMs)->toBe(700 + 100 * (mb_strlen($timedNarration) - mb_strlen(ltrim($timedNarration))))
+        ->and(array_unique(array_map(fn (Word $word): bool => $word->estimated, $words)))->toBe([false]);
+})->with([
+    'double spaces in the timings' => ['Hi there, friend.', 'Hi  there,  friend.'],
+    'newline and tab in the narration' => ["Hi\nthere,\tfriend.", 'Hi there, friend.'],
+    'non-breaking space in the timings' => ['Hi there, friend.', "Hi\u{00A0}there, friend."],
+    'leading and trailing spaces' => ['  Hi there, friend.  ', ' Hi there, friend. '],
+]);
+
+it('treats an empty alignment as missing', function (): void {
+    $file = AlignmentFixtures::file('s001', 'Hi there', durationMs: 1_000, timedAs: 'normalized_alignment');
+    $file['alignment'] = ['characters' => [], 'character_start_times_seconds' => [], 'character_end_times_seconds' => []];
+    $fromNormalized = WordTimings::fromScene(sceneFrom($file));
+
+    $file['normalized_alignment'] = $file['alignment'];
+    $spread = WordTimings::fromScene(sceneFrom($file));
+
+    expect(wordRows($fromNormalized))->toBe([['Hi', 0, 100], ['there', 150, 400]])
+        ->and($fromNormalized[0]->estimated)->toBeFalse()
+        ->and(wordRows($spread))->toBe([['Hi', 0, 285], ['there', 285, 1_000]])
+        ->and($spread[0]->estimated)->toBeTrue();
+});
+
+it('clamps negative times and times beyond the scene', function (): void {
+    $file = AlignmentFixtures::file('s001', 'ab cd', durationMs: 1_000);
+    $file['alignment'] = [
+        'characters' => mb_str_split('ab cd'),
+        'character_start_times_seconds' => [-0.5, -0.2, 0.3, 0.4, 2.0],
+        'character_end_times_seconds' => [-0.1, 0.2, 0.4, 0.5, 1e12],
+    ];
+
+    expect(wordRows(WordTimings::fromScene(sceneFrom($file))))->toBe([['ab', 0, 200], ['cd', 400, 1_000]]);
 });
 
 it('spreads the words over the duration when there are no timings', function (): void {

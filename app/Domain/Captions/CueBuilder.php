@@ -14,13 +14,17 @@ namespace App\Domain\Captions;
  * - would not fit in {@see self::MAX_LINES} lines of {@see self::MAX_LINE_CHARS} characters.
  * A cue also ends after a word ending a sentence (`.`, `!`, `?`, `…`) and, once the cue text is over
  * {@see self::SOFT_BREAK_CHARS} characters, after a word ending a clause (`,`, `;`, `:`); closing quotes and
- * brackets after the mark are allowed (`“Why?”`).
+ * brackets after the mark are allowed (`“Why?”`). Lengths count graphemes (`👋🏽` and `é` written as `e` + accent are
+ * one character each).
  *
  * A cue longer than one line is split on the space that leaves both lines closest in length. A single word that is
  * too long or too slow becomes a cue on its own (words are never cut).
  *
  * A cue shorter than {@see self::MIN_DURATION_MS} is extended into the gap that follows it, never past the start of
- * the next cue (nor past `$timelineEndMs` for the last one, when given).
+ * the next cue (nor past `$timelineEndMs` for the last one, when given). A cue that still has no duration (its words
+ * have no time and the next cue, or the end of the timeline, starts right there) is dropped and its words are merged
+ * into the previous cue (into the next one when it is the first); a lone cue with no duration and nothing to merge
+ * into lasts {@see self::MIN_DURATION_MS}.
  */
 final class CueBuilder
 {
@@ -46,6 +50,79 @@ final class CueBuilder
      */
     public static function build(array $words, ?int $timelineEndMs = null): array
     {
+        $groups = self::group($words);
+        $entries = [];
+
+        foreach ($groups as $index => $group) {
+            $start = $group[0]->startMs;
+            $end = $group[array_key_last($group)]->endMs;
+
+            if ($end - $start < self::MIN_DURATION_MS) {
+                $limit = isset($groups[$index + 1]) ? $groups[$index + 1][0]->startMs : ($timelineEndMs ?? PHP_INT_MAX);
+                $end = max($end, min($start + self::MIN_DURATION_MS, $limit));
+            }
+
+            $entries[] = ['words' => $group, 'start' => $start, 'end' => $end];
+        }
+
+        return array_map(static fn (array $entry): Cue => new Cue(
+            $entry['words'][0]->sceneId,
+            $entry['start'],
+            $entry['end'],
+            self::layout($entry['words']) ?? [self::text($entry['words'])],
+        ), self::mergeEmptyCues($entries));
+    }
+
+    /**
+     * Lines of the words: one line when it fits, else the most balanced split in two lines; null when the words do
+     * not fit. A single word always fits.
+     *
+     * @param  non-empty-list<Word>  $words
+     * @return list<string>|null
+     */
+    public static function layout(array $words): ?array
+    {
+        $text = self::text($words);
+
+        if (count($words) === 1 || self::length($text) <= self::MAX_LINE_CHARS) {
+            return [$text];
+        }
+
+        $best = null;
+        $bestDifference = PHP_INT_MAX;
+
+        for ($split = 1; $split < count($words); $split++) {
+            $first = self::text(array_slice($words, 0, $split));
+            $second = self::text(array_slice($words, $split));
+            $firstLength = self::length($first);
+            $secondLength = self::length($second);
+
+            if ($firstLength <= self::MAX_LINE_CHARS && $secondLength <= self::MAX_LINE_CHARS
+                && abs($firstLength - $secondLength) < $bestDifference) {
+                $best = [$first, $second];
+                $bestDifference = abs($firstLength - $secondLength);
+            }
+        }
+
+        return $best;
+    }
+
+    /**
+     * Visible length of a text, in graphemes.
+     */
+    public static function length(string $text): int
+    {
+        $length = grapheme_strlen($text);
+
+        return is_int($length) ? $length : mb_strlen($text);
+    }
+
+    /**
+     * @param  list<Word>  $words
+     * @return list<non-empty-list<Word>>
+     */
+    private static function group(array $words): array
+    {
         $groups = [];
         $current = [];
 
@@ -67,48 +144,52 @@ final class CueBuilder
             $groups[] = $current;
         }
 
-        $cues = array_map(static fn (array $group): Cue => new Cue(
-            $group[0]->sceneId,
-            $group[0]->startMs,
-            $group[array_key_last($group)]->endMs,
-            self::layout($group) ?? [self::text($group)],
-        ), $groups);
-
-        return self::extendShortCues($cues, $timelineEndMs);
+        return $groups;
     }
 
     /**
-     * Lines of the words: one line when it fits, else the most balanced split in two lines; null when the words do
-     * not fit. A single word always fits.
+     * Drops cues with no duration, merging their words into the previous cue (or the next one when there is no
+     * previous cue).
      *
-     * @param  non-empty-list<Word>  $words
-     * @return list<string>|null
+     * @param  list<array{words: non-empty-list<Word>, start: int, end: int}>  $entries
+     * @return list<array{words: non-empty-list<Word>, start: int, end: int}>
      */
-    public static function layout(array $words): ?array
+    private static function mergeEmptyCues(array $entries): array
     {
-        $text = self::text($words);
+        $result = [];
+        $carried = null;
 
-        if (count($words) === 1 || mb_strlen($text) <= self::MAX_LINE_CHARS) {
-            return [$text];
-        }
-
-        $best = null;
-        $bestDifference = PHP_INT_MAX;
-
-        for ($split = 1; $split < count($words); $split++) {
-            $first = self::text(array_slice($words, 0, $split));
-            $second = self::text(array_slice($words, $split));
-            $firstLength = mb_strlen($first);
-            $secondLength = mb_strlen($second);
-
-            if ($firstLength <= self::MAX_LINE_CHARS && $secondLength <= self::MAX_LINE_CHARS
-                && abs($firstLength - $secondLength) < $bestDifference) {
-                $best = [$first, $second];
-                $bestDifference = abs($firstLength - $secondLength);
+        foreach ($entries as $entry) {
+            if ($carried !== null) {
+                $entry = ['words' => [...$carried['words'], ...$entry['words']], 'start' => $carried['start'], 'end' => $entry['end']];
+                $carried = null;
             }
+
+            if ($entry['end'] > $entry['start']) {
+                $result[] = $entry;
+
+                continue;
+            }
+
+            if ($result === []) {
+                $carried = $entry;
+
+                continue;
+            }
+
+            $previous = array_pop($result);
+            $result[] = [
+                'words' => [...$previous['words'], ...$entry['words']],
+                'start' => $previous['start'],
+                'end' => max($previous['end'], $entry['end']),
+            ];
         }
 
-        return $best;
+        if ($carried !== null) {
+            $result[] = [...$carried, 'end' => $carried['start'] + self::MIN_DURATION_MS];
+        }
+
+        return $result;
     }
 
     /**
@@ -133,25 +214,7 @@ final class CueBuilder
             return true;
         }
 
-        return preg_match(self::CLAUSE_END, $last->text) === 1 && mb_strlen(self::text($current)) > self::SOFT_BREAK_CHARS;
-    }
-
-    /**
-     * @param  list<Cue>  $cues
-     * @return list<Cue>
-     */
-    private static function extendShortCues(array $cues, ?int $timelineEndMs): array
-    {
-        foreach ($cues as $index => $cue) {
-            if ($cue->endMs - $cue->startMs >= self::MIN_DURATION_MS) {
-                continue;
-            }
-
-            $limit = isset($cues[$index + 1]) ? $cues[$index + 1]->startMs : ($timelineEndMs ?? PHP_INT_MAX);
-            $cues[$index] = $cue->withEnd(max($cue->endMs, min($cue->startMs + self::MIN_DURATION_MS, $limit)));
-        }
-
-        return $cues;
+        return preg_match(self::CLAUSE_END, $last->text) === 1 && self::length(self::text($current)) > self::SOFT_BREAK_CHARS;
     }
 
     /**

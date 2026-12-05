@@ -88,15 +88,22 @@ final readonly class SceneAlignmentFile
 
     /**
      * Timings used for the words: `alignment` (characters of the text actually sent, so numbers stay as written),
-     * else `normalized_alignment`; null when the file has neither.
+     * else `normalized_alignment`; null when neither has any character (missing or empty lists).
      */
     public function timingSource(): ?CharacterAlignment
     {
-        return $this->alignment ?? $this->normalizedAlignment;
+        foreach ([$this->alignment, $this->normalizedAlignment] as $source) {
+            if ($source !== null && $source->count() > 0) {
+                return $source;
+            }
+        }
+
+        return null;
     }
 
     /**
-     * True when the file has no character timings: the words are spread over `duration_ms` (estimated).
+     * True when the file has no character timings (none, or only empty lists): the words are spread over
+     * `duration_ms` (estimated).
      */
     public function isEstimated(): bool
     {

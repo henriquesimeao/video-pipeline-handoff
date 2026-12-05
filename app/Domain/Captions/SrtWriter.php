@@ -6,7 +6,7 @@ namespace App\Domain\Captions;
 
 /**
  * SubRip file: 1-based index, `HH:MM:SS,mmm --> HH:MM:SS,mmm`, the cue lines, a blank line between cues,
- * `\n` line endings. Text is written as is.
+ * `\n` line endings. Text is written as is, except `-->` (the timing separator), which becomes `→`.
  */
 final class SrtWriter
 {
@@ -18,9 +18,11 @@ final class SrtWriter
         $blocks = [];
 
         foreach ($cues as $index => $cue) {
+            $lines = array_map(static fn (string $line): string => str_replace('-->', '→', $line), $cue->lines);
+
             $blocks[] = ($index + 1)."\n"
                 .self::time($cue->startMs).' --> '.self::time($cue->endMs)."\n"
-                .implode("\n", $cue->lines)."\n";
+                .implode("\n", $lines)."\n";
         }
 
         return implode("\n", $blocks);

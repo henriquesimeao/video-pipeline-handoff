@@ -41,6 +41,16 @@ it('writes WebVTT and escapes its special characters', function (): void {
     )->and(SrtWriter::write([new Cue('s001', 0, 900, ['A & B'])]))->toBe("1\n00:00:00,000 --> 00:00:00,900\nA & B\n");
 });
 
+it('handles special characters: SRT replaces only the timing arrow, WebVTT escapes', function (): void {
+    $cues = [new Cue('s001', 0, 900, ['A --> B & <i>C</i>', 'Ação “sim” 👋🏽 -->-->'])];
+
+    expect(SrtWriter::write($cues))->toBe(
+        "1\n00:00:00,000 --> 00:00:00,900\nA → B & <i>C</i>\nAção “sim” 👋🏽 →→\n",
+    )->and(VttWriter::write($cues))->toBe(
+        "WEBVTT\n\n00:00:00.000 --> 00:00:00.900\nA --&gt; B &amp; &lt;i&gt;C&lt;/i&gt;\nAção “sim” 👋🏽 --&gt;--&gt;\n",
+    );
+});
+
 it('writes empty files when there is no cue', function (): void {
     expect(SrtWriter::write([]))->toBe('')
         ->and(VttWriter::write([]))->toBe("WEBVTT\n");

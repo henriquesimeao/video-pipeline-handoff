@@ -99,13 +99,37 @@ it('rejects fields with the wrong shape', function (Closure $mutate, string $fie
     'non-string character' => [function (array &$file): void {
         $file['alignment']['characters'][0] = 1;
     }, 'alignment.characters'],
-    'negative time' => [function (array &$file): void {
-        $file['alignment']['character_start_times_seconds'][0] = -0.5;
+    'string time' => [function (array &$file): void {
+        $file['alignment']['character_start_times_seconds'][0] = '0.5';
     }, 'alignment.character_start_times_seconds'],
-    'huge time' => [function (array &$file): void {
-        $file['alignment']['character_end_times_seconds'][0] = 1e12;
-    }, 'alignment.character_end_times_seconds'],
 ]);
+
+it('clamps negative and huge times instead of rejecting them', function (): void {
+    $file = AlignmentFixtures::file('s001', 'Hi there');
+    $file['alignment']['character_start_times_seconds'][0] = -0.5;
+    $file['alignment']['character_end_times_seconds'][0] = 1e300;
+
+    $scene = SceneAlignmentFile::fromJson(AlignmentFixtures::json($file));
+
+    expect($scene->alignment?->startsMs[0])->toBe(0)
+        ->and($scene->alignment?->endsMs[0])->toBe(CharacterAlignment::MAX_SECONDS * 1000);
+});
+
+it('falls back to normalized_alignment when alignment is empty, and flags no timings at all as estimated', function (): void {
+    $empty = ['characters' => [], 'character_start_times_seconds' => [], 'character_end_times_seconds' => []];
+    $file = AlignmentFixtures::file('s001', 'Hi there', timedAs: 'normalized_alignment');
+    $file['alignment'] = $empty;
+    $scene = SceneAlignmentFile::fromJson(AlignmentFixtures::json($file));
+
+    expect($scene->timingSource())->toBe($scene->normalizedAlignment)
+        ->and($scene->isEstimated())->toBeFalse();
+
+    $file['normalized_alignment'] = $empty;
+    $none = SceneAlignmentFile::fromJson(AlignmentFixtures::json($file));
+
+    expect($none->timingSource())->toBeNull()
+        ->and($none->isEstimated())->toBeTrue();
+});
 
 it('rejects a non-finite time without throwing anything else', function (): void {
     $json = str_replace('"character_start_times_seconds":[0,', '"character_start_times_seconds":[1e400,', AlignmentFixtures::json(

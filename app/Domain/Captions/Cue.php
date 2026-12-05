@@ -18,9 +18,4 @@ final readonly class Cue
         public int $endMs,
         public array $lines,
     ) {}
-
-    public function withEnd(int $endMs): self
-    {
-        return new self($this->sceneId, $this->startMs, $endMs, $this->lines);
-    }
 }

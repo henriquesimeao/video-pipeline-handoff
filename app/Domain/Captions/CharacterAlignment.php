@@ -6,12 +6,16 @@ namespace App\Domain\Captions;
 
 /**
  * Per-character timings returned by ElevenLabs (`alignment` / `normalized_alignment`), converted to milliseconds
- * (rounded). The three lists have the same length.
+ * (rounded). The three lists have the same length. An item of `characters` is usually one code point, but may hold
+ * several (e.g. `👋🏽`).
+ *
+ * Times are clamped to 0…{@see self::MAX_SECONDS} instead of rejected (the words are clamped again to the scene's
+ * `duration_ms`); only non-finite values (e.g. `1e400`) make the file invalid.
  */
 final readonly class CharacterAlignment
 {
     /**
-     * Upper bound of a character time (one day): a scene is minutes long; larger values are corrupt data.
+     * Upper bound of a character time (one day), so the conversion to milliseconds always fits in an int.
      */
     public const int MAX_SECONDS = 86_400;
 
@@ -87,12 +91,12 @@ final readonly class CharacterAlignment
         $times = [];
 
         foreach ($value as $seconds) {
-            if (! (is_int($seconds) || is_float($seconds)) || ! is_finite((float) $seconds)
-                || $seconds < 0 || $seconds > self::MAX_SECONDS) {
-                throw InvalidSceneAlignment::invalidField($field, 'a list of numbers from 0 to '.self::MAX_SECONDS);
+            if (! (is_int($seconds) || is_float($seconds)) || ! is_finite((float) $seconds)) {
+                throw InvalidSceneAlignment::invalidField($field, 'a list of finite numbers');
             }
 
-            $times[] = (int) round($seconds * 1000);
+            $clamped = min(max((float) $seconds, 0.0), (float) self::MAX_SECONDS);
+            $times[] = (int) round($clamped * 1000);
         }
 
         return $times;

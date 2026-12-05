@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Captions;
 
 use RuntimeException;
+use Throwable;
 
 /**
  * The captions of a video cannot be built from its current files. The message is pt_BR and is shown on the
@@ -39,6 +40,15 @@ final class CaptionsFailed extends RuntimeException
     {
         return new self(
             "O arquivo de alinhamento da cena «{$sceneId}» pertence à cena «{$fileSceneId}»: refaça o áudio da cena.",
+        );
+    }
+
+    public static function writeFailed(string $fileName, ?Throwable $previous = null): self
+    {
+        return new self(
+            "Não foi possível gravar o arquivo de legendas «{$fileName}» no disco; as legendas anteriores foram mantidas. "
+            .'Verifique o espaço em disco e tente de novo.',
+            previous: $previous,
         );
     }
 }
