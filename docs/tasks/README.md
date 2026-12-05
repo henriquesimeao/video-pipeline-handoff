@@ -25,6 +25,12 @@ T01 Docker + Laravel 13 + pacotes base
 | T03b | concluída e revisada |
 | T04b | concluída e revisada (correções na T04c) |
 | T05 | concluída e revisada (correções na T05b) |
-| T05b | em execução (worktree `t05b`) |
+| T05b | concluída e integrada |
 | T06 | incorporada à T04c |
-| T04c | em execução (worktree `t04c`) |
+| T04c | concluída; em revisão |
+
+## Verificação de clone do zero (05/12/2026)
+
+Clone limpo do GitHub (`df4b160`) subido como projeto Docker separado: `cp .env.example .env` + senhas + `docker compose up -d --build`.
+O bootstrap rodou `composer install`, gerou `APP_KEY`, migrou e semeou; `/admin/login` 200; Horizon rodando; o exemplo
+`elevator.v1.json` importou (revisão 1, 1 aviso de duração); 426 testes verdes. Critério "Docker sobe com um comando" (decisão 31) atendido.

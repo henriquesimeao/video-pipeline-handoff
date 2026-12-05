@@ -164,3 +164,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [ ] Projeto no Google Cloud, OAuth por canal e tabela de tokens criptografados.
 - [ ] **Auditoria da API do YouTube:** projetos não verificados só sobem vídeos como privados travados. Pedir cedo.
 - [ ] `scene_key` do áudio extra gerado pelo `hook` dos Shorts.
+
+### Segurança dos templates (baixa prioridade)
+- [ ] O orçamento de trabalho (decisão 47) não conta custo que não é aplicação de schema: `uniqueItems` (O(n²) num array grande) e regex pesada em `pattern`. Hoje limitado pelo upload de 2 MB e por templates serem cadastrados só pelo dono. Reavaliar se templates passarem a vir de terceiros.
+- [ ] Erros de compilação do Opis aparecem em inglês dentro da frase pt_BR no painel de templates.
