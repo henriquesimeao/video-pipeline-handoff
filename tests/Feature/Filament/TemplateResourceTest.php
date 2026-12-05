@@ -257,17 +257,35 @@ describe('template whose channel was soft-deleted (decision 44)', function (): v
             ->toBe('O canal deste template foi excluído — restaure-o ou mude o escopo para Global.');
     });
 
-    it('saves after switching to global when no global has the key', function (): void {
+    it('saves after switching to global when no global has the key, clearing the hint', function (): void {
         $channel = Channel::factory()->create();
         $template = Template::factory()->for($channel)->create(['key' => 'timeline']);
         $channel->delete();
 
         Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->assertFormFieldExists('channel_id', fn (Select $field): bool => $field->getHint() === TemplateForm::TRASHED_CHANNEL_HINT)
             ->fillForm(['channel_id' => null])
+            ->assertFormFieldExists('channel_id', fn (Select $field): bool => $field->getHint() === null)
             ->call('save')
             ->assertHasNoFormErrors();
 
         expect($template->refresh()->channel_id)->toBeNull();
+    });
+
+    it('saves after switching to another channel, clearing the hint', function (): void {
+        $channel = Channel::factory()->create();
+        $template = Template::factory()->for($channel)->create(['key' => 'timeline']);
+        $channel->delete();
+        $other = Channel::factory()->create();
+
+        Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->assertFormFieldExists('channel_id', fn (Select $field): bool => $field->getHint() === TemplateForm::TRASHED_CHANNEL_HINT)
+            ->fillForm(['channel_id' => $other->getKey()])
+            ->assertFormFieldExists('channel_id', fn (Select $field): bool => $field->getHint() === null)
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        expect($template->refresh()->channel_id)->toBe($other->getKey());
     });
 
     it('still applies decision 34 when switching to global', function (): void {

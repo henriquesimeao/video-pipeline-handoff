@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\ProviderPrices\Tables;
 
+use App\Exceptions\ImmutableRecordException;
+use App\Filament\Resources\ProviderPrices\ProviderPriceResource;
 use App\Models\ProviderPrice;
 use Filament\Actions\DeleteAction;
 use Filament\Tables\Columns\TextColumn;
@@ -57,9 +59,25 @@ final class ProviderPricesTable
                         ->all()),
             ])
             ->recordActions([
+                // Hidden and refused for a price in use by ProviderPriceResource::getDeleteAuthorizationResponse().
                 DeleteAction::make()
-                    ->visible(fn (ProviderPrice $record): bool => ! $record->isInUse()),
+                    ->using(static fn (ProviderPrice $record): bool => self::deleteUnlessInUse($record))
+                    ->failureNotificationTitle('Não foi possível excluir o preço')
+                    ->failureNotificationBody(ProviderPriceResource::PRICE_IN_USE_MESSAGE),
             ]);
+    }
+
+    /**
+     * A cost may reference the price between the authorization check and the delete; the model guard then
+     * refuses it, and the action shows a failure notification instead of an error page.
+     */
+    private static function deleteUnlessInUse(ProviderPrice $price): bool
+    {
+        try {
+            return (bool) $price->delete();
+        } catch (ImmutableRecordException) {
+            return false;
+        }
     }
 
     /**

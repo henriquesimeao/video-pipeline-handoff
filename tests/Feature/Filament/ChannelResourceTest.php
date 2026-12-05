@@ -15,6 +15,8 @@ use App\Models\Voice;
 use Filament\Actions\Testing\TestAction;
 use Filament\Forms\Components\Select;
 use Filament\Tables\Columns\TextColumn;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\Exceptions;
 use Livewire\Livewire;
 
 beforeEach(function (): void {
@@ -379,13 +381,15 @@ describe('channel with a soft-deleted voice or character (decision 44)', functio
             ->toBe('O personagem deste canal foi excluído — restaure-o em Personagens, escolha outro ou selecione «Sem personagem».');
     });
 
-    it('saves after picking another character', function (): void {
+    it('saves after picking another character and clears the hint', function (): void {
         $channel = Channel::factory()->withCharacter()->create();
         $channel->character->delete();
         $other = Character::factory()->create();
 
         Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->assertFormFieldExists('character_id', fn (Select $field): bool => $field->getHint() === ChannelForm::TRASHED_CHARACTER_HINT)
             ->fillForm(['character_id' => $other->getKey()])
+            ->assertFormFieldExists('character_id', fn (Select $field): bool => $field->getHint() === null)
             ->call('save')
             ->assertHasNoFormErrors();
 
@@ -432,4 +436,50 @@ it('bulk force deletes unreferenced channels and keeps referenced ones', functio
 
     expect(Channel::withTrashed()->whereKey([$unusedA->getKey(), $unusedB->getKey()])->count())->toBe(0)
         ->and(Channel::withTrashed()->find($withTemplate->getKey()))->not->toBeNull();
+});
+
+it('bulk force delete says nothing was deleted when every selected channel is referenced', function (): void {
+    $channels = Channel::factory()->count(2)->create();
+    $channels->each(fn (Channel $channel) => Template::factory()->for($channel)->create());
+    $channels->each->delete();
+
+    Livewire::test(ListChannels::class)
+        ->filterTable('trashed', false)
+        ->selectTableRecords($channels->modelKeys())
+        ->callAction(TestAction::make('forceDelete')->table()->bulk())
+        ->assertNotified('Nada foi excluído: os 2 registros ainda estão em uso (inclusive por registros excluídos).');
+
+    expect(Channel::withTrashed()->whereKey($channels->modelKeys())->count())->toBe(2);
+});
+
+it('bulk force delete reports an unexpected database error and counts it as a failure', function (): void {
+    Exceptions::fake();
+
+    $failing = Channel::factory()->create();
+    $referenced = Channel::factory()->create();
+    Template::factory()->for($referenced)->create();
+    $unused = Channel::factory()->create();
+    collect([$failing, $referenced, $unused])->each->delete();
+
+    Channel::forceDeleting(function (Channel $channel) use ($failing): void {
+        if ($channel->is($failing)) {
+            $previous = new PDOException('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded');
+            $previous->errorInfo = ['HY000', 1205, 'Lock wait timeout exceeded; try restarting transaction'];
+
+            throw new QueryException('mysql', 'delete from `channels` where `id` = ?', [$channel->getKey()], $previous);
+        }
+    });
+
+    Livewire::test(ListChannels::class)
+        ->filterTable('trashed', false)
+        ->selectTableRecords([$failing->getKey(), $referenced->getKey(), $unused->getKey()])
+        ->callAction(TestAction::make('forceDelete')->table()->bulk())
+        ->assertHasNoErrors()
+        ->assertNotified('1 excluído permanentemente; 1 mantido porque ainda está em uso (inclusive por registros excluídos); 1 não excluído por erro inesperado (detalhes no log).');
+
+    Exceptions::assertReported(fn (QueryException $exception): bool => ($exception->errorInfo[1] ?? null) === 1205);
+    Exceptions::assertReportedCount(1);
+
+    expect(Channel::withTrashed()->find($unused->getKey()))->toBeNull()
+        ->and(Channel::withTrashed()->whereKey([$failing->getKey(), $referenced->getKey()])->count())->toBe(2);
 });

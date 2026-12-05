@@ -10,6 +10,7 @@ use App\Filament\Resources\ProviderPrices\ProviderPriceResource;
 use App\Models\ProviderPrice;
 use App\Models\User;
 use Filament\Actions\Testing\TestAction;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Route;
 use Livewire\Livewire;
 
@@ -181,7 +182,7 @@ describe('delete', function (): void {
         expect(ProviderPrice::query()->find($price->getKey()))->toBeNull();
     });
 
-    it('hides delete for a price in use', function (): void {
+    it('hides delete for a price in use through Filament authorization', function (): void {
         $used = ProviderPrice::factory()->create();
         $unused = ProviderPrice::factory()->create();
         pricesInUse($used);
@@ -192,19 +193,59 @@ describe('delete', function (): void {
         Livewire::test(ListProviderPrices::class)
             ->assertActionHidden(TestAction::make('delete')->table($used))
             ->assertActionVisible(TestAction::make('delete')->table($unused));
+
+        expect(ProviderPriceResource::getDeleteAuthorizationResponse($used)->message())
+            ->toBe(ProviderPriceResource::PRICE_IN_USE_MESSAGE)
+            ->and(ProviderPriceResource::canDelete($used))->toBeFalse()
+            ->and(ProviderPriceResource::canDelete($unused))->toBeTrue();
     });
 
     it('reports prices as unused by default', function (): void {
         expect(ProviderPrice::factory()->create()->isInUse())->toBeFalse();
     });
 
-    it('refuses to delete a price in use at resource level', function (): void {
-        $used = ProviderPrice::factory()->create();
-        $unused = ProviderPrice::factory()->create();
-        pricesInUse($used);
+    it('refuses the delete when the price is in use by the time it is submitted', function (): void {
+        $price = ProviderPrice::factory()->create();
 
-        expect(ProviderPriceResource::canDelete($used))->toBeFalse()
-            ->and(ProviderPriceResource::canDelete($unused))->toBeTrue();
+        $component = Livewire::test(ListProviderPrices::class)
+            ->mountAction(TestAction::make('delete')->table($price))
+            ->assertActionMounted(TestAction::make('delete')->table($price));
+
+        // A cost referenced the price while the confirmation modal was open.
+        pricesInUse($price);
+
+        $component->callMountedAction()
+            // Refused by the authorization before the action runs, so the model guard is never reached.
+            ->assertNotNotified('Não foi possível excluir o preço');
+
+        expect(ProviderPrice::query()->find($price->getKey()))->not->toBeNull();
+    });
+
+    it('shows a failure notification when the price becomes in use during the delete', function (): void {
+        $price = ProviderPrice::factory()->create();
+
+        // Unused while Filament authorizes the action; in use once Model::delete() runs (the model guard sees it).
+        app()->instance(PriceUsage::class, new class implements PriceUsage
+        {
+            public function isInUse(ProviderPrice $price): bool
+            {
+                foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+                    if (($frame['function'] ?? null) === 'delete' && ($frame['class'] ?? null) === Model::class) {
+                        return true;
+                    }
+                }
+
+                return false;
+            }
+        });
+
+        Livewire::test(ListProviderPrices::class)
+            ->assertActionVisible(TestAction::make('delete')->table($price))
+            ->callAction(TestAction::make('delete')->table($price))
+            ->assertHasNoErrors()
+            ->assertNotified('Não foi possível excluir o preço');
+
+        expect(ProviderPrice::query()->find($price->getKey()))->not->toBeNull();
     });
 
     it('refuses to delete a price in use at model level', function (): void {
