@@ -7,12 +7,21 @@
     "fs_read",
     "execute_bash",
     "grep",
-    "glob"
+    "glob",
+    "@laravel-boost"
   ],
   "allowedTools": [
     "fs_read",
     "grep",
-    "glob"
+    "glob",
+    "@laravel-boost/search-docs",
+    "@laravel-boost/database-schema",
+    "@laravel-boost/database-connections",
+    "@laravel-boost/database-query",
+    "@laravel-boost/last-error",
+    "@laravel-boost/read-log-entries",
+    "@laravel-boost/get-absolute-url",
+    "@laravel-boost/browser-logs"
   ],
   "toolsSettings": {
     "execute_bash": {
@@ -52,9 +61,23 @@
   },
   "resources": [
     "file://CLAUDE.md",
+    "file://AGENTS.md",
     "file://.kiro/steering/**/*.md",
     "file://docs/**/*.md"
   ],
-  "mcpServers": {},
+  "mcpServers": {
+    "laravel-boost": {
+      "command": "docker",
+      "args": [
+        "compose",
+        "exec",
+        "-T",
+        "app",
+        "php",
+        "artisan",
+        "boost:mcp"
+      ]
+    }
+  },
   "includeMcpJson": false
 }

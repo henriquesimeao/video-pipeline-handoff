@@ -1,6 +1,7 @@
 # T02 — Phase 1 domain schema: migrations, enums, models, factories, seeders
 
-Phase 1, task 2. Depends on T01. Read `.kiro/steering/project.md`, `docs/data-model.md` and `docs/decisions.md` first.
+Phase 1, task 2. Depends on T01. **Runs in parallel with T01b** in its own git worktree (agent `laravel-dev-worktree`):
+test database `video_pipeline_testing_t02` and dev database `video_pipeline_t02` (both already created by the orchestrator). Read `.kiro/steering/project.md`, `docs/data-model.md` and `docs/decisions.md` first.
 `docs/data-model.md` is the source of truth for tables and columns: implement exactly what it says for the tables below.
 
 **In scope (Phase 1 tables only):** `voices`, `characters`, `channels`, `templates`, `scripts`, `script_revisions`, `provider_prices`.
@@ -52,7 +53,8 @@ Domain exceptions go in `app/Exceptions/` (e.g. `ImmutableRecordException`).
 - Factories for every model, producing valid data (UUID v7 ids, valid BCP 47 language like `en-US`, `poses` shaped as below).
 - `characters.poses` shape (document it in the model docblock):
   `{"poses": ["neutral", "pointing", ...], "mouths": ["A","B","C","D","E","F","G","H","X"]}`.
-- `DatabaseSeeder` calls:
+- `DatabaseSeeder`: **remove the skeleton's `test@example.com` user** (it would be a panel login with a known password; review M2 of T01).
+  The single admin is created only with `make:filament-user`. `DatabaseSeeder` calls:
   - `TemplateSeeder` (all environments): global templates
     - `timeline` — params_schema: object, `additionalProperties: false`, required `year` (string, 1–20 chars) and `label` (string, 1–120 chars).
     - `labeled_diagram` — object, `additionalProperties: false`, required `diagram` (string, pattern `^[a-z0-9_]+$`), optional `highlight` (same pattern).
@@ -81,8 +83,8 @@ At least:
 
 ## Acceptance criteria (paste real output in the report)
 
-1. `docker compose exec app php artisan migrate:fresh --seed` succeeds (local env → demo data present, channel id above exists).
-2. `docker compose exec app ./vendor/bin/pest` → all green (T01 tests included).
-3. `docker compose exec app ./vendor/bin/pint --test` → clean.
-4. `docker compose exec app ./vendor/bin/phpstan analyse` → no errors.
+1. `docker compose run --rm --no-deps -e DB_DATABASE=video_pipeline_t02 app php artisan migrate:fresh --seed` succeeds (local env → demo data present, channel id above exists, no `test@example.com` user).
+2. `docker compose run --rm --no-deps -e DB_DATABASE=video_pipeline_testing_t02 app ./vendor/bin/pest` → all green (T01 tests included).
+3. `docker compose run --rm --no-deps app ./vendor/bin/pint --test` → clean.
+4. `docker compose run --rm --no-deps app ./vendor/bin/phpstan analyse` → no errors.
 5. Report lists any deviation from `docs/data-model.md` (there should be none) and any open question.

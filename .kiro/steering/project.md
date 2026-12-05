@@ -13,13 +13,21 @@ The full context lives in the repository; read it before working:
 - `docs/contracts/script.schema.v1.json` + `docs/contracts/examples/elevator.v1.json` — the script contract.
 - `docs/tasks/` — the task you were given. Do exactly that task, nothing beyond it.
 
+## Precedence
+
+This steering file wins over `AGENTS.md` (Laravel Boost guidelines). Use `AGENTS.md` for framework/package conventions
+(Filament 5, Pest 5, Laravel 13 idioms) and the Boost `search-docs` tool for version-specific APIs, but:
+every `php artisan …`, `composer …` and `vendor/bin/…` command it mentions runs **through Docker Compose** (rule 4);
+`vendor/bin/pint --test` **is** required as a check (ignore the line telling you not to run it);
+the `.ai/rules` directory and the skills it mentions do not exist here — ignore those references.
+
 ## Hard rules
 
 1. **Scope.** Implement only the task you were given. If something is missing or ambiguous, stop and
    write the question in your final report instead of guessing. Do not start the next phase.
 2. **No new libraries** beyond those approved in `docs/decisions.md` (and those the task names).
    If you think one is needed, list it in your report; do not install it.
-3. **Never edit** `CLAUDE.md`, `docs/**` or `.kiro/**`. Contracts change only through a new schema version,
+3. **Never edit** `CLAUDE.md`, `docs/**`, `.kiro/**`, `AGENTS.md` or `boost.json` — not with your file tools and not through commands run inside a container. Contracts change only through a new schema version,
    decided by the project owner.
 4. **Commands run only through this project's Docker Compose**, from the repository root:
    `docker compose exec app …`, `docker compose run --rm app …`, `docker compose up -d --build`, `ps`, `logs`, etc.
@@ -54,6 +62,7 @@ End every run with a report containing:
 You are in a git worktree, not the main checkout. Other agents work in other worktrees at the same time.
 
 - Never run `docker compose up/down/build/exec/stop/restart`: those act on the shared stack, which runs the **main** checkout.
+  For the same reason the only Boost MCP tool you may use is `search-docs` (the others read the main checkout's database).
 - Run every PHP/Composer command as a one-off container that mounts this worktree, without touching dependencies:
   `docker compose run --rm --no-deps app <command>` (MySQL and Redis are already running and reachable as `mysql` and `redis`).
 - First run `docker compose run --rm --no-deps app composer install` (vendor/ is not shared between worktrees).

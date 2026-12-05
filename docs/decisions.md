@@ -32,8 +32,11 @@
 | 28 | Uma voz por canal (`channels.voice_id` único) | Identidade do canal; evita canais soando igual |
 | 29 | Soft deletes em channels, voices, characters, templates | Histórico de roteiros e vídeos continua íntegro |
 | 30 | Painel em pt_BR, fuso `America/Sao_Paulo`, banco em UTC | Uso pelo dono; código segue em inglês |
-| 31 | Fase 1 pronta = Docker sobe com um comando; login Filament; CRUD de canais, vozes, personagens, templates e preços; import do exemplo por upload e colar; erros por campo/cena e avisos; Pest cobrindo o importador; Pint e Larastan limpos | Critério de aceite |
+| 31 | Fase 1 pronta = Docker sobe com um comando (após `cp .env.example .env` com as senhas; ver T01b); login Filament; CRUD de canais, vozes, personagens, templates e preços; import do exemplo por upload e colar; erros por campo/cena e avisos; Pest cobrindo o importador; Pint e Larastan limpos | Critério de aceite |
 | 32 | Pest 5 em vez de Pest 4 | Pest 5 é a versão atual (5.3.7); Pest 4 parou em ago/2026. Exige Laravel ≥ 13.23 e PHP ≥ 8.4 |
 | 33 | Vários agentes Kiro em paralelo quando as tarefas forem independentes: um git worktree por tarefa, testes via `docker compose run --rm` com banco de teste próprio (`video_pipeline_testing_<tarefa>`); o agente paralelo não usa `up`/`down`/`exec`. Claude faz o merge após o revisor | Pedido do dono; acelera sem um agente pisar no outro |
 | 34 | Template do canal com a mesma `key` de um global substitui o global para aquele canal. `key` única por canal e única entre os globais | Canal customiza sem mudar o roteiro |
 | 35 | Avisos do import gravados em `script_revisions.warnings` (json) | Avisos visíveis depois do import, na tela do roteiro |
+| 36 | Import também bloqueia: `source_id` ou `short_id` repetidos; revisão diferente de atual + 1; nova revisão que troca `channel_id` ou `format`; checksum (JSON canônico) já existente em qualquer roteiro | Referências sem ambiguidade; histórico sem buracos; evita roteiro duplicado ao reimportar o mesmo arquivo |
+| 37 | Laravel Boost: `AGENTS.md` e `boost.json` versionados; MCP do Boost nos agentes só com ferramentas de leitura (no agente de worktree, só `search-docs`); o steering prevalece sobre o `AGENTS.md` | Docs das versões instaladas para os agentes, sem permitir escrita nem leitura do banco errado |
+| 38 | Usuário do app no MySQL tem acesso a todo banco `video_pipeline_*`; senhas do MySQL obrigatórias no `.env` (compose falha sem elas) | Bancos por tarefa para agentes paralelos; sem senha fraca silenciosa |

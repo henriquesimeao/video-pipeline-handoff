@@ -4,14 +4,21 @@
   "prompt": "You are a senior Laravel 13 / Filament 5 / Pest 5 engineer. Follow .kiro/steering/project.md strictly. Implement exactly the task file you are given, verify it with tests and static analysis inside Docker Compose, and finish with the required final report. You are running in PARALLEL MODE inside a git worktree: follow the 'Parallel mode' section of the steering.",
   "model": "claude-opus-5.5",
   "tools": [
-    "*"
+    "fs_read",
+    "fs_write",
+    "execute_bash",
+    "grep",
+    "glob",
+    "web_fetch",
+    "@laravel-boost/search-docs"
   ],
   "allowedTools": [
     "fs_read",
     "fs_write",
     "grep",
     "glob",
-    "web_fetch"
+    "web_fetch",
+    "@laravel-boost/search-docs"
   ],
   "toolsSettings": {
     "fs_write": {
@@ -22,7 +29,9 @@
         "./CLAUDE.md",
         "./docs/**",
         "./.kiro/**",
-        "./.git/**"
+        "./.git/**",
+        "./AGENTS.md",
+        "./boost.json"
       ]
     },
     "execute_bash": {
@@ -70,9 +79,23 @@
   },
   "resources": [
     "file://CLAUDE.md",
+    "file://AGENTS.md",
     "file://.kiro/steering/**/*.md",
     "file://docs/**/*.md"
   ],
-  "mcpServers": {},
+  "mcpServers": {
+    "laravel-boost": {
+      "command": "docker",
+      "args": [
+        "compose",
+        "exec",
+        "-T",
+        "app",
+        "php",
+        "artisan",
+        "boost:mcp"
+      ]
+    }
+  },
   "includeMcpJson": false
 }
