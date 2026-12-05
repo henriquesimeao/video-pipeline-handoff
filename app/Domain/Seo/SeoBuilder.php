@@ -7,44 +7,61 @@ namespace App\Domain\Seo;
 use App\Domain\Audio\SceneAudioAssets;
 use App\Domain\Audio\ScriptScenes;
 use App\Enums\AssetType;
+use App\Enums\PipelineStepName;
+use App\Enums\PipelineStepStatus;
+use App\Models\PipelineStep;
 use App\Models\ScriptRevision;
 use App\Models\Video;
 
 /**
  * SEO of a video without any paid call (decision 69): the script's `seo` as written, with the YouTube chapters
- * appended to the description.
+ * appended to the description — unless the description already has its own chapter list
+ * ({@see SeoDescription::hasChapterList()}), so the video never gets two lists.
  *
  * Chapter starts come from the real audio: each scene starts after the previous scenes' audio (`duration_ms` of the
  * video's newest scene `audio` asset) plus the pauses of {@see ScriptScenes::pauseBeforeMs()}, the same rule as the
- * narration file and the captions (decision 55). Chapter titles are the scenes' `section`.
+ * narration file and the captions (decision 55). Chapter titles are the scenes' `section`. Nothing is built while
+ * any `audio` step of the video is not `done` (a scene being redone still has its old asset).
  *
  * A payload without `seo` gives the script's `title`, an empty description (only the chapters) and no tags.
  */
 final readonly class SeoBuilder
 {
-    /** Line of a chapter as written in a description: `m:ss Title` or `h:mm:ss Title`. */
-    private const string CHAPTER_LINE = '/^(?:\d+:)?\d{1,2}:\d{2}[ \t]+\S/u';
-
     public function __construct(private SceneAudioAssets $audio) {}
 
     /**
      * @param  list<Chapter>|null  $chapters  the video's chapters when already computed ({@see chapters()})
      * @return array{title: string, description: string, tags: list<string>}
      *
-     * @throws SeoUnavailable when a scene has no audio yet
+     * @throws SeoUnavailable when the audio is not complete yet
      */
     public function forVideo(Video $video, ?array $chapters = null): array
+    {
+        $seo = $this->payloadSeo($video);
+        $block = ChapterBuilder::block($chapters ?? $this->chapters($video));
+
+        if (! SeoDescription::hasChapterList($seo['description'])) {
+            $seo['description'] = SeoDescription::append($seo['description'], $block);
+        }
+
+        return $seo;
+    }
+
+    /**
+     * The script's SEO exactly as written (title falling back to the script title).
+     *
+     * @return array{title: string, description: string, tags: list<string>}
+     */
+    public function payloadSeo(Video $video): array
     {
         $payload = $this->payload($video);
         $seo = is_array($payload['seo'] ?? null) ? $payload['seo'] : [];
         $title = is_string($seo['title'] ?? null) ? $seo['title'] : (is_string($payload['title'] ?? null) ? $payload['title'] : '');
-        $description = is_string($seo['description'] ?? null) ? $seo['description'] : '';
-        $tags = is_array($seo['tags'] ?? null) ? array_values(array_filter($seo['tags'], is_string(...))) : [];
 
         return [
             'title' => $title,
-            'description' => self::appendChapters($description, $chapters ?? $this->chapters($video)),
-            'tags' => $tags,
+            'description' => is_string($seo['description'] ?? null) ? $seo['description'] : '',
+            'tags' => is_array($seo['tags'] ?? null) ? array_values(array_filter($seo['tags'], is_string(...))) : [],
         ];
     }
 
@@ -53,7 +70,7 @@ final readonly class SeoBuilder
      *
      * @return list<Chapter>
      *
-     * @throws SeoUnavailable when a scene has no audio yet
+     * @throws SeoUnavailable when the audio is not complete yet, or the revision has no scenes
      */
     public function chapters(Video $video): array
     {
@@ -62,6 +79,16 @@ final readonly class SeoBuilder
 
         if ($scenes->count() === 0) {
             throw SeoUnavailable::noScenes();
+        }
+
+        $pending = PipelineStep::query()
+            ->where('video_id', $video->getKey())
+            ->where('step', PipelineStepName::Audio)
+            ->where('status', '!=', PipelineStepStatus::Done)
+            ->count();
+
+        if ($pending > 0) {
+            throw SeoUnavailable::audioInProgress($pending);
         }
 
         $style = $video->resolveChannel()->audioStyle();
@@ -91,66 +118,7 @@ final readonly class SeoBuilder
      */
     public static function appendChapters(string $description, array $chapters): string
     {
-        $block = ChapterBuilder::block($chapters);
-
-        return match (true) {
-            $block === '' => $description,
-            trim($description) === '' => $block,
-            default => $description."\n\n".$block,
-        };
-    }
-
-    /**
-     * Replaces the chapters block inside an existing description (an owner-edited one): the last run of chapter
-     * lines starting with `0:00` gives way to the new block, in the same place; without such a run, the block is
-     * appended as {@see appendChapters()} does. Without chapters, the old block is removed. The rest of the text is
-     * kept (line breaks normalised to `\n`).
-     *
-     * @param  list<Chapter>  $chapters
-     */
-    public static function replaceChapters(string $description, array $chapters): string
-    {
-        $lines = preg_split('/\R/u', $description);
-        $lines = $lines === false ? [$description] : $lines;
-        [$start, $end] = self::lastChapterRun($lines);
-
-        if ($start === null) {
-            return self::appendChapters($description, $chapters);
-        }
-
-        $before = rtrim(implode("\n", array_slice($lines, 0, $start)));
-        $after = ltrim(implode("\n", array_slice($lines, $end)), "\n");
-        $block = ChapterBuilder::block($chapters);
-
-        return implode("\n\n", array_values(array_filter([$before, $block, $after], static fn (string $part): bool => $part !== '')));
-    }
-
-    /**
-     * Start (inclusive) and end (exclusive) of the last run of chapter lines whose first line is at 0:00.
-     *
-     * @param  list<string>  $lines
-     * @return array{0: int|null, 1: int}
-     */
-    private static function lastChapterRun(array $lines): array
-    {
-        $found = [null, 0];
-        $count = count($lines);
-
-        for ($index = 0; $index < $count; $index++) {
-            if (! str_starts_with($lines[$index], '0:00') || preg_match(self::CHAPTER_LINE, $lines[$index]) !== 1) {
-                continue;
-            }
-
-            $end = $index + 1;
-            while ($end < $count && preg_match(self::CHAPTER_LINE, $lines[$end]) === 1) {
-                $end++;
-            }
-
-            $found = [$index, $end];
-            $index = $end - 1;
-        }
-
-        return $found;
+        return SeoDescription::append($description, ChapterBuilder::block($chapters));
     }
 
     /**

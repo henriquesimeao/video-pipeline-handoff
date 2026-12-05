@@ -9,6 +9,7 @@ use App\Domain\Audio\ElevenLabs\ElevenLabsInvalidRequest;
 use App\Domain\Audio\ElevenLabs\ElevenLabsRateLimited;
 use App\Domain\Audio\ElevenLabs\ElevenLabsServerError;
 use App\Domain\Music\ElevenLabsMusicClient;
+use App\Domain\Music\InvalidMusicResponse;
 use App\Domain\Music\MusicSettings;
 use Illuminate\Support\Facades\Http;
 use Tests\Support\MusicFakes;
@@ -35,22 +36,83 @@ function composeError(): ElevenLabsException
 }
 
 it('returns the audio bytes, mime type and request id', function (): void {
-    Http::fake(['api.elevenlabs.io/v1/music*' => MusicFakes::success('mreq-9', 'MP3BYTES')]);
+    $bytes = MusicFakes::mp3('mreq-9');
+    Http::fake(['api.elevenlabs.io/v1/music*' => MusicFakes::success('mreq-9', $bytes)]);
 
     $music = musicClient()->compose('calm piano', 30_000);
 
-    expect($music->bytes)->toBe('MP3BYTES')
+    expect($music->bytes)->toBe($bytes)
         ->and($music->mime)->toBe('audio/mpeg')
         ->and($music->requestId)->toBe('mreq-9');
     Http::assertSent(fn ($request): bool => $request['music_length_ms'] === 30_000 && $request['model_id'] === 'music_v2_5');
 });
 
 it('falls back to the format mime type when the response says octet-stream', function (): void {
-    Http::fake(['api.elevenlabs.io/v1/music*' => Http::response('RAW', 200, ['Content-Type' => 'application/octet-stream'])]);
+    Http::fake(['api.elevenlabs.io/v1/music*' => Http::response(MusicFakes::mp3(), 200, ['Content-Type' => 'application/octet-stream'])]);
 
     expect(musicClient()->compose('calm piano', 30_000)->mime)->toBe('audio/mpeg')
         ->and(musicClient()->compose('calm piano', 30_000)->requestId)->toBeNull();
 });
+
+it('accepts an MP3 starting with an ID3 tag or an MPEG frame sync', function (string $start): void {
+    $bytes = $start.str_repeat("\x00", ElevenLabsMusicClient::MIN_AUDIO_BYTES);
+    Http::fake(['api.elevenlabs.io/v1/music*' => MusicFakes::success('mreq-1', $bytes)]);
+
+    expect(musicClient()->compose('calm piano', 30_000)->bytes)->toBe($bytes);
+})->with([
+    'ID3' => ['ID3'],
+    'frame sync FF FB' => ["\xFF\xFB"],
+    'frame sync FF E0' => ["\xFF\xE0"],
+    'frame sync FF F3' => ["\xFF\xF3"],
+]);
+
+it('refuses a 200 answer that is not real audio, without retry', function (Closure $response, string $reason): void {
+    Http::fake(['api.elevenlabs.io/v1/music*' => $response]);
+
+    $exception = composeError();
+
+    expect($exception)->toBeInstanceOf(InvalidMusicResponse::class)
+        ->and($exception->errorCode)->toBe('invalid_response')
+        ->and($exception->status)->toBe(200)
+        ->and($exception->isRetryable())->toBeFalse()
+        ->and($exception->getMessage())->toContain($reason);
+})->with([
+    'empty body' => [fn () => Http::response('', 200, ['Content-Type' => 'audio/mpeg']), 'has 0 bytes'],
+    'JSON body' => [fn () => Http::response(['detail' => 'no audio'], 200), 'application/json'],
+    'text body' => [fn () => Http::response(str_repeat('x', 20_000), 200, ['Content-Type' => 'text/html']), 'text/html'],
+    'too small MP3' => [fn () => Http::response("ID3\x04".str_repeat("\x00", 9_000), 200, ['Content-Type' => 'audio/mpeg']), 'at least 10240'],
+    'one byte short' => [fn () => Http::response('ID3'.str_repeat("\x00", ElevenLabsMusicClient::MIN_AUDIO_BYTES - 4), 200, ['Content-Type' => 'audio/mpeg']), 'at least 10240'],
+    'no MP3 signature' => [fn () => Http::response('RIFF'.str_repeat("\x00", 20_000), 200, ['Content-Type' => 'audio/mpeg']), 'MP3 signature'],
+    'FF without sync bits' => [fn () => Http::response("\xFF\xDF".str_repeat("\x00", 20_000), 200, ['Content-Type' => 'audio/mpeg']), 'MP3 signature'],
+]);
+
+it('keeps the request id of an invalid answer', function (): void {
+    Http::fake(['api.elevenlabs.io/v1/music*' => Http::response('', 200, ['request-id' => 'mreq-bad'])]);
+
+    expect(composeError()->requestId)->toBe('mreq-bad');
+});
+
+it('uses the music timeout, not the speech timeout', function (?int $configured, int $expected): void {
+    config()->set('services.elevenlabs.timeout', 120);
+    if ($configured !== null) {
+        config()->set('pipeline.music.timeout', $configured);
+    } else {
+        config()->set('pipeline.music', array_diff_key(config('pipeline.music'), ['timeout' => true]));
+    }
+    $seen = null;
+    Http::fake(['api.elevenlabs.io/v1/music*' => function ($request, array $options) use (&$seen): mixed {
+        $seen = $options['timeout'] ?? null;
+
+        return MusicFakes::success('mreq-1');
+    }]);
+
+    musicClient()->compose('calm piano', 30_000);
+
+    expect($seen)->toBe($expected);
+})->with([
+    'configured' => [450, 450],
+    'default' => [null, 300],
+]);
 
 it('maps error responses to the ElevenLabs exceptions', function (int $status, array $body, string $class, bool $retryable): void {
     Http::fake(['api.elevenlabs.io/v1/music*' => Http::response($body, $status)]);
@@ -127,4 +189,6 @@ it('refuses invalid settings', function (array $config): void {
     'credits zero' => [['model_id' => 'music_v2_5', 'length_ms' => 150_000, 'credits_per_minute' => 0, 'output_format' => 'mp3_48000_192']],
     'bad format' => [['model_id' => 'music_v2_5', 'length_ms' => 150_000, 'credits_per_minute' => 900, 'output_format' => 'mp3 & rm']],
     'no model' => [['length_ms' => 150_000, 'credits_per_minute' => 900, 'output_format' => 'mp3_48000_192']],
+    'timeout zero' => [['model_id' => 'music_v2_5', 'length_ms' => 150_000, 'credits_per_minute' => 900, 'output_format' => 'mp3_48000_192', 'timeout' => 0]],
+    'timeout as text' => [['model_id' => 'music_v2_5', 'length_ms' => 150_000, 'credits_per_minute' => 900, 'output_format' => 'mp3_48000_192', 'timeout' => '300']],
 ])->throws(InvalidArgumentException::class);

@@ -23,12 +23,15 @@ use Throwable;
  * overwriting an owner's edit) and tracks it on the video's `seo` step: `running` → `done`, or `failed` with a
  * pt_BR message. Meant to run after the audio is complete (`VideoAudioCompleted`). Idempotent.
  *
+ * Before the audio is complete (a scene without audio, or an `audio` step not `done`) the job is not a failure: the
+ * step goes back to `pending` with an «Aguardando o áudio» message and the job ends normally — no retry loop and no
+ * `failed_jobs` row. The `VideoAudioCompleted` listener dispatches it again when the audio is done.
+ * A revision without scenes fails the step (also without a `failed_jobs` row: there is nothing to retry).
+ *
  * Queueing, as the captions job: unique per video while waiting (a second dispatch is dropped while one is queued);
  * the lock is released when processing starts, so a dispatch made during a build (e.g. after «Refazer áudio») runs
  * afterwards. {@see WithoutOverlapping} keeps two builds of a video from running together; the waiting one is
  * released and retried until {@see self::retryUntil()}.
- *
- * A scene without audio fails the step and the job at once (no retry: the audio must finish first).
  */
 final class BuildSeo implements ShouldBeUniqueUntilProcessing, ShouldQueue
 {
@@ -79,14 +82,21 @@ final class BuildSeo implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
     public function handle(VideoSeo $seo): void
     {
-        $video = Video::query()->findOrFail($this->videoId);
+        $video = Video::query()->find($this->videoId);
+        if ($video === null) {
+            return;
+        }
+
         $step = $this->start($video);
 
         try {
             $seo->refresh($video);
         } catch (SeoUnavailable $exception) {
-            $this->mark($step, PipelineStepStatus::Failed, $exception->getMessage());
-            $this->fail($exception);
+            if ($exception->waitsForAudio) {
+                $step->forceFill(['status' => PipelineStepStatus::Pending, 'error' => $exception->getMessage(), 'finished_at' => null])->save();
+            } else {
+                $this->mark($step, PipelineStepStatus::Failed, $exception->getMessage());
+            }
 
             return;
         }
@@ -95,14 +105,11 @@ final class BuildSeo implements ShouldBeUniqueUntilProcessing, ShouldQueue
     }
 
     /**
-     * Called by the queue when the job fails for good. Failures already written by {@see self::handle()} are kept.
+     * Called by the queue when the job fails for good (unexpected exception, timeout, retry window over). Failures
+     * already written by {@see self::handle()} are kept.
      */
     public function failed(?Throwable $exception): void
     {
-        if ($exception instanceof SeoUnavailable) {
-            return;
-        }
-
         $step = PipelineStep::query()
             ->where('video_id', $this->videoId)
             ->where('step', PipelineStepName::Seo)

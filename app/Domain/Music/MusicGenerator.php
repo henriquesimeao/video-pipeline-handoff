@@ -34,18 +34,28 @@ use InvalidArgumentException;
  * Same gates and bookkeeping as the scene audio ({@see SceneAudioGenerator}):
  *
  * 1. a `done` step is left alone;
- * 2. reuse: a music asset of a video of the same channel with the track's input hash and its file on disk → this
- *    video gets an asset pointing to the same file, no call, no cost, step `done`;
+ * 2. reuse: a music asset of a video of the same channel with the track's input hash and an intact file on disk
+ *    (sha256 = `assets.checksum`) → this video gets an asset pointing to the same file, no call, no cost, step `done`;
  * 3. budget gate ({@see VideoBudget::checkStep()}, the step counted once) → not allowed: step `paused`, video
  *    `paused_budget`, reason in `error` (prefix {@see PauseReason::Budget});
  * 4. quota gate under the same lock as the audio (`quota:elevenlabs`): the account's credits (cached 30 s) must cover
  *    the track plus the credits of the audio and music steps running now (decisions 60 and 80); not allowed → same
  *    pause with the {@see PauseReason::Quota} reason;
- * 5. the ElevenLabs call, then the file first, and asset + `cost_ledger` row (credits at the `music-credit` price)
- *    + step `done` in one transaction. If recording the cost fails after the paid call, the file and asset are kept
- *    and the step is `failed`; trying again records the cost without calling again.
+ * 5. the ElevenLabs call, then the file first, and `cost_ledger` row (credits at the `music-credit` price) + asset
+ *    (with `meta.ledger_id`) + step `done` in one transaction. If recording the cost fails after the paid call, the
+ *    file and asset are kept (`ledger_id` null) and the step is `failed`; trying again records the cost without
+ *    calling again. "Already recorded" means the asset's own ledger row, never any row of the step;
+ * 6. a 200 answer that is not real audio ({@see InvalidMusicResponse}) is not retried: its cost is recorded
+ *    (conservatively, the call may have been billed), no asset is created and the step is `failed`.
+ *
+ * In-flight credits: when a step becomes `running`, the credits it was checked with are kept in the cache
+ * ({@see self::runningCreditsKey()}) and {@see runningCredits()} counts those, not a value recomputed from the
+ * current config.
  *
  * ElevenLabs failures are thrown to the job, which retries the retryable ones and otherwise calls {@see fail()}.
+ *
+ * Accepted risk: a worker that dies after the paid call and before the transaction (crash, timeout) leaves the step
+ * `running`; once stale, the redelivered job calls (and pays) again.
  */
 final readonly class MusicGenerator
 {
@@ -57,9 +67,10 @@ final readonly class MusicGenerator
 
     public const string OPERATION = 'music';
 
-    private const int QUOTA_LOCK_SECONDS = 60;
-
-    private const int QUOTA_LOCK_WAIT_SECONDS = 30;
+    /**
+     * Above the worst critical section: the subscription read (speech client timeout, 120 s) plus the DB writes.
+     */
+    private const int QUOTA_LOCK_SECONDS = 180;
 
     public function __construct(
         private ElevenLabsMusicClient $client,
@@ -116,10 +127,45 @@ final readonly class MusicGenerator
             return;
         }
 
-        $music = $this->client->compose($track->prompt, $track->settings->lengthMs, $track->settings);
-        $this->account->forget();
+        $music = $this->compose($step, $video, $track, $credits);
+        if ($music === null) {
+            return;
+        }
 
         $this->store($video, $step, $track, $inputHash, $music, $credits);
+    }
+
+    /**
+     * The paid call. A 200 answer that is not audio records its cost and fails the step (null returned).
+     *
+     * @throws ElevenLabsException other failures, for the job
+     */
+    private function compose(PipelineStep $step, Video $video, MusicTrack $track, int $credits): ?ComposedMusic
+    {
+        try {
+            $music = $this->client->compose($track->prompt, $track->settings->lengthMs, $track->settings);
+        } catch (InvalidMusicResponse $exception) {
+            $this->account->forget();
+            $message = 'A ElevenLabs respondeu sem uma trilha MP3 válida; nada foi guardado. ';
+
+            try {
+                DB::transaction(function () use ($track, $video, $step, $credits, $message, $exception): void {
+                    $this->recordCost($track, $video, $step, $credits);
+                    $this->fail($step, $message.'O custo da chamada foi registrado por precaução (ela pode ter sido '
+                        .'cobrada). Tente de novo. '.MusicErrorMessage::detailOf($exception));
+                });
+            } catch (MissingPriceException|InvalidArgumentException $costException) {
+                $reason = $costException instanceof MissingPriceException ? self::missingPrice() : self::priceNotInCredits();
+                $this->fail($step, $message.'O custo da chamada não pôde ser registrado: '.$reason.' '
+                    .MusicErrorMessage::detailOf($exception));
+            }
+
+            return null;
+        }
+
+        $this->account->forget();
+
+        return $music;
     }
 
     /**
@@ -157,18 +203,31 @@ final readonly class MusicGenerator
     }
 
     /**
-     * Credits of the music steps running now (calls in flight), except `$except`.
+     * Credits of the music steps running now (calls in flight), except `$except`: the credits each was checked with
+     * when it started, or its current track's credits when that reading is gone from the cache.
      */
     public function runningCredits(?PipelineStep $except = null): int
     {
         $steps = PipelineStep::query()
             ->where('step', PipelineStepName::Music)
             ->where('status', PipelineStepStatus::Running)
-            ->where('started_at', '>=', now()->subSeconds(SceneAudioGenerator::STALE_RUNNING_SECONDS))
+            ->where('started_at', '>=', now()->subSeconds(GenerateMusic::STALE_RUNNING_SECONDS))
             ->when($except !== null, fn ($query) => $query->whereKeyNot($except?->getKey()))
             ->get();
 
-        return (int) $steps->sum(fn (PipelineStep $step): int => $this->creditsFor($step));
+        return (int) $steps->sum(function (PipelineStep $step): int {
+            $stored = Cache::get(self::runningCreditsKey($step));
+
+            return is_int($stored) && $stored >= 0 ? $stored : $this->creditsFor($step);
+        });
+    }
+
+    /**
+     * Cache key holding the credits a running music step was checked with.
+     */
+    public static function runningCreditsKey(PipelineStep $step): string
+    {
+        return 'music:running-credits:'.$step->getKey();
     }
 
     /**
@@ -255,7 +314,7 @@ final readonly class MusicGenerator
 
     /**
      * The video already has this track (e.g. the cost could not be recorded after the call): the step is done,
-     * recording the cost first when this step generated it and no ledger row exists yet.
+     * recording the cost first when this step generated the asset and the asset has no ledger row of its own yet.
      */
     private function completeOwnAsset(Video $video, PipelineStep $step, MusicTrack $track, Asset $asset): bool
     {
@@ -264,9 +323,10 @@ final readonly class MusicGenerator
         $credits = $meta['billed_credits'] ?? null;
 
         try {
-            DB::transaction(function () use ($video, $step, $track, $generatedHere, $credits): void {
-                if ($generatedHere && is_int($credits) && CostLedger::query()->where('pipeline_step_id', $step->getKey())->doesntExist()) {
-                    $this->recordCost($track, $video, $step, $credits);
+            DB::transaction(function () use ($video, $step, $track, $asset, $meta, $generatedHere, $credits): void {
+                if ($generatedHere && is_int($credits) && ! self::costRecordedFor($asset, $meta)) {
+                    $ledger = $this->recordCost($track, $video, $step, $credits);
+                    $asset->forceFill(['meta' => [...$meta, 'ledger_id' => $ledger->getKey()]])->save();
                 }
 
                 $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
@@ -277,6 +337,19 @@ final readonly class MusicGenerator
         }
 
         return true;
+    }
+
+    /**
+     * Whether the generation behind `$asset` has its ledger row: `meta.ledger_id` pointing to an existing row.
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    private static function costRecordedFor(Asset $asset, array $meta): bool
+    {
+        $ledgerId = $meta['ledger_id'] ?? null;
+
+        return is_string($ledgerId) && $ledgerId !== ''
+            && CostLedger::query()->whereKey($ledgerId)->where('pipeline_step_id', $asset->pipeline_step_id)->exists();
     }
 
     private function estimate(PipelineStep $step, int $credits): ?string
@@ -301,7 +374,7 @@ final readonly class MusicGenerator
     private function passQuotaAndStart(PipelineStep $step, Video $video, int $credits, string $estimate): bool
     {
         return Cache::lock(SceneAudioGenerator::QUOTA_LOCK, self::QUOTA_LOCK_SECONDS)->block(
-            self::QUOTA_LOCK_WAIT_SECONDS,
+            GenerateMusic::QUOTA_LOCK_WAIT_SECONDS,
             function () use ($step, $video, $credits, $estimate): bool {
                 $step->refresh();
 
@@ -328,6 +401,7 @@ final readonly class MusicGenerator
                     'started_at' => now(),
                     'finished_at' => null,
                 ]);
+                Cache::put(self::runningCreditsKey($step), $credits, GenerateMusic::STALE_RUNNING_SECONDS + 60);
 
                 return true;
             },
@@ -340,7 +414,7 @@ final readonly class MusicGenerator
 
         return $step->status === PipelineStepStatus::Running
             && $startedAt instanceof \DateTimeInterface
-            && CarbonImmutable::instance($startedAt)->gte(now()->subSeconds(SceneAudioGenerator::STALE_RUNNING_SECONDS));
+            && CarbonImmutable::instance($startedAt)->gte(now()->subSeconds(GenerateMusic::STALE_RUNNING_SECONDS));
     }
 
     private function pause(PipelineStep $step, Video $video, string $reason): void
@@ -354,8 +428,8 @@ final readonly class MusicGenerator
     }
 
     /**
-     * File first; then asset + ledger row + step `done` in one transaction. A failure to record the cost keeps the
-     * file and asset (the call was paid) and fails the step.
+     * File first; then ledger row + asset (pointing to that row) + step `done` in one transaction. A failure to
+     * record the cost keeps the file and asset (the call was paid, `ledger_id` null) and fails the step.
      */
     private function store(Video $video, PipelineStep $step, MusicTrack $track, string $inputHash, ComposedMusic $music, int $credits): void
     {
@@ -368,13 +442,16 @@ final readonly class MusicGenerator
             'mime' => $music->mime,
             'request_id' => $music->requestId,
             'billed_credits' => $credits,
+            'ledger_id' => null,
             'reused_from_asset_id' => null,
         ];
 
         try {
             $removed = DB::transaction(function () use ($video, $step, $track, $inputHash, $file, $meta, $credits): array {
-                $removed = $this->assets->attach($video, $step, $inputHash, $file['path'], $file['checksum'], $meta);
-                $this->recordCost($track, $video, $step, $credits);
+                $ledger = $this->recordCost($track, $video, $step, $credits);
+                $removed = $this->assets->attach(
+                    $video, $step, $inputHash, $file['path'], $file['checksum'], [...$meta, 'ledger_id' => $ledger->getKey()],
+                );
                 $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
 
                 return $removed;
@@ -395,9 +472,9 @@ final readonly class MusicGenerator
      * @throws MissingPriceException
      * @throws InvalidArgumentException
      */
-    private function recordCost(MusicTrack $track, Video $video, PipelineStep $step, int $credits): void
+    private function recordCost(MusicTrack $track, Video $video, PipelineStep $step, int $credits): CostLedger
     {
-        $this->recorder->record(
+        return $this->recorder->record(
             self::PROVIDER, self::SKU, self::OPERATION, $credits, $track->channel, $video, $step,
             expectedBase: self::UNIT_BASE,
         );

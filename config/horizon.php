@@ -101,6 +101,7 @@ return [
     'waits' => [
         'redis:default' => 60,
         'redis:audio' => 300,
+        'redis-long:music' => 900,
     ],
 
     /*
@@ -227,6 +228,20 @@ return [
             'timeout' => 180,
             'nice' => 0,
         ],
+        // Background music (T13b): one compose call at a time, up to 600 s per job (HTTP timeout 300 s), on the
+        // `redis-long` connection (`retry_after` 660 s). Retries are decided by the job.
+        'supervisor-music' => [
+            'connection' => 'redis-long',
+            'queue' => ['music'],
+            'balance' => 'simple',
+            'maxProcesses' => 1,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            'tries' => 5,
+            'timeout' => 600,
+            'nice' => 0,
+        ],
     ],
 
     'environments' => [
@@ -239,6 +254,9 @@ return [
             'supervisor-audio' => [
                 'maxProcesses' => 3,
             ],
+            'supervisor-music' => [
+                'maxProcesses' => 1,
+            ],
         ],
 
         'local' => [
@@ -247,6 +265,9 @@ return [
             ],
             'supervisor-audio' => [
                 'maxProcesses' => 3,
+            ],
+            'supervisor-music' => [
+                'maxProcesses' => 1,
             ],
         ],
     ],

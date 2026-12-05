@@ -19,21 +19,41 @@ use Illuminate\Queue\InteractsWithQueue;
 use Throwable;
 
 /**
- * Background track of a video (its `music` step), on queue `audio` (same supervisor, and so the same concurrency
- * limit, as the scene audio). The work is done by {@see MusicGenerator}.
+ * Background track of a video (its `music` step), on queue `music` of the `redis-long` connection (supervisor
+ * `supervisor-music`, one process). The work is done by {@see MusicGenerator}.
+ *
+ * Time budget: up to {@see self::QUOTA_LOCK_WAIT_SECONDS} waiting for the quota lock, the subscription read inside
+ * it, then the compose call (`pipeline.music.timeout`, 300 s) and the writes — all below {@see self::TIMEOUT_SECONDS}
+ * (600 s, the supervisor's timeout). A `running` step older than {@see self::STALE_RUNNING_SECONDS} (timeout + 30 s)
+ * is a dead attempt; the connection's `retry_after` (660 s) is above it, so a job redelivered after a crash finds its
+ * step stale and takes over.
+ *
+ * When the default queue connection is not Redis (tests run `sync`), the job stays on the default connection.
  *
  * Retries only {@see ElevenLabsException::isRetryable()} failures (429, 5xx, 408/425, connection), at most 5 attempts,
  * by releasing the job back to the queue after 10/30/60/120 s — or after the `Retry-After` of a 429 when given.
  * A non-retryable error or the last attempt marks the step `failed` and the job ends normally. Any other exception
  * fails the job at once (no retry) and the step with it.
  *
- * Unique per step id, so the same step is never queued twice.
+ * Unique per step id, so the same step is never queued twice; a duplicate that runs anyway finds the step in flight
+ * (or done) and does not call again.
  */
 final class GenerateMusic implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable;
 
-    public const string QUEUE = 'audio';
+    public const string QUEUE = 'music';
+
+    public const string CONNECTION = 'redis-long';
+
+    /** Worker timeout of one attempt (equal to the `supervisor-music` timeout). */
+    public const int TIMEOUT_SECONDS = 600;
+
+    /** A `running` music step older than this is a dead attempt (below the `redis-long` `retry_after`). */
+    public const int STALE_RUNNING_SECONDS = self::TIMEOUT_SECONDS + 30;
+
+    /** Longest wait for the shared quota lock (`quota:elevenlabs`). */
+    public const int QUOTA_LOCK_WAIT_SECONDS = 30;
 
     /** Delay before attempt n + 1, in seconds (index n − 1). */
     public const array BACKOFF_SECONDS = [10, 30, 60, 120];
@@ -46,8 +66,7 @@ final class GenerateMusic implements ShouldBeUnique, ShouldQueue
 
     public int $tries = 5;
 
-    /** The HTTP timeout is 120 s; the `audio` supervisor's timeout is 180 s. */
-    public int $timeout = 180;
+    public int $timeout = self::TIMEOUT_SECONDS;
 
     /** A stale unique lock (crashed worker) expires after one hour. */
     public int $uniqueFor = 3_600;
@@ -55,6 +74,11 @@ final class GenerateMusic implements ShouldBeUnique, ShouldQueue
     public function __construct(public string $stepId)
     {
         $this->onQueue(self::QUEUE);
+
+        $default = config('queue.default');
+        if (is_string($default) && config("queue.connections.{$default}.driver") === 'redis') {
+            $this->onConnection(self::CONNECTION);
+        }
     }
 
     public function uniqueId(): string

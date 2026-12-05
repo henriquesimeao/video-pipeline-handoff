@@ -20,11 +20,18 @@ use RuntimeException;
  * content-addressed: `music/<input_hash>/<ulid>.<ext>`.
  *
  * Reuse is limited to the videos of the same channel: a track generated for one video of the channel backs every
- * later video of that channel with the same input hash (no call, no cost). A reused asset points to the original
- * file, with `meta.reused_from_asset_id` = the asset that was actually generated. A file is deleted only when no
- * asset references it any more.
+ * later video of that channel with the same input hash (no call, no cost). A candidate is reused only when its file
+ * is on disk and its sha256 equals `assets.checksum` (a truncated or replaced file is never reused). A reused asset
+ * points to the original file, with `meta.reused_from_asset_id` = the asset that was actually generated. A file is
+ * deleted only when no asset references it any more.
  *
- * Meta: `prompt`, `model`, `length_ms`, `format`, `mime`, `request_id`, `billed_credits`, `reused_from_asset_id`.
+ * Accepted risk (review L2): two videos of a channel started at the same time both miss the reuse and both pay for
+ * the same track; the second asset simply wins for later videos. Serialising generation per channel is not worth it
+ * for one track of about US$ 0,37.
+ *
+ * Meta: `prompt`, `model`, `length_ms`, `format`, `mime`, `request_id`, `billed_credits`, `ledger_id` (the
+ * `cost_ledger` row of this generation; null when the cost is not recorded yet, and on reused assets),
+ * `reused_from_asset_id`.
  */
 final class MusicAssets
 {
@@ -39,14 +46,14 @@ final class MusicAssets
     }
 
     /**
-     * A music asset of a video of `$channel` with that input hash and its file on disk: the video's own first,
+     * A music asset of a video of `$channel` with that input hash and an intact file on disk: the video's own first,
      * then the newest of the channel.
      */
     public function findReusable(string $inputHash, Channel $channel, ?Video $video = null): ?Asset
     {
         if ($video !== null) {
             $own = $this->current($video);
-            if ($own !== null && $own->input_hash === $inputHash && $this->fileExists($own)) {
+            if ($own !== null && $own->input_hash === $inputHash && $this->fileIntact($own)) {
                 return $own;
             }
         }
@@ -65,7 +72,7 @@ final class MusicAssets
             ->limit(self::MAX_REUSE_CANDIDATES)
             ->get();
 
-        return $candidates->first(fn (Asset $asset): bool => $this->fileExists($asset));
+        return $candidates->first(fn (Asset $asset): bool => $this->fileIntact($asset));
     }
 
     /**
@@ -144,6 +151,7 @@ final class MusicAssets
     {
         $meta = self::meta($source);
         $meta['reused_from_asset_id'] = self::rootId($source);
+        $meta['ledger_id'] = null;
 
         return $this->attach($video, $step, (string) $source->input_hash, $source->path, $source->checksum, $meta);
     }
@@ -178,8 +186,27 @@ final class MusicAssets
         return is_string($reusedFrom) && $reusedFrom !== '' ? $reusedFrom : (string) $asset->getKey();
     }
 
-    private function fileExists(Asset $asset): bool
+    /**
+     * The asset's file is on disk `local` and its sha256 (streamed, constant memory) equals `assets.checksum`.
+     */
+    private function fileIntact(Asset $asset): bool
     {
-        return $asset->disk === self::DISK && self::disk()->exists($asset->path);
+        if ($asset->disk !== self::DISK || ! self::disk()->exists($asset->path)) {
+            return false;
+        }
+
+        $stream = self::disk()->readStream($asset->path);
+        if (! is_resource($stream)) {
+            return false;
+        }
+
+        try {
+            $context = hash_init('sha256');
+            hash_update_stream($context, $stream);
+
+            return hash_equals($asset->checksum, hash_final($context));
+        } finally {
+            fclose($stream);
+        }
     }
 }

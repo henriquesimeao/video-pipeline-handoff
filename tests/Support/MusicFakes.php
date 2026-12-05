@@ -34,11 +34,11 @@ final class MusicFakes
     }
 
     /**
-     * Fake MP3 bytes, different per `$seed`.
+     * Fake MP3 bytes (ID3 tag, then MPEG frame headers; 12 KB+, above the client's 10 KB floor), different per `$seed`.
      */
     public static function mp3(string $seed = 'track'): string
     {
-        return "ID3\x04\x00\x00\x00\x00\x00\x00".hash('sha256', $seed, true).str_repeat("\xFF\xFB\x90\x00", 64);
+        return "ID3\x04\x00\x00\x00\x00\x00\x00".hash('sha256', $seed, true).str_repeat("\xFF\xFB\x90\x00", 3_000);
     }
 
     public static function success(string $requestId, ?string $bytes = null): mixed

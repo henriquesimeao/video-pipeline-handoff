@@ -53,6 +53,14 @@ final class MusicErrorMessage
         );
     }
 
+    /**
+     * `Detalhe: <safe exception message>`.
+     */
+    public static function detailOf(ElevenLabsException $exception): string
+    {
+        return 'Detalhe: '.self::detail($exception->getMessage());
+    }
+
     private static function detail(string $message): string
     {
         return mb_strimwidth(trim(str_replace(["\r", "\n"], ' ', $message)), 0, self::MAX_DETAIL_LENGTH, '…');

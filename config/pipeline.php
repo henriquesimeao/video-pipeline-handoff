@@ -74,7 +74,10 @@ return [
     | `length_ms` must be between 3 000 and 600 000. Music consumes the
     | subscription's credits (about `credits_per_minute`, to be confirmed),
     | recorded at the `music-credit` price and subject to the same quota as
-    | the voice (decision 60).
+    | the voice (decision 60). `timeout` is the HTTP timeout of the compose
+    | call in seconds (composing takes longer than speech); the job runs on
+    | queue `music` of the `redis-long` connection, whose `retry_after` and
+    | Horizon timeout are sized for it (GenerateMusic::TIMEOUT_SECONDS).
     |
     */
 
@@ -83,6 +86,7 @@ return [
         'length_ms' => 150_000,
         'credits_per_minute' => 900,
         'output_format' => 'mp3_48000_192',
+        'timeout' => 300,
     ],
 
 ];

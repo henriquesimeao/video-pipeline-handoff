@@ -7,7 +7,8 @@ namespace App\Domain\Music;
 use InvalidArgumentException;
 
 /**
- * `config('pipeline.music')`: model, track length, credits per minute and output format (decisions 74 and 80).
+ * `config('pipeline.music')`: model, track length, credits per minute, output format and HTTP timeout of the compose
+ * call (decisions 74 and 80).
  */
 final readonly class MusicSettings
 {
@@ -16,14 +17,19 @@ final readonly class MusicSettings
 
     public const int MAX_LENGTH_MS = 600_000;
 
+    /** Default HTTP timeout of the compose call, in seconds (`pipeline.music.timeout`). */
+    public const int DEFAULT_TIMEOUT_SECONDS = 300;
+
     /**
      * @param  positive-int  $creditsPerMinute
+     * @param  positive-int  $timeoutSeconds
      */
     public function __construct(
         public string $modelId,
         public int $lengthMs,
         public int $creditsPerMinute,
         public string $outputFormat,
+        public int $timeoutSeconds = self::DEFAULT_TIMEOUT_SECONDS,
     ) {
         if ($lengthMs < self::MIN_LENGTH_MS || $lengthMs > self::MAX_LENGTH_MS) {
             throw new InvalidArgumentException(sprintf(
@@ -49,6 +55,7 @@ final readonly class MusicSettings
         $config = is_array($config) ? $config : [];
         $credits = $config['credits_per_minute'] ?? null;
         $length = $config['length_ms'] ?? null;
+        $timeout = $config['timeout'] ?? self::DEFAULT_TIMEOUT_SECONDS;
 
         if (! is_int($credits) || $credits < 1) {
             throw new InvalidArgumentException('pipeline.music.credits_per_minute must be a positive integer.');
@@ -58,11 +65,16 @@ final readonly class MusicSettings
             throw new InvalidArgumentException('pipeline.music.length_ms must be an integer.');
         }
 
+        if (! is_int($timeout) || $timeout < 1) {
+            throw new InvalidArgumentException('pipeline.music.timeout must be a positive integer (seconds).');
+        }
+
         return new self(
             modelId: is_string($config['model_id'] ?? null) ? $config['model_id'] : '',
             lengthMs: $length,
             creditsPerMinute: $credits,
             outputFormat: is_string($config['output_format'] ?? null) ? $config['output_format'] : '',
+            timeoutSeconds: $timeout,
         );
     }
 

@@ -11,6 +11,7 @@ use App\Domain\Music\MusicAssets;
 use App\Domain\Music\MusicGenerator;
 use App\Domain\Music\MusicProduction;
 use App\Domain\Music\MusicPromptBuilder;
+use App\Domain\Music\MusicSettings;
 use App\Domain\Music\MusicTrack;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
@@ -25,6 +26,8 @@ use App\Models\ProviderPrice;
 use App\Models\User;
 use App\Models\Video;
 use Illuminate\Http\Client\Request;
+use Illuminate\Queue\MaxAttemptsExceededException;
+use Illuminate\Queue\TimeoutExceededException;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -88,7 +91,7 @@ describe('prompt', function (): void {
 });
 
 describe('start', function (): void {
-    it('creates one music step with the estimate in credits and queues it on «audio»', function (): void {
+    it('creates one music step with the estimate in credits and queues it on «music»', function (): void {
         Bus::fake();
         $video = MusicFakes::video();
 
@@ -99,7 +102,7 @@ describe('start', function (): void {
             ->and($step->scene_key)->toBeNull()
             ->and($step->status)->toBe(PipelineStepStatus::Pending)
             ->and($step->estimated_cost_usd)->toBe(MusicFakes::COST);
-        Bus::assertDispatched(GenerateMusic::class, fn (GenerateMusic $job): bool => $job->stepId === $step->getKey() && $job->queue === 'audio');
+        Bus::assertDispatched(GenerateMusic::class, fn (GenerateMusic $job): bool => $job->stepId === $step->getKey() && $job->queue === 'music');
     });
 
     it('returns the existing step instead of creating another', function (): void {
@@ -175,6 +178,7 @@ describe('generation', function (): void {
                 'mime' => 'audio/mpeg',
                 'request_id' => 'mreq-1',
                 'billed_credits' => MusicFakes::CREDITS,
+                'ledger_id' => CostLedger::query()->sole()->getKey(),
                 'reused_from_asset_id' => null,
             ]);
 
@@ -243,6 +247,158 @@ describe('generation', function (): void {
         music()->start(MusicFakes::video(MusicFakes::nextRevision($revision)));
 
         expect(MusicFakes::musicRequests())->toHaveCount(2);
+    });
+
+    it('does not reuse a file whose checksum no longer matches', function (string $replacement): void {
+        MusicFakes::fakeApi();
+        $revision = AudioFakes::revision();
+        music()->start(MusicFakes::video($revision));
+        $original = Asset::query()->where('type', AssetType::Music)->sole();
+        Storage::disk('local')->put($original->path, $replacement);
+
+        $second = MusicFakes::video(MusicFakes::nextRevision($revision));
+        expect(music()->estimate($second))->toBe(MusicFakes::COST);
+
+        music()->start($second);
+        $new = Asset::query()->where('video_id', $second->getKey())->where('type', AssetType::Music)->sole();
+
+        expect(MusicFakes::musicRequests())->toHaveCount(2)
+            ->and($new->path)->not->toBe($original->path)
+            ->and($new->meta['reused_from_asset_id'])->toBeNull()
+            ->and(CostLedger::query()->count())->toBe(2);
+    })->with([
+        'truncated' => [substr(MusicFakes::mp3('mreq-1'), 0, 100)],
+        'replaced' => [MusicFakes::mp3('other')],
+    ]);
+});
+
+describe('in-flight credits and duplicates', function (): void {
+    it('counts the credits a running step was checked with, not the current config', function (): void {
+        $other = MusicFakes::video(AudioFakes::revision());
+        $otherStep = PipelineStep::factory()->step(PipelineStepName::Music)->create(['video_id' => $other->getKey()]);
+
+        // The other step starts (and stays in flight: its call is "still running").
+        MusicFakes::fakeApi(function () use ($otherStep): mixed {
+            expect(app(MusicGenerator::class)->runningCredits())->toBe(MusicFakes::CREDITS)
+                ->and(Cache::get(MusicGenerator::runningCreditsKey($otherStep)))->toBe(MusicFakes::CREDITS);
+
+            // The config changes while the call is in flight: the in-flight count does not follow it.
+            config()->set('pipeline.music.length_ms', 600_000);
+
+            expect(app(MusicGenerator::class)->runningCredits())->toBe(MusicFakes::CREDITS)
+                ->and(app(MusicGenerator::class)->creditsFor($otherStep))->toBe(9_000);
+
+            return MusicFakes::success('mreq-1');
+        });
+
+        app(MusicGenerator::class)->generate($otherStep);
+
+        expect($otherStep->refresh()->status)->toBe(PipelineStepStatus::Done);
+    });
+
+    it('falls back to the track credits when the stored reading is gone', function (): void {
+        $video = MusicFakes::video();
+        $step = PipelineStep::factory()->step(PipelineStepName::Music)->running()->create(['video_id' => $video->getKey()]);
+
+        expect(app(MusicGenerator::class)->runningCredits())->toBe(MusicFakes::CREDITS)
+            ->and(app(MusicGenerator::class)->runningCredits($step))->toBe(0);
+    });
+
+    it('never calls twice when a duplicate job runs while the first one is calling', function (): void {
+        Bus::fake();
+        $step = music()->start(MusicFakes::video());
+        MusicFakes::fakeApi(function (Request $request, int $number) use ($step): mixed {
+            if ($number === 1) {
+                // A duplicate of the same step (e.g. a redelivery) runs now: the step is running and not stale.
+                runMusicJob($step)->assertNotReleased();
+            }
+
+            return MusicFakes::success("mreq-{$number}");
+        });
+
+        runMusicJob($step);
+
+        expect(MusicFakes::musicRequests())->toHaveCount(1)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done)
+            ->and(CostLedger::query()->count())->toBe(1)
+            ->and(Asset::query()->where('type', AssetType::Music)->count())->toBe(1);
+    });
+
+    it('takes over a running step once it is stale, and not before', function (): void {
+        Bus::fake();
+        $step = music()->start(MusicFakes::video());
+        $step->forceFill(['status' => PipelineStepStatus::Running, 'started_at' => now()->subSeconds(GenerateMusic::STALE_RUNNING_SECONDS - 5)])->save();
+        MusicFakes::fakeApi();
+
+        runMusicJob($step);
+        expect(MusicFakes::musicRequests())->toHaveCount(0)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Running);
+
+        $this->travel(10)->seconds();
+        runMusicJob($step);
+
+        expect(MusicFakes::musicRequests())->toHaveCount(1)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done);
+    });
+});
+
+describe('queue, timeouts', function (): void {
+    it('runs on queue «music» of «redis-long» when the default connection is Redis', function (): void {
+        config()->set('queue.default', 'redis');
+        expect((new GenerateMusic('step-1'))->connection)->toBe('redis-long')
+            ->and((new GenerateMusic('step-1'))->queue)->toBe('music');
+
+        config()->set('queue.default', 'sync');
+        expect((new GenerateMusic('step-1'))->connection)->toBeNull();
+    });
+
+    it('fits the time budget: HTTP timeout and lock wait < job timeout ≤ supervisor < stale < retry_after', function (): void {
+        $job = new GenerateMusic('step-1');
+        $supervisor = config('horizon.defaults.supervisor-music');
+        $retryAfter = config('queue.connections.redis-long.retry_after');
+        $subscriptionTimeout = config('services.elevenlabs.timeout');
+
+        expect($supervisor['connection'])->toBe('redis-long')
+            ->and($supervisor['queue'])->toBe(['music'])
+            ->and($supervisor['maxProcesses'])->toBe(1)
+            ->and(config('queue.connections.redis-long.driver'))->toBe('redis')
+            ->and($job->timeout)->toBe(600)
+            ->and(MusicSettings::fromConfig()->timeoutSeconds)->toBe(300)
+            ->and(GenerateMusic::QUOTA_LOCK_WAIT_SECONDS + $subscriptionTimeout + MusicSettings::fromConfig()->timeoutSeconds)
+            ->toBeLessThan($job->timeout)
+            ->and($job->timeout)->toBeLessThanOrEqual($supervisor['timeout'])
+            ->and(GenerateMusic::STALE_RUNNING_SECONDS)->toBeGreaterThan($job->timeout)
+            ->and($retryAfter)->toBe(660)
+            ->and($retryAfter)->toBeGreaterThan(GenerateMusic::STALE_RUNNING_SECONDS);
+    });
+
+    it('fails the step when the job times out or runs out of attempts', function (Throwable $exception): void {
+        Bus::fake();
+        $step = music()->start(MusicFakes::video());
+        $step->forceFill(['status' => PipelineStepStatus::Running, 'started_at' => now()])->save();
+
+        (new GenerateMusic((string) $step->getKey()))->failed($exception);
+
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toStartWith('Erro inesperado ao gerar a trilha musical')
+            ->and($step->error)->toContain(class_basename($exception));
+    })->with([
+        'timeout' => [new TimeoutExceededException('App\Jobs\Music\GenerateMusic has timed out.')],
+        'attempts' => [new MaxAttemptsExceededException('App\Jobs\Music\GenerateMusic has been attempted too many times.')],
+    ]);
+
+    it('fails the step after the last retryable attempt, without releasing', function (): void {
+        Bus::fake();
+        $step = music()->start(MusicFakes::video());
+        MusicFakes::fakeApi(fn (): mixed => Http::response(['detail' => 'boom'], 503));
+
+        $job = (new GenerateMusic((string) $step->getKey()))->withFakeQueueInteractions();
+        $job->job->attempts = 5;
+        $job->handle(app(MusicGenerator::class));
+
+        $job->assertNotReleased();
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toStartWith('A ElevenLabs falhou ou não respondeu em 5 tentativa(s).');
     });
 });
 
@@ -381,17 +537,99 @@ describe('errors and retries', function (): void {
             ->and(CostLedger::query()->count())->toBe(0);
     });
 
-    it('fails a 200 response without audio as a server error', function (): void {
+    it('does not retry a 200 answer without audio: records its cost and fails the step', function (Closure $response): void {
+        Bus::fake();
+        $video = MusicFakes::video();
+        $step = music()->start($video);
+        MusicFakes::fakeApi(fn (): mixed => $response());
+
+        $job = runMusicJob($step);
+
+        $job->assertNotReleased();
+        $ledger = CostLedger::query()->sole();
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toStartWith('A ElevenLabs respondeu sem uma trilha MP3 válida; nada foi guardado. O custo da chamada foi registrado por precaução')
+            ->and($step->error)->toContain('(invalid_response)')
+            ->and($step->error)->not->toContain('sk_test_music')
+            ->and($ledger->pipeline_step_id)->toBe($step->getKey())
+            ->and($ledger->cost_usd)->toBe(MusicFakes::COST)
+            ->and(Asset::query()->count())->toBe(0)
+            ->and(Storage::disk('local')->allFiles())->toBe([])
+            ->and(MusicFakes::musicRequests())->toHaveCount(1)
+            ->and($video->refresh()->status)->toBe(VideoStatus::Producing);
+    })->with([
+        'JSON' => [fn () => Http::response(['detail' => 'no audio'], 200)],
+        'small body' => [fn () => Http::response('ID3'.str_repeat("\x00", 100), 200, ['Content-Type' => 'audio/mpeg'])],
+        'not an MP3' => [fn () => Http::response(str_repeat('A', 20_000), 200, ['Content-Type' => 'audio/mpeg'])],
+    ]);
+
+    it('fails an invalid answer even when its cost cannot be recorded', function (): void {
         Bus::fake();
         $step = music()->start(MusicFakes::video());
-        MusicFakes::fakeApi(fn (): mixed => Http::response(['detail' => 'no audio'], 200));
+        MusicFakes::fakeApi(function (): mixed {
+            ProviderPrice::query()->each(fn (ProviderPrice $price): ?bool => $price->delete());
 
-        $job = (new GenerateMusic((string) $step?->getKey()))->withFakeQueueInteractions();
-        $job->job->attempts = 5;
-        $job->handle(app(MusicGenerator::class));
+            return Http::response('', 200);
+        });
 
-        expect($step?->refresh()->status)->toBe(PipelineStepStatus::Failed)
-            ->and($step?->error)->toContain('(invalid_response)');
+        runMusicJob($step);
+
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toContain('O custo da chamada não pôde ser registrado: Sem preço vigente elevenlabs/music-credit')
+            ->and(CostLedger::query()->count())->toBe(0);
+    });
+
+    it('records each generation once, tied to its asset, across an invalid answer and a cost failure', function (): void {
+        Bus::fake();
+        $video = MusicFakes::video();
+        $step = music()->start($video);
+        $wrongUnit = null;
+
+        // 1st call: invalid answer (cost recorded, no asset). 2nd call: real track, but a price per character takes
+        // over during the call (asset kept, cost not recorded). No 3rd call is expected.
+        MusicFakes::fakeApi(function (Request $request, int $number) use (&$wrongUnit): mixed {
+            if ($number === 1) {
+                return Http::response('', 200);
+            }
+
+            $wrongUnit = ProviderPrice::factory()->create([
+                'provider' => 'elevenlabs',
+                'sku' => 'music-credit',
+                'unit_type' => '1k chars',
+                'unit_price_usd' => '0.165000',
+                'valid_from' => now(config('app.display_timezone'))->toDateString(),
+            ]);
+
+            return MusicFakes::success('mreq-paid');
+        });
+
+        runMusicJob($step);
+        expect(CostLedger::query()->count())->toBe(1);
+
+        music()->retry($step);
+        runMusicJob($step);
+        $asset = Asset::query()->where('video_id', $video->getKey())->where('type', AssetType::Music)->sole();
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toStartWith('A trilha foi gerada e guardada, mas o custo não foi registrado.')
+            ->and($asset->meta['ledger_id'])->toBeNull()
+            ->and(CostLedger::query()->count())->toBe(1);
+
+        // Retry: the step already has a ledger row (the invalid answer), but not for this asset → recorded now, no call.
+        $wrongUnit?->delete();
+        music()->retry($step);
+        runMusicJob($step);
+
+        $asset->refresh();
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Done)
+            ->and(MusicFakes::musicRequests())->toHaveCount(2)
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(2)
+            ->and(CostLedger::query()->whereKey($asset->meta['ledger_id'])->exists())->toBeTrue();
+
+        // Once more: nothing new is recorded.
+        $step->forceFill(['status' => PipelineStepStatus::Failed])->save();
+        music()->retry($step);
+        runMusicJob($step);
+        expect(CostLedger::query()->count())->toBe(2);
     });
 
     it('keeps the file of a paid call when the cost cannot be recorded, and records it on retry', function (): void {
