@@ -56,6 +56,34 @@ docker compose exec app php artisan make:filament-user
 Then sign in at http://localhost:8090/admin. Horizon (`/horizon`) is available to the same signed-in user.
 The panel is in Portuguese and shows dates in `America/Sao_Paulo`; the app and the database use UTC.
 
+## Importing a script
+
+Scripts come from the Claude skill as JSON (contract: `docs/contracts/script.schema.v1.json`).
+
+1. **Find the channel id.** In *Cadastros → Canais*, copy the channel's ID (copy button). The skill puts it in `channel_id`.
+2. **Import.** In *Roteiros → Importar roteiro*, either upload the `.json` file (up to 2 MB; it is read and discarded)
+   or paste the JSON in *Colar JSON* (up to 150 KB; the browser cuts longer pastes, so use the file upload for big
+   scripts). Fill only one of them, then click *Importar*. An uploaded file is discarded after every attempt,
+   including refused ones: select it again to retry. If a request still gets too large for the panel (1 MB, mostly
+   from pasting several times), the page answers *A requisição ficou grande demais…*: use the file upload.
+   - Errors: nothing is saved. They are listed on the page, grouped as general errors, then by scene (`s004`),
+     then by short (`sh01`), each with its JSON path. The page lists the first 200 errors and says how many more
+     there are. A pasted text stays in the field so you can fix it there.
+   - Success: you go to the script's page. Warnings (estimated duration off by more than 20%, unknown pose,
+     character scene in a channel without character) do not block the import; they are shown in a notification
+     and stay listed on the revision.
+3. **Find the script id.** On the script's page (*Roteiros → Roteiros → Ver*), the header shows
+   *ID do roteiro (script_id)* with a copy button.
+4. **New revision.** Send the same JSON back with `"script_id": "<that id>"` and `"revision"` = current revision + 1
+   (the page header shows the current one), and import it the same way. The first import of a script has no
+   `script_id` and `"revision": 1`. Revisions are immutable: the same content cannot be imported twice, and a
+   revision cannot change the channel or the format.
+
+The script's page lists every revision; *Ver* on a row shows that revision's warnings, scenes (with word count and
+estimated duration at 150 words per minute), totals, shorts and sources. Poses are shown only when the channel has a
+character that is not deleted, since the importer ignores them otherwise. *Baixar JSON* downloads the shown
+revision as `<title-slug>.r<revision>.json`.
+
 ## Tests and quality
 
 Tests use MySQL, database `video_pipeline_testing` (see `phpunit.xml`). A guard in `tests/TestCase.php`
