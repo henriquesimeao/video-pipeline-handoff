@@ -1,10 +1,24 @@
 # T05 — Filament: script import screen and script views
 
-Phase 1, task 5 (last of Phase 1). Depends on T03 and T04. Read `.kiro/steering/project.md`, `docs/decisions.md`
+Phase 1, task 5 (last of Phase 1). Depends on T03 and T04. Agent `laravel-dev-worktree` (parallel mode). Read `.kiro/steering/project.md`, `docs/decisions.md`
 (23, 24, 25, 26, 35, 36) and the T04 code (`App\Domain\Scripts\ScriptImporter`, `ImportResult`, `ImportIssue`).
 Use Boost `search-docs` for Filament 5 APIs.
 
 **Out of scope:** changes to importer rules (if the importer needs a change, report it), any migration, any package, Phase 2 (audio).
+
+## 0. Notes from the T04 review (read before coding)
+
+- **Runs in parallel with T03b and T04b** (worktree, test DB `video_pipeline_testing_t05`). Do not touch `app/Domain/Scripts/**`
+  (T04b) nor `app/Filament/Resources/{Channels,Voices,Characters,Templates,ProviderPrices}/**` (T03b).
+- **"Baixar JSON":** build it from `json_decode($revision->getRawOriginal('payload'))` (objects, so `{}` stays `{}`), pretty-printed.
+  MySQL JSON columns reorder keys, so never assert byte equality with the original file; assert the canonical checksum
+  (`ScriptChecksum::forJson()` of the download equals the revision's checksum).
+- **General vs scene errors:** issues with `path` null or `''` are general. Show `invalid_template_schema` among the general errors
+  (once per template key, the fix is in the Templates panel), even though it carries a `sceneId`.
+- `duplicate_scene_id` carries the repeated id as `sceneId`: it is shown in that scene's group (expected).
+- Importing the example as-is returns a `duration_mismatch` warning (shortened example vs 25:00 target): the "paste the example"
+  test must expect success **and** the warning notification.
+- UTF-8 BOM is stripped by the importer (T04b); do not duplicate it in the page.
 
 ## 1. Import page — "Importar roteiro" (navigation group "Roteiros")
 
@@ -51,7 +65,7 @@ No create/edit/delete actions anywhere (revisions are immutable; scripts change 
 
 ## Acceptance criteria (paste real output)
 
-1. `docker compose exec app ./vendor/bin/pest` → all green (all Phase 1 tests).
-2. `docker compose exec app ./vendor/bin/pint --test` → clean; `docker compose exec app ./vendor/bin/phpstan analyse` → no errors.
+1. `docker compose run --rm --no-deps -e DB_DATABASE=video_pipeline_testing_t05 app ./vendor/bin/pest` → all green (all Phase 1 tests).
+2. `docker compose run --rm --no-deps app ./vendor/bin/pint --test` → clean; `… app ./vendor/bin/phpstan analyse` → no errors.
 3. Manual smoke with curl is not enough for Livewire; rely on the Filament tests above.
 4. Report includes a short "how to use" for the README (import, find script id, new revision) — and add it to `README.md`.
