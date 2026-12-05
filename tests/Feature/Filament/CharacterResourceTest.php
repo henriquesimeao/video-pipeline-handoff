@@ -41,7 +41,16 @@ it('lists characters with pose count and channels', function (): void {
         ->assertOk()
         ->assertCanSeeTableRecords([$character])
         ->assertTableColumnStateSet('poses_count', 3, $character)
-        ->assertTableColumnStateSet('channels.name', ['Science Daily'], $character);
+        ->assertTableColumnStateSet('channels_in_use', ['Science Daily'], $character);
+});
+
+it('lists soft-deleted channels using the character, labelled', function (): void {
+    $character = Character::factory()->create();
+    Channel::factory()->withCharacter($character)->create(['name' => 'Active']);
+    Channel::factory()->withCharacter($character)->create(['name' => 'Old'])->delete();
+
+    Livewire::test(ListCharacters::class)
+        ->assertTableColumnStateSet('channels_in_use', ['Active', 'Old (excluído)'], $character);
 });
 
 it('creates a character with poses and mouths mapped to the poses JSON', function (): void {
@@ -132,4 +141,36 @@ it('keeps a character used by a channel when force deleting it', function (): vo
         ->assertNotified('Não foi possível excluir permanentemente');
 
     expect(Character::withTrashed()->find($character->getKey()))->not->toBeNull();
+});
+
+it('keeps a character used only by a soft-deleted channel when force deleting it', function (): void {
+    $character = Character::factory()->create();
+    Channel::factory()->withCharacter($character)->create()->delete();
+    $character->delete();
+
+    Livewire::test(ListCharacters::class)
+        ->filterTable('trashed', false)
+        ->callAction(TestAction::make('forceDelete')->table($character))
+        ->assertNotified('Não foi possível excluir permanentemente');
+
+    expect(Character::withTrashed()->find($character->getKey()))->not->toBeNull();
+});
+
+it('bulk force deletes unreferenced characters and keeps referenced ones', function (): void {
+    $usedByActive = Character::factory()->create();
+    $usedByTrashed = Character::factory()->create();
+    $unused = Character::factory()->create();
+    Channel::factory()->withCharacter($usedByActive)->create();
+    Channel::factory()->withCharacter($usedByTrashed)->create()->delete();
+    collect([$usedByActive, $usedByTrashed, $unused])->each->delete();
+
+    Livewire::test(ListCharacters::class)
+        ->filterTable('trashed', false)
+        ->selectTableRecords([$usedByActive->getKey(), $usedByTrashed->getKey(), $unused->getKey()])
+        ->callAction(TestAction::make('forceDelete')->table()->bulk())
+        ->assertNotified('1 excluído permanentemente; 2 mantidos porque ainda estão em uso (inclusive por registros excluídos).');
+
+    expect(Character::withTrashed()->find($unused->getKey()))->toBeNull()
+        ->and(Character::withTrashed()->find($usedByActive->getKey()))->not->toBeNull()
+        ->and(Character::withTrashed()->find($usedByTrashed->getKey()))->not->toBeNull();
 });

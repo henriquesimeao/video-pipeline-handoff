@@ -5,17 +5,24 @@ declare(strict_types=1);
 namespace App\Filament\Resources\Templates\Schemas;
 
 use App\Filament\Forms\JsonEditor;
+use App\Filament\Support\TrashedSelection;
 use App\Models\Channel;
 use App\Models\Template;
+use App\Rules\NotTrashed;
 use App\Rules\UniqueIncludingTrashed;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 
 final class TemplateForm
 {
+    public const string TRASHED_CHANNEL_MESSAGE = 'O canal deste template foi excluído — restaure-o ou mude o escopo para Global.';
+
+    public const string TRASHED_CHANNEL_HINT = 'Canal excluído: restaure-o ou mude o escopo para Global.';
+
     private const string DEFAULT_PARAMS_SCHEMA = <<<'JSON'
         {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -39,8 +46,17 @@ final class TemplateForm
                             ->label('Canal')
                             ->placeholder('Global')
                             ->helperText('Vazio = template global, disponível para todos os canais.')
-                            ->options(fn (): array => Channel::query()->orderBy('name')->pluck('name', 'id')->all())
-                            ->searchable(),
+                            ->options(fn (?Template $record): array => self::channelOptions($record))
+                            ->searchable()
+                            ->live()
+                            ->hint(fn (mixed $state): ?string => TrashedSelection::isTrashed(Channel::withTrashed(), $state)
+                                ? self::TRASHED_CHANNEL_HINT
+                                : null)
+                            ->hintIcon(fn (mixed $state): ?Heroicon => TrashedSelection::isTrashed(Channel::withTrashed(), $state)
+                                ? Heroicon::ExclamationTriangle
+                                : null)
+                            ->hintColor('danger')
+                            ->rule(new NotTrashed(Channel::withTrashed(), self::TRASHED_CHANNEL_MESSAGE)),
                         TextInput::make('key')
                             ->label('Chave')
                             ->helperText('Usada em visual.template nos roteiros: letras minúsculas, números e _.')
@@ -60,6 +76,23 @@ final class TemplateForm
                             ->columnSpanFull(),
                     ]),
             ]);
+    }
+
+    /**
+     * Active channels, plus the edited template's own channel when it is soft-deleted (decision 44).
+     *
+     * @return array<string, string>
+     */
+    public static function channelOptions(?Template $record): array
+    {
+        $options = Channel::query()->orderBy('name')->pluck('name', 'id')->all();
+
+        return TrashedSelection::withCurrent(
+            $options,
+            Channel::withTrashed(),
+            $record?->channel_id,
+            fn (Channel $channel): string => $channel->name,
+        );
     }
 
     /**
