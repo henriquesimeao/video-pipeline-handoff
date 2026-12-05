@@ -1,0 +1,426 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:video-pipeline:schema:script:1",
+  "title": "Video script",
+  "description": "Approved script imported by the video pipeline. Produced by the topic/script skill. Major version 1: any 1.x.y file must validate against this schema. The importer also checks rules JSON Schema cannot express: the channel exists; scene_id values are unique; every shorts[].scene_ids entry exists in scenes; every source_ids entry exists in sources; the narration length fits target_duration_sec (about 150 words per minute, warning outside +/-20%).",
+  "type": "object",
+  "additionalProperties": false,
+  "patternProperties": {
+    "^x-": {}
+  },
+  "required": [
+    "schema_version",
+    "channel_id",
+    "format",
+    "language",
+    "target_duration_sec",
+    "title",
+    "topic",
+    "scenes"
+  ],
+  "properties": {
+    "schema_version": {
+      "description": "Semantic version of this contract. Major must be 1.",
+      "type": "string",
+      "pattern": "^1\\.[0-9]+\\.[0-9]+$"
+    },
+    "script_id": {
+      "description": "Omit on first import (the pipeline assigns it). Send it back when importing a new revision of the same script.",
+      "$ref": "#/$defs/id"
+    },
+    "revision": {
+      "description": "Content revision of this script, starting at 1.",
+      "type": "integer",
+      "minimum": 1,
+      "default": 1
+    },
+    "channel_id": {
+      "description": "Channel that will publish the video. Voice, character, templates and renderer come from the channel configuration, never from the script.",
+      "$ref": "#/$defs/id"
+    },
+    "format": {
+      "type": "string",
+      "enum": [
+        "long",
+        "short"
+      ]
+    },
+    "language": {
+      "description": "BCP 47 language tag of the narration.",
+      "type": "string",
+      "pattern": "^[a-z]{2,3}(-[A-Z]{2})?$",
+      "examples": [
+        "en-US"
+      ]
+    },
+    "target_duration_sec": {
+      "description": "Intended duration. The real duration comes from the generated audio.",
+      "type": "integer",
+      "minimum": 10,
+      "maximum": 3600
+    },
+    "renderer": {
+      "description": "Optional override of the channel's default renderer, for side-by-side tests.",
+      "type": "string",
+      "enum": [
+        "hyperframes",
+        "remotion"
+      ]
+    },
+    "title": {
+      "description": "Working title of the video.",
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 100
+    },
+    "topic": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "theme",
+        "angle",
+        "audience"
+      ],
+      "properties": {
+        "theme": {
+          "type": "string",
+          "minLength": 1
+        },
+        "angle": {
+          "type": "string",
+          "minLength": 1
+        },
+        "audience": {
+          "type": "string",
+          "minLength": 1
+        },
+        "why_now": {
+          "type": "string"
+        }
+      }
+    },
+    "music": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mood": {
+          "type": "string"
+        },
+        "energy": {
+          "type": "string",
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ]
+        }
+      }
+    },
+    "seo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "title",
+        "description",
+        "tags"
+      ],
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "title_alternatives": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 100
+          },
+          "maxItems": 5
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 5000
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "uniqueItems": true
+        },
+        "thumbnail": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string",
+              "maxLength": 40
+            },
+            "concept": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "sources": {
+      "description": "Research sources. Scenes cite them by id so facts can be checked.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "source_id",
+          "title",
+          "url"
+        ],
+        "properties": {
+          "source_id": {
+            "type": "string",
+            "pattern": "^src[0-9]{2,3}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "url": {
+            "type": "string",
+            "format": "uri",
+            "pattern": "^https?://"
+          },
+          "accessed_on": {
+            "type": "string",
+            "format": "date"
+          }
+        }
+      }
+    },
+    "scenes": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/scene"
+      }
+    },
+    "shorts": {
+      "description": "Shorts to cut from this long video, by scene. Only for format long.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "short_id",
+          "title",
+          "scene_ids"
+        ],
+        "properties": {
+          "short_id": {
+            "type": "string",
+            "pattern": "^sh[0-9]{2}$"
+          },
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 100
+          },
+          "hook": {
+            "description": "Optional extra opening line recorded only for the short.",
+            "type": "string"
+          },
+          "scene_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/$defs/scene_id"
+            },
+            "uniqueItems": true
+          }
+        }
+      }
+    },
+    "notes": {
+      "description": "Free notes for the human reviewer. Not used by the pipeline.",
+      "type": "string"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "format": {
+            "const": "short"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "target_duration_sec": {
+            "maximum": 180
+          },
+          "shorts": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "id": {
+      "description": "UUID v7 (RFC 9562), lowercase, as generated by Laravel's HasUuids.",
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "scene_id": {
+      "description": "Stable id inside the script, kept across revisions so a single scene can be redone.",
+      "type": "string",
+      "pattern": "^s[0-9]{3}$"
+    },
+    "scene": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "scene_id",
+        "narration",
+        "visual"
+      ],
+      "properties": {
+        "scene_id": {
+          "$ref": "#/$defs/scene_id"
+        },
+        "section": {
+          "description": "Chapter this scene belongs to. Chapters are timed from the audio.",
+          "type": "string"
+        },
+        "narration": {
+          "description": "Exact text sent to text-to-speech.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2500
+        },
+        "delivery": {
+          "description": "Optional hint for how the line is spoken (pace, emotion).",
+          "type": "string",
+          "maxLength": 200
+        },
+        "character": {
+          "description": "Ignored when the channel has no character.",
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "visible": {
+              "type": "boolean",
+              "default": true
+            },
+            "pose": {
+              "type": "string"
+            },
+            "emotion": {
+              "type": "string"
+            }
+          }
+        },
+        "visual": {
+          "$ref": "#/$defs/visual"
+        },
+        "on_screen_text": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "source_ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "pattern": "^src[0-9]{2,3}$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "visual": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "enum": [
+            "character",
+            "template",
+            "stock",
+            "ai_image",
+            "ai_video"
+          ]
+        },
+        "template": {
+          "description": "Template key from the channel's template library.",
+          "type": "string",
+          "pattern": "^[a-z0-9_]+$"
+        },
+        "params": {
+          "description": "Template parameters, validated against the template's own schema at import.",
+          "type": "object"
+        },
+        "query": {
+          "description": "Search terms for the stock media library.",
+          "type": "string"
+        },
+        "prompt": {
+          "description": "Prompt for AI image or video generation.",
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "template"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "template"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "stock"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "query"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "enum": [
+                  "ai_image",
+                  "ai_video"
+                ]
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "prompt"
+            ]
+          }
+        }
+      ]
+    }
+  }
+}

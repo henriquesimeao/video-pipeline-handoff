@@ -1,0 +1,162 @@
+{
+  "schema_version": "1.0.0",
+  "revision": 1,
+  "channel_id": "019af3c2-7b1c-7d2e-8f3a-5c6d7e8f9a0b",
+  "format": "long",
+  "language": "en-US",
+  "target_duration_sec": 1500,
+  "title": "Why elevators almost never fall",
+  "topic": {
+    "theme": "How elevators work",
+    "angle": "The safety engineering that makes falling elevators almost impossible",
+    "audience": "Curious adults with no engineering background"
+  },
+  "music": {
+    "mood": "curious, light",
+    "energy": "medium"
+  },
+  "seo": {
+    "title": "Why Elevators Almost Never Fall",
+    "title_alternatives": [
+      "The Invention That Made Skyscrapers Possible",
+      "What Really Happens If an Elevator Cable Snaps?"
+    ],
+    "description": "You step into a metal box hanging on cables, hundreds of meters up. Why does it almost never fall? From a 19th-century safety brake to modern counterweights, here is how elevators keep you safe.",
+    "tags": [
+      "elevator",
+      "engineering",
+      "physics",
+      "counterweight",
+      "skyscraper"
+    ],
+    "thumbnail": {
+      "text": "CABLE SNAPS?",
+      "concept": "Character pointing at an elevator car with a snapped cable, car still held in place"
+    }
+  },
+  "sources": [
+    {
+      "source_id": "src01",
+      "title": "Elisha Otis - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Elisha_Otis",
+      "accessed_on": "2026-12-05"
+    },
+    {
+      "source_id": "src02",
+      "title": "Elevator - Wikipedia",
+      "url": "https://en.wikipedia.org/wiki/Elevator",
+      "accessed_on": "2026-12-05"
+    }
+  ],
+  "scenes": [
+    {
+      "scene_id": "s001",
+      "section": "Intro",
+      "narration": "Every day you step into a metal box, hanging on cables, hundreds of meters above the ground. And you don't even think about it. Why?",
+      "delivery": "curious, slightly playful",
+      "character": {
+        "pose": "pointing",
+        "emotion": "curious"
+      },
+      "visual": {
+        "type": "character"
+      }
+    },
+    {
+      "scene_id": "s002",
+      "section": "The safety brake",
+      "narration": "In the 1850s, a mechanic named Elisha Otis stood on an open platform, high above a crowd, and ordered the only rope holding it to be cut.",
+      "character": {
+        "visible": false
+      },
+      "visual": {
+        "type": "template",
+        "template": "timeline",
+        "params": {
+          "year": "1850s",
+          "label": "Otis demonstrates the safety brake"
+        }
+      },
+      "source_ids": [
+        "src01"
+      ]
+    },
+    {
+      "scene_id": "s003",
+      "section": "The safety brake",
+      "narration": "The platform dropped a few centimeters and stopped. Spring-loaded teeth had locked into the guide rails. That single idea made tall buildings possible.",
+      "character": {
+        "pose": "explaining",
+        "emotion": "excited"
+      },
+      "visual": {
+        "type": "template",
+        "template": "labeled_diagram",
+        "params": {
+          "diagram": "safety_brake",
+          "highlight": "rail_teeth"
+        }
+      },
+      "on_screen_text": "No tension on the rope = brakes lock",
+      "source_ids": [
+        "src01"
+      ]
+    },
+    {
+      "scene_id": "s004",
+      "section": "The counterweight",
+      "narration": "Here is the second trick: the motor barely lifts anything. A heavy counterweight on the other side of the cable balances the car.",
+      "character": {
+        "pose": "thinking",
+        "emotion": "confident"
+      },
+      "visual": {
+        "type": "template",
+        "template": "labeled_diagram",
+        "params": {
+          "diagram": "counterweight",
+          "highlight": "counterweight"
+        }
+      },
+      "source_ids": [
+        "src02"
+      ]
+    },
+    {
+      "scene_id": "s005",
+      "section": "The counterweight",
+      "narration": "Modern elevator shafts in skyscrapers hide a surprising amount of machinery.",
+      "character": {
+        "visible": false
+      },
+      "visual": {
+        "type": "stock",
+        "query": "elevator shaft cables machinery"
+      }
+    },
+    {
+      "scene_id": "s006",
+      "section": "Outro",
+      "narration": "So next time the doors close, remember: you are riding on one of the smartest safety ideas of the industrial age.",
+      "character": {
+        "pose": "waving",
+        "emotion": "happy"
+      },
+      "visual": {
+        "type": "character"
+      }
+    }
+  ],
+  "shorts": [
+    {
+      "short_id": "sh01",
+      "title": "The man who cut his own elevator rope",
+      "hook": "Would you cut the only rope holding you up?",
+      "scene_ids": [
+        "s002",
+        "s003"
+      ]
+    }
+  ],
+  "notes": "Shortened example: a real 25-minute script has about 60 to 90 scenes."
+}

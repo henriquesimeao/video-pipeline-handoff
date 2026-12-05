@@ -1,0 +1,141 @@
+# Modelo de dados (aprovado em 05/12/2026)
+
+Todas as tabelas: chave primária `id` UUID v7 (`CHAR(36)`, `HasUuids`) e `timestamps`.
+Arquivos sempre referenciados por `disk` + `path` (local agora, S3 depois).
+
+```mermaid
+erDiagram
+  VOICES ||--|| CHANNELS : "voz fixa"
+  CHARACTERS |o--o{ CHANNELS : "opcional"
+  CHANNELS ||--o{ TEMPLATES : "estilo"
+  CHANNELS ||--o{ SCRIPTS : publica
+  SCRIPTS ||--|{ SCRIPT_REVISIONS : versiona
+  SCRIPT_REVISIONS ||--o{ VIDEOS : "gera longo e shorts"
+  VIDEOS ||--o{ PIPELINE_STEPS : executa
+  VIDEOS ||--o{ ASSETS : produz
+  PIPELINE_STEPS ||--o{ COST_LEDGER : custa
+  PROVIDER_PRICES ||--o{ COST_LEDGER : precifica
+```
+
+## Tabelas
+
+### channels
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| name, slug | string | slug único |
+| language | string | BCP 47, ex.: en-US |
+| voice_id | uuid FK → voices | único: uma voz por canal |
+| character_id | uuid FK → characters, nullable | canal sem personagem = null |
+| default_renderer | enum(hyperframes, remotion) | sobreposto por vídeo |
+| style | json | cores, fontes, logo |
+| bible | text | tom, público, regras do canal |
+| youtube_channel_ref | string, nullable | conta/canal de destino |
+| budget_long_usd, budget_short_usd | decimal(8,2) | orçamento por vídeo |
+
+### voices
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| provider | string | elevenlabs |
+| provider_voice_id | string | voice_id da ElevenLabs |
+| settings | json | stability, similarity, style… (fixos) |
+| pronunciation_dict | string, nullable | referência do dicionário de pronúncia |
+
+### characters
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| name | string | |
+| bible | text | personalidade, bordões |
+| sprite_disk, sprite_path | string | pasta com as camadas |
+| poses | json | poses disponíveis e bocas (Rhubarb A–H, X) |
+
+### templates
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| channel_id | uuid FK, nullable | null = template global |
+| key | string | ex.: labeled_diagram, timeline |
+| params_schema | json | JSON Schema dos parâmetros |
+
+Implementações por renderizador ficam no código (adaptadores), indexadas por `key`.
+
+### scripts
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK (= script_id do JSON) |
+| channel_id | uuid FK | |
+| title | string | |
+| format | enum(long, short) | |
+| current_revision | int | |
+
+### script_revisions
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| script_id | uuid FK | único com revision |
+| revision | int | |
+| schema_version | string | ex.: 1.0.0 |
+| payload | json | JSON importado, imutável |
+| checksum | string | sha256 do payload |
+| imported_at | datetime | |
+
+### videos
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| script_revision_id | uuid FK | |
+| kind | enum(long, short) | |
+| short_key | string, nullable | ex.: sh01 |
+| renderer | enum(hyperframes, remotion) | resolvido no início |
+| status | enum | draft, producing, review, approved, published, failed, paused_budget |
+| duration_ms | int, nullable | do áudio |
+| youtube_video_id | string, nullable | |
+| published_at | datetime, nullable | |
+
+### pipeline_steps
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| video_id | uuid FK | |
+| step | enum | audio, alignment, lipsync, visual, captions, thumbnail, seo, music, render, upload |
+| scene_key | string, nullable | ex.: s007 (job de uma cena) |
+| status | enum | pending, running, done, failed, paused |
+| attempts | int | |
+| error | text, nullable | |
+| started_at, finished_at | datetime, nullable | |
+
+### assets
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| video_id | uuid FK | |
+| pipeline_step_id | uuid FK, nullable | |
+| type | enum | audio, alignment, lipsync, visual, caption, thumbnail, music, render |
+| scene_key | string, nullable | |
+| disk, path | string | |
+| meta | json | duração, dimensões etc. |
+| checksum | string | |
+
+### cost_ledger
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| channel_id | uuid FK | |
+| video_id | uuid FK, nullable | |
+| pipeline_step_id | uuid FK, nullable | |
+| provider_price_id | uuid FK | preço vigente no momento |
+| provider, operation | string | ex.: elevenlabs / tts |
+| units | decimal(14,4) | caracteres, tokens, segundos… |
+| unit_type | string | |
+| cost_usd | decimal(10,4) | |
+
+### provider_prices
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| provider, sku | string | ex.: anthropic / claude-opus-5-5-output |
+| unit_type | string | ex.: 1M tokens, 1k chars, second |
+| unit_price_usd | decimal(12,6) | |
+| valid_from | date | nunca editar preço antigo: criar novo registro |
