@@ -167,7 +167,8 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [ ] `scene_key` do áudio extra gerado pelo `hook` dos Shorts.
 
 ### Segurança dos templates (baixa prioridade)
+- [ ] Risco aceito (decisão 65): `uniqueItems`/`enum` comparando valores grandes e quase iguais não entram no orçamento; só com arquivo montado de propósito.
 - [x] O orçamento de trabalho não contava `uniqueItems`, `patternProperties` e `enum` → passa a contar, por import (decisão 62, T04d). Regex pesada em `pattern` continua fora (limitada pelo backtrack do PCRE). Hoje limitado pelo upload de 2 MB e por templates serem cadastrados só pelo dono. Reavaliar se templates passarem a vir de terceiros.
 - [ ] Erros de compilação do Opis aparecem em inglês dentro da frase pt_BR no painel de templates.
-- [ ] Contrato v1: `seo.tags`, `scenes[].source_ids` e `shorts[].scene_ids` têm `uniqueItems` sem `maxItems` (O(n²) na validação do contrato; ~20 mil tags num arquivo de 2 MB). Corrigir exige contrato v1.1 ou regra de tamanho no importador. Revisão da T04c.
+- [x] (decisão 65: limites no importador) Contrato v1: `seo.tags`, `scenes[].source_ids` e `shorts[].scene_ids` têm `uniqueItems` sem `maxItems` (O(n²) na validação do contrato; ~20 mil tags num arquivo de 2 MB). Corrigir exige contrato v1.1 ou regra de tamanho no importador. Revisão da T04c.
 - [ ] A guarda recusa alguns schemas válidos com `$id` aninhado e `$defs` de mesmo nome (aproximação conservadora, documentada). Revisão da T04c.
