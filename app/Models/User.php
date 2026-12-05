@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Attributes\Fillable;
 use Illuminate\Database\Eloquent\Attributes\Hidden;
 use Illuminate\Database\Eloquent\Concerns\HasUuids;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
+use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Foundation\Auth\User as Authenticatable;
 use Illuminate\Notifications\Notifiable;
 
@@ -30,6 +31,22 @@ final class User extends Authenticatable implements FilamentUser
     public function canAccessPanel(Panel $panel): bool
     {
         return true;
+    }
+
+    /**
+     * @return HasMany<BudgetApproval, $this>
+     */
+    public function budgetApprovals(): HasMany
+    {
+        return $this->hasMany(BudgetApproval::class, 'approved_by');
+    }
+
+    /**
+     * @return HasMany<ProviderQuotaApproval, $this>
+     */
+    public function providerQuotaApprovals(): HasMany
+    {
+        return $this->hasMany(ProviderQuotaApproval::class, 'approved_by');
     }
 
     /**

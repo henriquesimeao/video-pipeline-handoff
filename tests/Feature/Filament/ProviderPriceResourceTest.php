@@ -148,6 +148,74 @@ it('allows the same provider and sku with a new valid_from', function (): void {
     expect(ProviderPrice::query()->count())->toBe(2);
 });
 
+describe('unit type (review M3)', function (): void {
+    it('accepts the forms the cost math understands', function (string $unitType): void {
+        Livewire::test(CreateProviderPrice::class)
+            ->fillForm(validPriceForm(['sku' => 'new-sku', 'unit_type' => $unitType]))
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        expect(ProviderPrice::query()->sole()->unit_type)->toBe($unitType);
+    })->with(['1k chars', '1M tokens', 'second', 'credits', '1000 output_tokens']);
+
+    it('refuses a unit type that does not parse, with a pt_BR message listing the accepted forms', function (string $unitType): void {
+        $errors = Livewire::test(CreateProviderPrice::class)
+            ->fillForm(validPriceForm(['unit_type' => $unitType]))
+            ->call('create')
+            ->assertHasFormErrors(['unit_type'])
+            ->errors();
+
+        expect($errors->first('data.unit_type'))
+            ->toBe('Unidade inválida. Use «<quantidade><k|M> <unidade>» ou só a unidade, em minúsculas (palavras ligadas por _): por exemplo «1k chars», «1M tokens», «second» ou «credits».')
+            ->and(ProviderPrice::query()->count())->toBe(0);
+    })->with(['per thousand chars', '1K chars', 'chars/1k', '1.5k chars', '1000']);
+
+    it('refuses a new price whose base differs from the price in force for the same provider and sku', function (): void {
+        $this->travelTo('2026-12-10 12:00:00');
+        ProviderPrice::factory()->create(validPriceForm(['unit_type' => '1k chars', 'valid_from' => '2026-12-05']));
+
+        $errors = Livewire::test(CreateProviderPrice::class)
+            ->fillForm(validPriceForm(['unit_type' => '1k credits', 'valid_from' => '2027-01-01']))
+            ->call('create')
+            ->assertHasFormErrors(['unit_type'])
+            ->errors();
+
+        expect($errors->first('data.unit_type'))
+            ->toBe('A unidade base deve continuar «chars», como no preço vigente deste provedor e SKU («1k chars»). Para cobrar em outra unidade, use outro SKU.')
+            ->and(ProviderPrice::query()->count())->toBe(1);
+    });
+
+    it('allows a new scale with the same base, and another base on another sku or provider', function (): void {
+        $this->travelTo('2026-12-10 12:00:00');
+        ProviderPrice::factory()->create(validPriceForm(['unit_type' => '1k chars', 'valid_from' => '2026-12-05']));
+
+        foreach ([
+            ['unit_type' => '1M chars', 'valid_from' => '2027-01-01'],
+            ['sku' => 'tts-other', 'unit_type' => '1k credits'],
+            ['provider' => 'acme', 'unit_type' => 'second'],
+        ] as $overrides) {
+            Livewire::test(CreateProviderPrice::class)
+                ->fillForm(validPriceForm($overrides))
+                ->call('create')
+                ->assertHasNoFormErrors();
+        }
+
+        expect(ProviderPrice::query()->count())->toBe(4);
+    });
+
+    it('compares with the latest price when none is in force yet', function (): void {
+        $this->travelTo('2026-12-10 12:00:00');
+        ProviderPrice::factory()->create(validPriceForm(['unit_type' => '1M tokens', 'valid_from' => '2027-02-01']));
+
+        Livewire::test(CreateProviderPrice::class)
+            ->fillForm(validPriceForm(['unit_type' => '1k chars', 'valid_from' => '2027-01-01']))
+            ->call('create')
+            ->assertHasFormErrors(['unit_type']);
+
+        expect(ProviderPrice::query()->count())->toBe(1);
+    });
+});
+
 describe('never editable (decision 40)', function (): void {
     it('has no edit page or route', function (): void {
         $price = ProviderPrice::factory()->create();

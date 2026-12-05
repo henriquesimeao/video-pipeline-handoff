@@ -9,7 +9,7 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * Thrown when code tries to change or remove a record that must never change once created
- * (script revisions, provider prices).
+ * (script revisions, provider prices, cost ledger entries, budget and provider quota approvals; decision 41).
  */
 final class ImmutableRecordException extends DomainException
 {
