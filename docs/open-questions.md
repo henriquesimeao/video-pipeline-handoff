@@ -140,14 +140,15 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 ## B. Podem esperar a fase correspondente
 
 ### Fase 2 — áudio e legendas
-- [ ] Fuso de `provider_prices.valid_from`: hoje `currentFor()` usa a data UTC (às 21h em São Paulo já é "amanhã"). Decidir antes do `cost_ledger`.
-- [ ] Ao criar o `cost_ledger`: `PriceUsage` passa a consultá-lo e o model `ProviderPrice` ganha guarda de `deleting` para preço em uso (decisão 40).
-- [ ] Cadastrar a voz real da ElevenLabs (o `DemoSeeder` usa `demo-voice-id` como placeholder).
-- [ ] Modelo da ElevenLabs (v3 ou multilingual v2) e formato de saída.
-- [ ] Usar `previous_text`/`next_text` para continuidade entre cenas.
-- [ ] Como o campo `delivery` é aplicado.
-- [ ] Legendas queimadas, arquivo SRT/VTT enviado ao YouTube, ou ambos.
-- [ ] Rateio do custo da assinatura (US$ 99 / 600 mil créditos ≈ US$ 0,000165 por caractere) e preço acima da cota.
+> Decidida em 05/12/2026 (decisões 49–60).
+- [x] Fuso de `provider_prices.valid_from` → São Paulo (decisão 58).
+- [ ] Ao criar o `cost_ledger`: `PriceUsage` passa a consultá-lo e o model `ProviderPrice` ganha guarda de `deleting` para preço em uso (decisão 40). Entra nas tarefas da Fase 2.
+- [ ] Cadastrar a voz real da ElevenLabs (o `DemoSeeder` usa `demo-voice-id` como placeholder) e pôr `ELEVENLABS_API_KEY` no `.env` (o dono faz; nunca no chat).
+- [x] Modelo da ElevenLabs → teste comparativo com a voz real (decisão 50); formato WAV/PCM 44,1 kHz (decisão 53).
+- [x] `previous_text`/`next_text` → sim, e `previous_request_ids` quando suportado (decisão 51).
+- [x] Campo `delivery` → audio tags quando suportado (decisão 52).
+- [x] Legendas → SRT/VTT + tempos por palavra; queimar no longo é opção do canal (decisão 54).
+- [x] Custo da assinatura → preço efetivo por caractere; cota mensal pausa e pede aprovação (decisões 57 e 60).
 
 ### Fase 3 — visuais e render
 - [ ] **HyperFrames:** confirmar repositório, versão e se roda em Linux arm64 no Docker.
