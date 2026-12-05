@@ -84,10 +84,10 @@ function spikeSuccess(): Closure
  *
  * @return array<string, mixed>
  */
-function spikeSubscription(int $used = 1_000, int $resetUnix = 1_767_225_600, int $limit = 600_000): array
+function spikeSubscription(int $used = 1_000, int $resetUnix = 1_767_225_600, int $limit = 600_000, string $tier = 'pro'): array
 {
     return [
-        'tier' => 'pro',
+        'tier' => $tier,
         'character_count' => $used,
         'character_limit' => $limit,
         'next_character_count_reset_unix' => $resetUnix,
@@ -526,6 +526,9 @@ it('refuses invalid options and sends nothing', function (array $options, string
     'scenes not a number' => [['--scenes' => 'abc'], '--scenes deve ser um número inteiro de 1 a 999.'],
     'too many scenes' => [['--scenes' => '1000'], '--scenes deve ser um número inteiro de 1 a 999.'],
     'missing script' => [['--script' => 'docs/contracts/examples/missing.json'], 'Roteiro sem cenas ou ilegível'],
+    'sample rate not allowed' => [['--sample-rate' => '48000'], '--sample-rate deve ser um destes valores: 16000, 22050, 24000, 44100.'],
+    'sample rate not a number' => [['--sample-rate' => '24k'], '--sample-rate deve ser um destes valores: 16000, 22050, 24000, 44100.'],
+    'sample rate empty' => [['--sample-rate' => ''], '--sample-rate deve ser um destes valores: 16000, 22050, 24000, 44100.'],
 ]);
 
 it('uses every scene when --scenes is above the scene count', function (): void {
@@ -539,4 +542,83 @@ it('uses every scene when --scenes is above the scene count', function (): void 
         ->run();
 
     expect(ttsRequestsFor('eleven_multilingual_v2'))->toHaveCount($total);
+});
+
+it('generates at the sample rate given in --sample-rate (decision 66)', function (): void {
+    fakeSpikeApi(['eleven_v3' => spikeSuccess()], subscription: fn (): mixed => Http::response(spikeSubscription(tier: 'free')));
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3', '--sample-rate' => '24000', '--force' => true])
+        ->doesntExpectOutputToContain('44,1 kHz')
+        ->assertExitCode(0)
+        ->run();
+
+    $requests = ttsRequestsFor('eleven_v3');
+    expect($requests)->toHaveCount(3);
+    foreach ($requests as $request) {
+        expect($request->url())->toBe('https://api.elevenlabs.io/v1/text-to-speech/voice_real/with-timestamps?output_format=pcm_24000');
+    }
+
+    $disk = Storage::disk('local');
+    $scene = (string) $disk->get(SPIKE_DIR.'/eleven_v3/s001.wav');
+    $full = (string) $disk->get(SPIKE_DIR.'/eleven_v3/full.wav');
+
+    // spikeSuccess() returns 22 050 samples: 918,75 ms at 24 kHz → 919 ms.
+    expect(unpack('V', substr($scene, 24, 4))[1])->toBe(24_000)
+        ->and(unpack('V', substr($full, 24, 4))[1])->toBe(24_000)
+        ->and(Wav::durationMs($scene))->toBe(919)
+        // 3 × 918,75 ms + 700 ms + 300 ms of silence.
+        ->and(Wav::durationMs($full))->toBe(3_756);
+
+    expect((string) $disk->get(SPIKE_DIR.'/report.md'))
+        ->toContain('- Formato: `pcm_24000` (WAV 16 bits mono 24 kHz)')
+        ->toContain('| s001 | ')
+        ->toContain('| 0,92 |')
+        ->toContain('plano free')
+        ->toContain('- Plano free: não permite uso comercial; a produção exige um plano pago (Pro ou superior, decisão 66).');
+});
+
+it('warns before the confirmation that 44.1 kHz needs Pro on a lower plan', function (?string $tier, string $planName): void {
+    $body = spikeSubscription();
+    $body['tier'] = $tier;
+    fakeSpikeApi([], subscription: fn (): mixed => Http::response($body));
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3', '--scenes' => '1'])
+        ->expectsOutputToContain("O plano {$planName} não gera PCM 44,1 kHz (exige Pro ou superior): a geração deve falhar. Para comparar os modelos, use --sample-rate=24000.")
+        ->expectsConfirmation(VoiceSpikeCommand::CONFIRMATION, 'no')
+        ->assertExitCode(0)
+        ->run();
+
+    expect(spikeTtsSent())->toBeFalse();
+})->with([
+    'free' => ['free', '«free»'],
+    'starter' => ['starter', '«starter»'],
+    'creator' => ['creator', '«creator»'],
+    'unknown' => [null, 'da conta (desconhecido)'],
+]);
+
+it('does not warn about the plan on Pro or above, or below 44.1 kHz', function (string $tier, string $rate): void {
+    fakeSpikeApi([], subscription: fn (): mixed => Http::response(spikeSubscription(tier: $tier)));
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3', '--scenes' => '1', '--sample-rate' => $rate])
+        ->doesntExpectOutputToContain('não gera PCM 44,1 kHz')
+        ->expectsConfirmation(VoiceSpikeCommand::CONFIRMATION, 'no')
+        ->assertExitCode(0)
+        ->run();
+})->with([
+    'pro at 44.1 kHz' => ['pro', '44100'],
+    'scale at 44.1 kHz' => ['scale', '44100'],
+    'free at 24 kHz' => ['free', '24000'],
+    'free at 16 kHz' => ['free', '16000'],
+]);
+
+it('reports 44.1 kHz by default and no free-plan line on Pro', function (): void {
+    fakeSpikeApi(['eleven_v3' => spikeSuccess()]);
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3', '--scenes' => '1', '--force' => true])
+        ->assertExitCode(0)
+        ->run();
+
+    expect((string) Storage::disk('local')->get(SPIKE_DIR.'/report.md'))
+        ->toContain('- Formato: `pcm_44100` (WAV 16 bits mono 44,1 kHz)')
+        ->not->toContain('Plano free');
 });
