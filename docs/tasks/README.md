@@ -46,7 +46,7 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 | T08 | concluída, revisada e integrada (com T08b) |
 | T09 | em execução |
 | T08c | concluída e integrada (teste de modelos em 24 kHz, decisão 66) |
-| T10 | revisada; correções na T10b (em execução) |
+| T10 | concluída, revisada e integrada (com T10b); falta ligar ao evento da T09 |
 
 ## Verificação de clone do zero (05/12/2026)
 
