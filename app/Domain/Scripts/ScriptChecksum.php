@@ -8,15 +8,25 @@ use JsonException;
 use stdClass;
 
 /**
- * Checksum of a script payload: sha256 hex of its canonical JSON (decision 36).
+ * Checksum of a script payload: sha256 hex of its canonical JSON (decisions 36 and 45).
  *
- * Canonical JSON: object keys sorted recursively (byte order), lists keep their order, encoded with
+ * Canonical JSON: object keys sorted recursively (byte order), lists keep their order, floats with an integral
+ * value become integers (`1.0` → `1`, `-0.0` → `0`, as JSON Schema treats them), encoded with
  * JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION and no whitespace.
- * Whitespace and key order of the input never change the checksum; `{}` and `[]` stay different.
+ * Whitespace, key order and `1.0` vs `1` never change the checksum; `{}` and `[]` stay different.
+ *
+ * The integral-float rule matters because the `array` cast stores `1.0` as `1`: without it, the checksum of a
+ * stored payload would differ from the checksum of the imported text (decision 45).
  */
 final class ScriptChecksum
 {
     private const int ENCODE_FLAGS = JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION | JSON_THROW_ON_ERROR;
+
+    /**
+     * Integral floats at or beyond ±2^63 do not fit an int and stay floats (both sides of a comparison
+     * decode the same value, so they still canonicalize the same way).
+     */
+    private const float INT_RANGE_LIMIT = 9.2233720368547758E18;
 
     /**
      * Checksum of a JSON document.
@@ -47,13 +57,13 @@ final class ScriptChecksum
     {
         $decoded = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
 
-        return json_encode(self::sortKeys($decoded), self::ENCODE_FLAGS);
+        return json_encode(self::canonicalize($decoded), self::ENCODE_FLAGS);
     }
 
-    private static function sortKeys(mixed $value): mixed
+    private static function canonicalize(mixed $value): mixed
     {
         if (is_array($value)) {
-            return array_map(self::sortKeys(...), $value);
+            return array_map(self::canonicalize(...), $value);
         }
 
         if ($value instanceof stdClass) {
@@ -62,10 +72,14 @@ final class ScriptChecksum
 
             $sorted = new stdClass;
             foreach ($properties as $name => $property) {
-                $sorted->{(string) $name} = self::sortKeys($property);
+                $sorted->{(string) $name} = self::canonicalize($property);
             }
 
             return $sorted;
+        }
+
+        if (is_float($value) && floor($value) === $value && abs($value) < self::INT_RANGE_LIMIT) {
+            return (int) $value;
         }
 
         return $value;

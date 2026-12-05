@@ -9,12 +9,15 @@ use App\Models\Character;
 use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\Template;
+use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use JsonException;
 use Opis\JsonSchema\Exceptions\SchemaException;
+use PDOException;
 use RuntimeException;
 use stdClass;
+use Throwable;
 
 /**
  * Imports an approved script (JSON, contract `docs/contracts/script.schema.v1.json`) as a new script or as a
@@ -26,9 +29,18 @@ use stdClass;
  */
 final class ScriptImporter
 {
+    use DetectsConcurrencyErrors;
+
     private const float DURATION_TOLERANCE = 0.2;
 
+    private const string UTF8_BOM = "\u{FEFF}";
+
+    /** Attempts of the persist transaction: deadlocks (1213) and lock wait timeouts (1205) are retried. */
+    private const int TRANSACTION_ATTEMPTS = 3;
+
     private const string CHECKSUM_UNIQUE_INDEX = 'script_revisions_checksum_unique';
+
+    private const string REVISION_UNIQUE_INDEX = 'script_revisions_script_id_revision_unique';
 
     /**
      * Issue code for each JSON Schema keyword of the contract; any other keyword → `schema_invalid`.
@@ -52,10 +64,18 @@ final class ScriptImporter
         'maxItems' => 'schema_max_items',
     ];
 
-    public function __construct(private readonly JsonSchemaValidator $validator) {}
+    public function __construct(
+        private readonly JsonSchemaValidator $validator,
+        private readonly SchemaReferenceGuard $referenceGuard,
+    ) {}
 
     public function import(string $json): ImportResult
     {
+        // Some Windows editors save UTF-8 with a byte order mark, which json_decode rejects.
+        if (str_starts_with($json, self::UTF8_BOM)) {
+            $json = substr($json, strlen(self::UTF8_BOM));
+        }
+
         try {
             $document = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
@@ -66,7 +86,7 @@ final class ScriptImporter
 
         if (! $document instanceof stdClass) {
             return ImportResult::failed([
-                new ImportIssue('root_not_object', 'O JSON deve ser um objeto ({ ... }) com os campos do roteiro.', ''),
+                new ImportIssue('root_not_object', 'O JSON deve ser um objeto ({ ... }) com os campos do roteiro.'),
             ]);
         }
 
@@ -97,9 +117,18 @@ final class ScriptImporter
         try {
             return DB::transaction(
                 fn (): ImportResult => $this->persist($document, $data, $channel, $existingScript, $checksum, $warnings),
+                self::TRANSACTION_ATTEMPTS,
             );
         } catch (UniqueConstraintViolationException $exception) {
             return ImportResult::failed([$this->conflictIssue($exception, $data, $checksum)]);
+        } catch (PDOException $exception) {
+            // Deadlock or lock wait timeout on every attempt (nested in an outer transaction, Laravel does not
+            // retry and throws a DeadlockException instead).
+            if (! $this->causedByConcurrencyError($exception)) {
+                throw $exception;
+            }
+
+            return ImportResult::failed([$this->importConflict($data)]);
         }
     }
 
@@ -408,10 +437,21 @@ final class ScriptImporter
             return [$this->invalidTemplateSchema($template, 'o schema deve ser um objeto JSON')];
         }
 
+        // Opis recurses forever on `$ref` cycles and dies with an uncatchable out-of-memory error.
+        $referenceProblem = $this->referenceGuard->problem($schema);
+        if ($referenceProblem !== null) {
+            return [$this->invalidTemplateSchema($template, $referenceProblem)];
+        }
+
         try {
             return $this->validator->validate($params, $schema);
         } catch (SchemaException $exception) {
             return [$this->invalidTemplateSchema($template, $exception->getMessage())];
+        } catch (Throwable $exception) {
+            // Anything else Opis throws on a bad schema (e.g. `Error` on stack overflow) is still the template's fault.
+            report($exception);
+
+            return [$this->invalidTemplateSchema($template, 'o schema não pôde ser aplicado')];
         }
     }
 
@@ -519,6 +559,7 @@ final class ScriptImporter
 
     /**
      * Another import committed between the checks and the insert (unique `checksum` or `(script_id, revision)`).
+     * Any other unique violation is reported as a generic conflict.
      *
      * @param  array<string, mixed>  $data
      */
@@ -536,9 +577,23 @@ final class ScriptImporter
             );
         }
 
-        $script = Script::query()->find($data['script_id'] ?? null);
+        if (str_contains($driverMessage, self::REVISION_UNIQUE_INDEX)) {
+            $script = Script::query()->find($data['script_id'] ?? null);
 
-        return $this->outOfSequence($data, $script->current_revision ?? 0, (int) ($data['revision'] ?? 1));
+            return $this->outOfSequence($data, $script->current_revision ?? 0, (int) ($data['revision'] ?? 1));
+        }
+
+        report($exception);
+
+        return $this->importConflict($data);
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function importConflict(array $data): ImportIssue
+    {
+        return $this->issue('import_conflict', 'Conflito ao gravar a importação; tente novamente.', null, $data);
     }
 
     /**
@@ -572,7 +627,23 @@ final class ScriptImporter
             );
         }
 
-        $character = $channel->character;
+        // withTrashed: a soft-deleted character is not "no character"; the owner must restore or replace it.
+        $character = $channel->character()->withTrashed()->first();
+
+        if ($character instanceof Character && $character->trashed()) {
+            $warnings[] = $this->issue(
+                'character_deleted',
+                sprintf(
+                    'O personagem «%s» do canal foi excluído: cenas de personagem ficarão sem personagem até restaurá-lo ou trocar no canal.',
+                    $character->name,
+                ),
+                null,
+                $data,
+            );
+
+            return $warnings;
+        }
+
         $poses = $character instanceof Character ? $this->strings(data_get($character->poses, 'poses', [])) : [];
 
         foreach ($this->items($data, 'scenes') as $sceneIndex => $scene) {

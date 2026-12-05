@@ -35,7 +35,7 @@ describe('parse', function (): void {
         $result = importScript($json);
 
         expect(issueCodes($result))->toBe(['root_not_object'])
-            ->and($result->errors[0]->path)->toBe('');
+            ->and($result->errors[0]->path)->toBeNull();
     })->with(['list' => '[1, 2]', 'string' => '"script"', 'null' => 'null']);
 });
 

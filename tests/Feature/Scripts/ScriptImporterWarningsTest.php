@@ -113,4 +113,24 @@ describe('character (decision 26)', function (): void {
                 'short_id' => null,
             ]);
     });
+
+    it('warns once when the channel character was soft-deleted and skips the pose checks (review L2)', function (): void {
+        $channel = ScriptFixtures::exampleChannel(poses: ['pointing']);
+        $channel->character?->delete();
+
+        $result = importScript(ScriptFixtures::mutated(function (array $s): array {
+            $s['scenes'][4]['character'] = ['pose' => 'dancing'];
+
+            return $s;
+        }));
+
+        expect($result->ok)->toBeTrue()
+            ->and(issueCodes($result, 'warnings'))->toBe(['duration_mismatch', 'character_deleted'])
+            ->and($result->warnings[1]->path)->toBeNull()
+            ->and($result->warnings[1]->sceneId)->toBeNull()
+            ->and($result->warnings[1]->message)->toBe(
+                'O personagem «Guia» do canal foi excluído: cenas de personagem ficarão sem personagem até restaurá-lo ou trocar no canal.',
+            )
+            ->and($result->revision?->fresh()?->warnings[1]['code'] ?? null)->toBe('character_deleted');
+    });
 });
