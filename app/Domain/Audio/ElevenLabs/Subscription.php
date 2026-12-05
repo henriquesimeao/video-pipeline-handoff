@@ -13,6 +13,14 @@ use Carbon\CarbonImmutable;
 final readonly class Subscription
 {
     /**
+     * Tiers that can generate `pcm_44100` (Pro and above; decision 66), lower case. Any other tier, or none, cannot.
+     * Same list as the voice spike (`VoiceSpikeCommand::PCM_44100_TIERS`).
+     *
+     * @var list<string>
+     */
+    public const array PCM_44100_TIERS = ['pro', 'scale', 'business', 'growing_business', 'enterprise'];
+
+    /**
      * @param  int|'unlimited'|null  $maxCreditLimitExtension
      */
     public function __construct(
@@ -57,5 +65,13 @@ final readonly class Subscription
     public function remaining(): int
     {
         return max(0, $this->characterLimit - $this->characterCount);
+    }
+
+    /**
+     * Whether the plan can produce the production format `pcm_44100` (decisions 53 and 66).
+     */
+    public function canProducePcm44100(): bool
+    {
+        return in_array(strtolower((string) $this->tier), self::PCM_44100_TIERS, true);
     }
 }

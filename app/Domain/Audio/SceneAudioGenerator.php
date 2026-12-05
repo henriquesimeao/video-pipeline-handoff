@@ -37,20 +37,29 @@ use InvalidArgumentException;
  * Produces the audio of one scene step (`audio` step with a `scene_key`), as run by
  * {@see GenerateSceneAudio}:
  *
- * 1. a `done` step is left alone;
- * 2. reuse (decisions 56, 63; skipped when forced): a pair of assets with the request's input hash and files on
- *    disk → this video gets assets pointing to the same files, no call, no cost, step `done`;
+ * 1. a `done` step is left alone; a step another attempt is calling now ({@see isInFlight()}) throws
+ *    {@see StepInFlight}, so the job waits for it instead of ending silently (T09b M1);
+ * 2. reuse (decisions 56, 63; skipped when forced, see {@see AudioStepMarkers} for «Refazer áudio»): a pair of
+ *    assets with the request's input hash and files on disk → this video gets assets pointing to the same files, no
+ *    call, no cost, step `done`;
  * 3. budget gate ({@see VideoBudget::checkStep()}, the step counted once) → not allowed: step `paused`, video
  *    `paused_budget`, reason in `error`;
  * 4. quota gate, serialised per provider with a lock around the check and marking the step `running`: the
- *    account's credits (cached 30 s) must cover this scene plus the credits of the other audio steps running now;
- *    not allowed → same pause with the quota reason;
- * 5. the ElevenLabs call, then files first, and assets + `cost_ledger` row + step `done` in one transaction
- *    (decision 64: credits at the `tts-credit` price). If recording the cost fails after the paid call, the files and
- *    assets are kept and the step is `failed`; «Tentar de novo» then records the cost without calling again;
- * 6. completion ({@see NarrationAssembler}).
+ *    account's credits (cached 30 s, else read with a 10 s timeout) must cover this scene plus the credits of the
+ *    other audio steps running now; not allowed → same pause with the quota reason;
+ * 5. the ElevenLabs call, then files first, and ledger row + assets + step `done` in one transaction
+ *    (decision 64: credits at the `tts-credit` price; the audio asset keeps the ledger row's id in
+ *    `meta.cost_ledger_id`). If recording the cost fails after the paid call, the files and assets are kept
+ *    (`cost_ledger_id` null) and the step is `failed`; «Tentar de novo» then records the cost without calling again.
  *
+ * Completion ({@see NarrationAssembler}) is run by the job after this, so a completion error never fails a scene.
  * ElevenLabs failures are thrown to the job, which retries the retryable ones and otherwise calls {@see fail()}.
+ *
+ * Accepted risks (T09b L4, L5):
+ * - a worker that dies after the paid call and before the transaction commits leaves the files without assets; the
+ *   next attempt finds no pair and pays for the scene again;
+ * - the channel's voice, its model and settings are read when each scene runs, not frozen at «Produzir»: changing the
+ *   voice while a video is producing mixes voices in that video (redo the scenes to fix it).
  */
 final readonly class SceneAudioGenerator
 {
@@ -68,14 +77,22 @@ final readonly class SceneAudioGenerator
     public const int REQUEST_ID_MAX_AGE_SECONDS = 7_200;
 
     /**
-     * A `running` step older than this is a crashed attempt (the job timeout is 180 s), not a call in flight:
-     * it no longer counts in the quota check and its own retry may run it again.
+     * Lower bound of {@see staleRunningSeconds()}: a `running` step older than the threshold is a crashed attempt,
+     * not a call in flight.
      */
     public const int STALE_RUNNING_SECONDS = 200;
 
-    private const int QUOTA_LOCK_SECONDS = 60;
+    /** Added to the queue's `retry_after` for {@see staleRunningSeconds()}. */
+    public const int STALE_MARGIN_SECONDS = 30;
 
-    private const int QUOTA_LOCK_WAIT_SECONDS = 30;
+    /**
+     * Lifetime of the quota lock: above its critical section (a subscription read of at most
+     * {@see ElevenLabsAccount::JOB_TIMEOUT_SECONDS} plus a few queries).
+     */
+    public const int QUOTA_LOCK_SECONDS = 30;
+
+    /** Longest wait for the quota lock (part of the job's time budget). */
+    public const int QUOTA_LOCK_WAIT_SECONDS = 20;
 
     public function __construct(
         private ElevenLabsClient $client,
@@ -85,14 +102,27 @@ final readonly class SceneAudioGenerator
         private VideoBudget $budget,
         private QuotaGate $quotaGate,
         private SceneAudioAssets $assets,
-        private NarrationAssembler $narration,
+        private AudioStepMarkers $markers,
     ) {}
 
     /**
-     * @param  bool  $force  «Refazer áudio»: never reuse, always generate new files
+     * Age after which a `running` step is a crashed attempt: above the Redis queue's `retry_after` (240 s), so a job
+     * the queue hands out again while the first attempt might still run waits for it first (T09b M1).
+     */
+    public static function staleRunningSeconds(): int
+    {
+        $retryAfter = config('queue.connections.redis.retry_after');
+
+        return max(self::STALE_RUNNING_SECONDS, (is_int($retryAfter) ? $retryAfter : 240) + self::STALE_MARGIN_SECONDS);
+    }
+
+    /**
+     * @param  bool  $force  «Refazer áudio»: never reuse, always generate new files (also when the step has a pending
+     *                       force request, {@see AudioStepMarkers::forceRequested()})
      *
      * @throws ElevenLabsException from the subscription or synthesis call (the job decides about retries)
      * @throws LockTimeoutException when the quota lock is busy for too long
+     * @throws StepInFlight when another attempt of the step is calling now
      */
     public function generate(PipelineStep $step, bool $force = false): void
     {
@@ -101,6 +131,9 @@ final readonly class SceneAudioGenerator
         if ($step->status === PipelineStepStatus::Done || $step->step !== PipelineStepName::Audio || $step->scene_key === null) {
             return;
         }
+
+        $this->assertNotInFlight($step);
+        $force = $force || $this->markers->forceRequested((string) $step->getKey());
 
         $video = Video::query()->findOrFail($step->video_id);
         $script = AudioScript::for(ScriptRevision::query()->findOrFail($video->script_revision_id));
@@ -113,8 +146,6 @@ final readonly class SceneAudioGenerator
         }
 
         if (! $force && $this->reuse($video, $step, $script, $script->request($scene)->inputHash())) {
-            $this->narration->completeIfReady($video);
-
             return;
         }
 
@@ -139,7 +170,6 @@ final readonly class SceneAudioGenerator
         $this->account->forget();
 
         $this->store($video, $step, $script, $scene, $request, $result);
-        $this->narration->completeIfReady($video);
     }
 
     /**
@@ -195,7 +225,7 @@ final readonly class SceneAudioGenerator
         $steps = PipelineStep::query()
             ->where('step', PipelineStepName::Audio)
             ->where('status', PipelineStepStatus::Running)
-            ->where('started_at', '>=', now()->subSeconds(self::STALE_RUNNING_SECONDS))
+            ->where('started_at', '>=', now()->subSeconds(self::staleRunningSeconds()))
             ->when($except !== null, fn ($query) => $query->whereKeyNot($except?->getKey()))
             ->get();
 
@@ -234,6 +264,35 @@ final readonly class SceneAudioGenerator
     }
 
     /**
+     * Seconds until the step's `running` attempt is stale; null when the step is not in flight.
+     */
+    public static function secondsUntilStale(PipelineStep $step): ?int
+    {
+        $startedAt = $step->getAttribute('started_at');
+
+        if ($step->status !== PipelineStepStatus::Running || ! $startedAt instanceof \DateTimeInterface) {
+            return null;
+        }
+
+        $staleAt = CarbonImmutable::instance($startedAt)->addSeconds(self::staleRunningSeconds());
+        $now = CarbonImmutable::now();
+
+        return $staleAt->gt($now) ? max(1, (int) ceil($now->diffInSeconds($staleAt))) : null;
+    }
+
+    /**
+     * @throws StepInFlight
+     */
+    private function assertNotInFlight(PipelineStep $step): void
+    {
+        $seconds = self::secondsUntilStale($step);
+
+        if ($seconds !== null) {
+            throw new StepInFlight((string) $step->getKey(), $seconds);
+        }
+    }
+
+    /**
      * @return bool whether the step was handled without calling the API (done, or failed because its cost could
      *              not be recorded)
      */
@@ -269,18 +328,24 @@ final readonly class SceneAudioGenerator
 
     /**
      * The video already has this scene's files (e.g. the cost could not be recorded after the call): the step is
-     * done, recording the cost first when this step generated them and no ledger row exists yet.
+     * done, recording the cost first when this step generated them and that generation has no ledger row yet
+     * (`meta.cost_ledger_id` null — also after a «Refazer áudio», whose earlier generation does have one).
      */
     private function completeOwnPair(Video $video, PipelineStep $step, AudioScript $script, SceneAssetPair $pair): bool
     {
         $meta = SceneAudioAssets::meta($pair->audio);
         $generatedHere = $pair->audio->pipeline_step_id === $step->getKey() && ($meta['reused_from_asset_id'] ?? null) === null;
         $credits = $meta['billed_credits'] ?? null;
+        $unrecorded = array_key_exists('cost_ledger_id', $meta)
+            ? $meta['cost_ledger_id'] === null
+            // Assets written before T09b have no `cost_ledger_id`: any ledger row of the step counts.
+            : CostLedger::query()->where('pipeline_step_id', $step->getKey())->doesntExist();
 
         try {
-            DB::transaction(function () use ($video, $step, $script, $generatedHere, $credits): void {
-                if ($generatedHere && is_int($credits) && CostLedger::query()->where('pipeline_step_id', $step->getKey())->doesntExist()) {
-                    $this->recordCost($script, $video, $step, $credits);
+            DB::transaction(function () use ($video, $step, $script, $pair, $meta, $generatedHere, $credits, $unrecorded): void {
+                if ($generatedHere && is_int($credits) && $unrecorded) {
+                    $ledger = $this->recordCost($script, $video, $step, $credits);
+                    $pair->audio->forceFill(['meta' => [...$meta, 'cost_ledger_id' => $ledger->getKey()]])->save();
                 }
 
                 $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
@@ -310,10 +375,12 @@ final readonly class SceneAudioGenerator
     }
 
     /**
-     * @return bool whether the step is now `running` and the call may be made
+     * @return bool whether the step is now `running` and the call may be made (false: paused, or another attempt
+     *              already finished it)
      *
      * @throws ElevenLabsException
      * @throws LockTimeoutException
+     * @throws StepInFlight
      */
     private function passQuotaAndStart(PipelineStep $step, Video $video, int $credits, string $estimate): bool
     {
@@ -322,12 +389,14 @@ final readonly class SceneAudioGenerator
             function () use ($step, $video, $credits, $estimate): bool {
                 $step->refresh();
 
-                // A duplicate job of the same step: the other one is calling now or already finished.
-                if ($step->status === PipelineStepStatus::Done || $this->isInFlight($step)) {
+                if ($step->status === PipelineStepStatus::Done) {
                     return false;
                 }
 
-                $subscription = $this->account->subscription(ElevenLabsAccount::JOB_MAX_AGE_SECONDS);
+                // A duplicate job of the same step: the other one is calling now.
+                $this->assertNotInFlight($step);
+
+                $subscription = $this->account->subscription(ElevenLabsAccount::JOB_MAX_AGE_SECONDS, ElevenLabsAccount::JOB_TIMEOUT_SECONDS);
                 $others = $this->runningCredits($step);
                 $reason = $this->quotaReason($subscription, $credits, $others);
 
@@ -351,15 +420,6 @@ final readonly class SceneAudioGenerator
         );
     }
 
-    private function isInFlight(PipelineStep $step): bool
-    {
-        $startedAt = $step->getAttribute('started_at');
-
-        return $step->status === PipelineStepStatus::Running
-            && $startedAt instanceof \DateTimeInterface
-            && CarbonImmutable::instance($startedAt)->gte(now()->subSeconds(self::STALE_RUNNING_SECONDS));
-    }
-
     /**
      * pt_BR pause reason when the account cannot cover the scene, null when it can (decision 60).
      */
@@ -370,19 +430,27 @@ final readonly class SceneAudioGenerator
         if ($quota === null) {
             $shortfall = max(0, $subscription->characterCount + $credits + $others - $subscription->characterLimit);
 
-            return $shortfall === 0 ? null : sprintf(
-                '%s faltam %s créditos (usados %s de %s) e a ElevenLabs não informou a renovação do ciclo, então não '
-                .'há como liberar créditos extras: verifique o plano da conta.',
-                PauseReason::Quota->prefix(),
-                UsdFormat::credits($shortfall),
-                UsdFormat::credits($subscription->characterCount),
-                UsdFormat::credits($subscription->characterLimit),
-            );
+            return $shortfall === 0 ? null : self::noCycleReason($subscription, $shortfall);
         }
 
         $check = $this->quotaGate->check($quota, $credits + $others);
 
         return $check->allowed ? null : self::quotaShortfallReason($check, $credits, $others);
+    }
+
+    /**
+     * Quota pause reason when ElevenLabs did not say when the cycle resets (no approvals possible).
+     */
+    public static function noCycleReason(Subscription $subscription, int $shortfall): string
+    {
+        return sprintf(
+            '%s faltam %s créditos (usados %s de %s) e a ElevenLabs não informou a renovação do ciclo, então não '
+            .'há como liberar créditos extras: verifique o plano da conta.',
+            PauseReason::Quota->prefix(),
+            UsdFormat::credits($shortfall),
+            UsdFormat::credits($subscription->characterCount),
+            UsdFormat::credits($subscription->characterLimit),
+        );
     }
 
     public static function quotaShortfallReason(QuotaCheck $check, int $credits, int $others): string
@@ -422,8 +490,9 @@ final readonly class SceneAudioGenerator
     }
 
     /**
-     * Files first; then assets + ledger row + step `done` in one transaction. A failure to record the cost keeps the
-     * files and assets (the call was paid) and fails the step.
+     * Files first; then ledger row + assets + step `done` in one transaction. A failure to record the cost keeps the
+     * files and assets (the call was paid, `cost_ledger_id` null) and fails the step. Either way the new files are
+     * attached, so a pending «Refazer áudio» request is consumed.
      */
     private function store(Video $video, PipelineStep $step, AudioScript $script, ScriptScene $scene, TtsRequest $request, TtsResult $result): void
     {
@@ -436,12 +505,13 @@ final readonly class SceneAudioGenerator
             'checksum' => $files->audioChecksum,
             'meta' => [
                 'duration_ms' => $files->durationMs,
-                'sample_rate' => TtsResult::SAMPLE_RATE,
+                'sample_rate' => $result->sampleRate,
                 'request_id' => $result->requestId,
                 'billed_characters' => $result->billedCharacters,
                 'billed_credits' => $result->billedCredits,
                 'model_id' => $request->modelId,
                 'reused_from_asset_id' => null,
+                'cost_ledger_id' => null,
             ],
         ];
         $alignment = [
@@ -452,8 +522,9 @@ final readonly class SceneAudioGenerator
 
         try {
             $removed = DB::transaction(function () use ($video, $step, $script, $sceneKey, $inputHash, $audio, $alignment, $result): array {
+                $ledger = $this->recordCost($script, $video, $step, $result->billedCredits);
+                $audio['meta']['cost_ledger_id'] = $ledger->getKey();
                 $removed = $this->assets->attach($video, $step, $sceneKey, $inputHash, $audio, $alignment);
-                $this->recordCost($script, $video, $step, $result->billedCredits);
                 $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
 
                 return $removed;
@@ -467,6 +538,7 @@ final readonly class SceneAudioGenerator
             });
         }
 
+        $this->markers->consumeForce((string) $step->getKey());
         $this->assets->deleteUnreferencedFiles($removed);
     }
 
@@ -474,9 +546,9 @@ final readonly class SceneAudioGenerator
      * @throws MissingPriceException
      * @throws InvalidArgumentException
      */
-    private function recordCost(AudioScript $script, Video $video, PipelineStep $step, int $credits): void
+    private function recordCost(AudioScript $script, Video $video, PipelineStep $step, int $credits): CostLedger
     {
-        $this->recorder->record(
+        return $this->recorder->record(
             self::PROVIDER, self::SKU, self::OPERATION, $credits, $script->channel, $video, $step,
             expectedBase: self::UNIT_BASE,
         );

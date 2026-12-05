@@ -9,6 +9,9 @@ use App\Domain\Audio\ElevenLabs\ElevenLabsException;
 use App\Domain\Audio\ElevenLabs\ElevenLabsInsufficientCredits;
 use App\Domain\Audio\ElevenLabs\ElevenLabsRateLimited;
 use App\Domain\Audio\ElevenLabs\ElevenLabsServerError;
+use App\Jobs\Audio\GenerateSceneAudio;
+use Illuminate\Queue\MaxAttemptsExceededException;
+use Illuminate\Queue\TimeoutExceededException;
 use Throwable;
 
 /**
@@ -43,6 +46,23 @@ final class AudioErrorMessage
             class_basename($exception),
             self::detail($exception->getMessage()),
         );
+    }
+
+    /**
+     * Message when the queue gives up on the job ({@see GenerateSceneAudio::failed()}): timed out,
+     * too many attempts, or an unexpected failure.
+     */
+    public static function jobFailed(?Throwable $exception, int $timeoutSeconds): string
+    {
+        return match (true) {
+            $exception instanceof TimeoutExceededException => sprintf(
+                'A geração desta cena passou do tempo limite (%d s) em todas as tentativas. Use «Tentar de novo».',
+                $timeoutSeconds,
+            ),
+            $exception instanceof MaxAttemptsExceededException => 'A geração desta cena esgotou as tentativas da fila. Use «Tentar de novo».',
+            $exception === null => 'Erro inesperado ao gerar o áudio desta cena.',
+            default => self::unexpected($exception),
+        };
     }
 
     /**

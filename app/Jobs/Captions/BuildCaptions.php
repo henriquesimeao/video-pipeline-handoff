@@ -31,7 +31,7 @@ use Throwable;
  *   {@see self::RELEASE_AFTER_SECONDS} s. It is retried by time, not by count ({@see self::retryUntil()}): the window
  *   is longer than a build can hold the lock ({@see self::$timeout}, and {@see self::LOCK_EXPIRES_AFTER_SECONDS} when
  *   the worker died), so a rebuild requested during a build is never lost;
- * - {@see self::$timeout} is below the Redis `retry_after` (90 s), so a job is never handed to a second worker while
+ * - {@see self::$timeout} is below the Redis `retry_after` (240 s), so a job is never handed to a second worker while
  *   the first still runs it; a timeout fails the job ({@see self::$failOnTimeout}).
  *
  * Every run increments the step's `attempts` under a row lock and keeps that value as its run token. The swap of
