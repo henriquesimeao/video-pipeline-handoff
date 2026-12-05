@@ -106,7 +106,7 @@ final class GeminiImageClient
             'input' => $prompt,
             'response_format' => [
                 'type' => 'image',
-                'mime_type' => GeneratedImage::MIME_PNG,
+                'mime_type' => GeneratedImage::MIME_JPEG,
                 'aspect_ratio' => $aspectRatio,
                 'image_size' => $size,
             ],

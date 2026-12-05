@@ -54,7 +54,7 @@ it('posts the documented request with the key and revision headers', function ()
         && $request->data() === [
             'model' => 'gemini-nano-banana-2.1',
             'input' => 'A red elevator',
-            'response_format' => ['type' => 'image', 'mime_type' => 'image/png', 'aspect_ratio' => '16:9', 'image_size' => '1K'],
+            'response_format' => ['type' => 'image', 'mime_type' => 'image/jpeg', 'aspect_ratio' => '16:9', 'image_size' => '1K'],
         ]);
 });
 

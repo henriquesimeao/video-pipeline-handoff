@@ -10,7 +10,7 @@ supervisor only), `database/seeders/ProviderPriceSeeder.php`, `.env.example`, te
 
 - `POST https://generativelanguage.googleapis.com/v1beta/interactions`, headers `x-goog-api-key`, `Content-Type: application/json`,
   `Api-Revision: 2026-05-20`.
-- Body: `{"model":"gemini-nano-banana-2.1","input":"<prompt>","response_format":{"type":"image","mime_type":"image/png","aspect_ratio":"16:9","image_size":"1K"}}`
+- Body: `{"model":"gemini-nano-banana-2.1","input":"<prompt>","response_format":{"type":"image","mime_type":"image/jpeg","aspect_ratio":"16:9","image_size":"1K"}}` — the API accepts only `image/jpeg` here (checked by the spike on 05/12/2026); assets are saved as `.jpg`.
   (`image_size` `1K|2K|4K`, uppercase K). `9:16` is not shown in the docs: support it, the spike confirms.
 - Response: convenience `output_image.data` (base64); full shape `steps[]` with `type: "model_output"` → `content[]` blocks
   (`type: "image"` with `data`, or `type: "text"`). Safety/finish fields are not documented: when no image comes back, treat any text
