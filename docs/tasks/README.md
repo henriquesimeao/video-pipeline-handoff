@@ -60,7 +60,9 @@ O bootstrap rodou `composer install`, gerou `APP_KEY`, migrou e semeou; `/admin/
 T11 Serviço renderer (HyperFrames) + cliente Laravel     ┐
 T12 Imagens de cena com Gemini                            ├ paralelo (T12/T13 partem do branch da T09)
 T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
- └─ T14 Composição + render + mix (depois de T09, T11–T13)
+ ├─ T14a Templates HyperFrames + /assemblies (renderer)        ┐ paralelo (com T12c)
+ ├─ T14b Integração da Fase 3 («Produzir», aprovações, SEO)   ┘
+ └─ T14c Orquestração do render no Laravel + «Renderizar» (depois de T12c, T14a, T14b)
      ├─ T15 Thumbnail
      └─ T16 Teste lado a lado HyperFrames × Remotion
 ```
@@ -70,8 +72,10 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T11 | concluída, revisada e integrada (com T11b); renderer sobe com `docker compose up -d --build renderer`; smoke ok na main; 1609 testes |
 | T12 | concluída, revisada e integrada (com T12b); 1380 testes na main; `pipeline:image-spike` disponível |
 | T12c | custo das imagens pelos tokens reais (decisão 88) — em execução |
+| T14a | templates + `/assemblies` (decisões 89–92) — em execução |
+| T14b | integração da Fase 3 — em execução |
+| T14c | orquestração do render — aguardando T12c, T14a, T14b |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
-| T14 | a especificar |
 | T15 | a especificar |
 | T16 | a especificar |
 
