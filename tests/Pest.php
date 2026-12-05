@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
 /*
@@ -10,13 +9,14 @@ use Tests\TestCase;
 | Test Case
 |--------------------------------------------------------------------------
 |
-| Feature tests run on Laravel's TestCase against the MySQL testing database,
-| refreshed for every test.
+| Feature tests run on Tests\TestCase against the MySQL testing database,
+| refreshed for every test. TestCase already uses RefreshDatabase together with
+| the test database guard: do not add RefreshDatabase here or in test files,
+| it would replace the guard.
 |
 */
 
 pest()->extend(TestCase::class)
-    ->use(RefreshDatabase::class)
     ->in('Feature');
 
 /*

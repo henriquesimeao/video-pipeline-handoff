@@ -14,7 +14,7 @@ x-php: &php
     - .:/var/www/html
     # Media lives in a named volume (decision 17): bind mounts on macOS are slow for video.
     - media:/var/www/html/storage/app
-  depends_on:
+  depends_on: &php-deps
     mysql:
       condition: service_healthy
     redis:
@@ -23,6 +23,16 @@ x-php: &php
 services:
   app:
     <<: *php
+    # Healthy only after the entrypoint bootstrap (composer install, APP_KEY, migrations)
+    # finished and php-fpm accepts connections. horizon and scheduler wait for it.
+    healthcheck:
+      test: ["CMD", "app-healthcheck"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      # A fresh clone runs composer install first.
+      start_period: 300s
+      start_interval: 2s
 
   nginx:
     image: nginx:stable-alpine
@@ -39,10 +49,18 @@ services:
   horizon:
     <<: *php
     command: ["php", "artisan", "horizon"]
+    depends_on:
+      <<: *php-deps
+      app:
+        condition: service_healthy
 
   scheduler:
     <<: *php
     command: ["php", "artisan", "schedule:work"]
+    depends_on:
+      <<: *php-deps
+      app:
+        condition: service_healthy
 
   mysql:
     image: mysql:9.7

@@ -11,15 +11,22 @@ Stack: Laravel 13 · PHP 8.5 · MySQL 9.7 · Redis · Horizon · Filament 5 · P
 
 ## Start
 
+On a fresh clone:
+
 ```sh
-cp .env.example .env          # first time only; set DB_PASSWORD / DB_ROOT_PASSWORD
+cp .env.example .env          # then set DB_PASSWORD and DB_ROOT_PASSWORD (compose refuses to start without them)
 # Optional, before the first build: HOST_UID / HOST_GID in .env set the container user.
 # The `media` volume keeps the owner it was created with, so do not change them afterwards.
 docker compose up -d --build
-docker compose exec app composer install            # first time only
-docker compose exec app php artisan key:generate    # first time only
-docker compose exec app php artisan migrate
+docker compose exec app php artisan make:filament-user   # once, see "Admin user"
 ```
+
+On every start the `app` container bootstraps itself before PHP-FPM starts
+(`docker/php/entrypoint.sh`, logged as `app-entrypoint: bootstrap: …` in `docker compose logs app`):
+`composer install` when `vendor/` is missing, `key:generate` when `APP_KEY` is empty, then `migrate --force`.
+`app` becomes healthy only after that, and `horizon` and `scheduler` wait for it. The first start of a
+fresh clone takes a few minutes (Composer). `horizon`, `scheduler` and one-off `docker compose run app …`
+containers skip the bootstrap.
 
 On its first start, the `mysql` container creates `video_pipeline` and `video_pipeline_testing`
 (`docker/mysql/init/01-databases.sh`). The init script only runs on an empty `mysql-data` volume.
@@ -51,7 +58,10 @@ The panel is in Portuguese and shows dates in `America/Sao_Paulo`; the app and t
 
 ## Tests and quality
 
-Tests use MySQL, database `video_pipeline_testing` (see `phpunit.xml`).
+Tests use MySQL, database `video_pipeline_testing` (see `phpunit.xml`). A guard in `tests/TestCase.php`
+stops `RefreshDatabase` unless the database name ends in `_testing` or `_testing_<suffix>` (worktrees use
+e.g. `-e DB_DATABASE=video_pipeline_testing_t02`), and refuses to run with a cached config
+(`php artisan config:clear` first).
 
 ```sh
 docker compose exec app ./vendor/bin/pest                # tests

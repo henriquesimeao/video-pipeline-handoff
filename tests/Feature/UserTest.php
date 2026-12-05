@@ -14,9 +14,12 @@ it('gives users a lowercase UUID v7 primary key', function (): void {
 });
 
 it('generates time-ordered ids', function (): void {
-    $first = User::factory()->create();
-    $this->travel(1)->seconds();
-    $second = User::factory()->create();
+    $idsInCreationOrder = User::factory()->count(10)->create()->modelKeys();
 
-    expect(strcmp($first->getKey(), $second->getKey()))->toBeLessThan(0);
+    $sortedIds = $idsInCreationOrder;
+    sort($sortedIds, SORT_STRING);
+
+    expect($sortedIds)->toBe($idsInCreationOrder)
+        ->and(User::query()->orderBy('id')->pluck('id')->all())->toBe($idsInCreationOrder)
+        ->and(array_map(fn (string $id): string => $id[14], $idsInCreationOrder))->each->toBe('7');
 });
