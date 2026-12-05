@@ -1,0 +1,17 @@
+{
+  "x-generated-by": "fixture",
+  "scenes": [
+    {
+      "visual": { "type": "stock", "query": "city skyline at night" },
+      "narration": "Short videos need a hook in the first second, and this one has exactly one scene to prove the format works.",
+      "scene_id": "s001"
+    }
+  ],
+  "topic": { "audience": "Testers", "angle": "Minimal short", "theme": "Fixtures" },
+  "title": "Minimal short",
+  "target_duration_sec": 10,
+  "language": "en-US",
+  "format": "short",
+  "channel_id": "019af3c2-7b1c-7d2e-8f3a-5c6d7e8f9a0b",
+  "schema_version": "1.2.3"
+}

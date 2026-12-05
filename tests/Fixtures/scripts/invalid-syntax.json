@@ -1,0 +1,7 @@
+{
+  "schema_version": "1.0.0",
+  "channel_id": "019af3c2-7b1c-7d2e-8f3a-5c6d7e8f9a0b",
+  "format": "long",
+  "title": "Truncated on purpose",
+  "scenes": [
+    { "scene_id": "s001", "narration": "Hello"
