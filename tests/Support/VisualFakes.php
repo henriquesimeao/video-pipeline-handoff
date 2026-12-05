@@ -50,15 +50,16 @@ final class VisualFakes
 
     /**
      * @param  array<string, mixed>  $channel  channel attributes
+     * @param  array<string, array<string, mixed>>  $visuals  scene id → `visual` replacing the default one
      */
-    public static function revision(array $channel = []): ScriptRevision
+    public static function revision(array $channel = [], array $visuals = []): ScriptRevision
     {
         $channel = Channel::factory()->create($channel);
         $script = Script::factory()->create(['channel_id' => $channel->getKey(), 'title' => 'Why elevators almost never fall']);
 
         $payload = ScriptRevisionFactory::payloadFor($script);
         foreach ($payload['scenes'] as $index => $scene) {
-            $payload['scenes'][$index]['visual'] = match ($scene['scene_id']) {
+            $payload['scenes'][$index]['visual'] = $visuals[$scene['scene_id']] ?? match ($scene['scene_id']) {
                 's003' => ['type' => 'ai_image', 'prompt' => self::AI_IMAGE_PROMPT],
                 's004' => ['type' => 'ai_video', 'prompt' => self::AI_VIDEO_PROMPT],
                 default => $scene['visual'],
@@ -154,14 +155,22 @@ final class VisualFakes
     }
 
     /**
-     * Fakes the interactions endpoint. Default: an `output_image` PNG for every call.
+     * A PNG in the aspect ratio the request asked for (16:9 → 32×18, 9:16 → 18×32).
+     */
+    public static function pngFor(Request $request): string
+    {
+        return ($request['response_format']['aspect_ratio'] ?? '16:9') === '9:16' ? self::png(18, 32) : self::png();
+    }
+
+    /**
+     * Fakes the interactions endpoint. Default: an `output_image` PNG in the requested aspect ratio for every call.
      *
      * @param  (Closure(Request, int): mixed)|null  $respond  receives the request and its 1-based number
      */
     public static function fakeApi(?Closure $respond = null): void
     {
         $count = 0;
-        $respond ??= static fn (): mixed => self::outputImage();
+        $respond ??= static fn (Request $request): mixed => self::outputImage(self::pngFor($request));
 
         Http::fake([
             self::URL => static function (Request $request) use (&$count, $respond): mixed {

@@ -106,3 +106,23 @@ it('changes the input hash with the prompt, aspect ratio and scene, not otherwis
     expect($large->inputHash())->not->toBe($base->inputHash())
         ->and($large->sku())->toBe('gemini-nano-banana-2.1-2k');
 });
+
+it('changes the input hash with the channel, even with the same prompt text (decision 84)', function (): void {
+    $scene = sceneWith(['type' => 'ai_image', 'prompt' => 'A brake']);
+    $first = ScenePromptBuilder::for($scene, $channel = Channel::factory()->create());
+    $second = ScenePromptBuilder::for($scene, Channel::factory()->create());
+
+    expect($first->channelId)->toBe($channel->getKey())
+        ->and($second->text)->toBe($first->text)
+        ->and($second->inputHash())->not->toBe($first->inputHash());
+});
+
+it('tells which scenes need an image, whatever their prompt', function (array $scene, bool $needs): void {
+    expect(ScenePromptBuilder::needsImage($scene))->toBe($needs);
+})->with([
+    'ai_image with empty prompt' => [sceneWith(['type' => 'ai_image', 'prompt' => ' ']), true],
+    'stock without query' => [sceneWith(['type' => 'stock']), true],
+    'ai_video' => [sceneWith(['type' => 'ai_video', 'prompt' => 'x']), true],
+    'template' => [sceneWith(['type' => 'template', 'template' => 'timeline']), false],
+    'no scene id' => [['visual' => ['type' => 'ai_image', 'prompt' => 'A brake']], false],
+]);

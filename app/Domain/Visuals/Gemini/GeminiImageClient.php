@@ -7,6 +7,7 @@ namespace App\Domain\Visuals\Gemini;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Gemini image generation (decision 72; Laravel HTTP client, no SDK):
@@ -19,7 +20,10 @@ use Illuminate\Http\Client\Response;
  *
  * The response is parsed defensively, both shapes: the convenience `output_image.data` (base64) and the full
  * `steps[]` where a `model_output` step has `content[]` blocks (`{type: image, data}` or `{type: text, text}`).
- * No image but some text → {@see GeminiBlocked} with that text as the refusal reason.
+ * No image but some text → {@see GeminiBlocked} with that text as the refusal reason (the response shape is logged,
+ * never the key). A 2xx answer that cannot be used → {@see GeminiInvalidResponse}.
+ *
+ * The body cap ({@see MAX_RESPONSE_BYTES}) is checked once the body is read; the HTTP timeout bounds the download.
  */
 final class GeminiImageClient
 {
@@ -27,6 +31,12 @@ final class GeminiImageClient
 
     /** @var list<string> */
     public const array SIZES = ['1K', '2K', '4K'];
+
+    /** Largest response body accepted (a 4K PNG in base64 is well below it). */
+    public const int MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
+
+    /** Largest relative difference between the image's aspect ratio and the requested one. */
+    public const float ASPECT_TOLERANCE = 0.02;
 
     private const string ASPECT_RATIO_PATTERN = '/^[1-9]\d?:[1-9]\d?$/';
 
@@ -63,15 +73,24 @@ final class GeminiImageClient
     /**
      * Generates one image.
      *
+     * The answer must be a usable image ({@see GeminiInvalidResponse} otherwise): body at most
+     * {@see MAX_RESPONSE_BYTES}, a PNG/JPEG that GD decodes, at most {@see GeneratedImage::MAX_DIMENSION} px per
+     * side, and an aspect ratio within {@see ASPECT_TOLERANCE} of `$aspectRatio`.
+     *
      * @param  string  $aspectRatio  e.g. `16:9`, `9:16`
      * @param  string  $size  `1K`, `2K` or `4K`
+     * @param  string|null  $model  model id; null = the configured one ({@see $model})
      *
-     * @throws GeminiException (invalid size, aspect ratio or empty prompt are refused before calling)
+     * @throws GeminiException (invalid size, aspect ratio, model or empty prompt are refused before calling)
      */
-    public function generate(string $prompt, string $aspectRatio, string $size = '1K'): GeneratedImage
+    public function generate(string $prompt, string $aspectRatio, string $size = '1K', ?string $model = null): GeneratedImage
     {
         if (trim($prompt) === '') {
             throw GeminiInvalidRequest::withoutStatus('empty_prompt', 'the prompt is empty.');
+        }
+
+        if ($model !== null && trim($model) === '') {
+            throw GeminiInvalidRequest::withoutStatus('invalid_model', 'the model id is empty.');
         }
 
         if (! in_array($size, self::SIZES, true)) {
@@ -83,7 +102,7 @@ final class GeminiImageClient
         }
 
         $response = $this->send([
-            'model' => $this->model,
+            'model' => $model ?? $this->model,
             'input' => $prompt,
             'response_format' => [
                 'type' => 'image',
@@ -93,7 +112,18 @@ final class GeminiImageClient
             ],
         ]);
 
-        return $this->parse($response->json());
+        $length = strlen($response->body());
+        if ($length > self::MAX_RESPONSE_BYTES) {
+            throw GeminiInvalidResponse::because(sprintf('the response has %d bytes; the maximum is %d.', $length, self::MAX_RESPONSE_BYTES));
+        }
+
+        $image = $this->parse($response->json());
+
+        if (! $image->matchesAspectRatio($aspectRatio, self::ASPECT_TOLERANCE)) {
+            throw GeminiInvalidResponse::because(sprintf('the image is %d×%d px, not %s.', $image->width, $image->height, $aspectRatio));
+        }
+
+        return $image;
     }
 
     /**
@@ -132,7 +162,7 @@ final class GeminiImageClient
     private function parse(mixed $data): GeneratedImage
     {
         if (! is_array($data)) {
-            throw GeminiServerError::withoutStatus('invalid_response', 'the response is not a JSON object.');
+            throw GeminiInvalidResponse::because('the response is not a JSON object.');
         }
 
         $shape = [];
@@ -180,15 +210,18 @@ final class GeminiImageClient
 
         if ($images === []) {
             if ($texts !== []) {
+                // Whether Google bills a text-only answer is not documented: no cost is recorded, the shape is logged.
+                Log::warning('Gemini answered without an image (treated as a refusal, no cost recorded).', ['response_shape' => $shape]);
+
                 throw GeminiBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))));
             }
 
-            throw GeminiServerError::withoutStatus('invalid_response', 'the response has no image and no text.');
+            throw GeminiInvalidResponse::because('the response has no image and no text.');
         }
 
         $bytes = base64_decode($images[0], true);
         if ($bytes === false || $bytes === '') {
-            throw GeminiServerError::withoutStatus('invalid_response', 'the image data is not valid base64.');
+            throw GeminiInvalidResponse::because('the image data is not valid base64.');
         }
 
         return GeneratedImage::fromBytes($bytes, $shape);

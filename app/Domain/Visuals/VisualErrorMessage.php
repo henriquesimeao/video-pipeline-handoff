@@ -7,6 +7,7 @@ namespace App\Domain\Visuals;
 use App\Domain\Visuals\Gemini\GeminiAuthFailed;
 use App\Domain\Visuals\Gemini\GeminiBlocked;
 use App\Domain\Visuals\Gemini\GeminiException;
+use App\Domain\Visuals\Gemini\GeminiInvalidResponse;
 use App\Domain\Visuals\Gemini\GeminiRateLimited;
 use App\Domain\Visuals\Gemini\GeminiServerError;
 use Throwable;
@@ -29,6 +30,10 @@ final class VisualErrorMessage
 
         $message = match (true) {
             $exception->errorCode === 'missing_api_key' => 'GEMINI_API_KEY não está configurada no .env.',
+            $exception instanceof GeminiInvalidResponse => sprintf(
+                'A Gemini respondeu, mas a imagem não pôde ser usada (%d tentativa(s)); cada resposta foi registrada no custo como uma imagem.',
+                $attempts,
+            ),
             $exception instanceof GeminiRateLimited => sprintf('A Gemini recusou por limite de uso (HTTP 429) em %d tentativa(s).', $attempts),
             $exception instanceof GeminiServerError => sprintf('A Gemini falhou ou não respondeu em %d tentativa(s).', $attempts),
             $exception instanceof GeminiAuthFailed => 'A Gemini recusou a chave da API: confira GEMINI_API_KEY no .env.',

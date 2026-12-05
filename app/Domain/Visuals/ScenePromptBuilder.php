@@ -40,13 +40,14 @@ final class ScenePromptBuilder
      */
     public static function for(array $scene, Channel $channel, VideoKind $kind = VideoKind::Long): ?ImagePrompt
     {
-        $sceneId = $scene['scene_id'] ?? null;
-        $visual = $scene['visual'] ?? null;
-        $type = is_array($visual) ? ($visual['type'] ?? null) : null;
-
-        if (! is_string($sceneId) || $sceneId === '' || ! is_array($visual) || ! in_array($type, self::IMAGE_TYPES, true)) {
+        if (! self::needsImage($scene)) {
             return null;
         }
+
+        /** @var array{scene_id: string, visual: array{type: string, prompt?: mixed, query?: mixed}} $scene */
+        $sceneId = $scene['scene_id'];
+        $visual = $scene['visual'];
+        $type = $visual['type'];
 
         $base = self::clean($type === 'stock' ? ($visual['query'] ?? null) : ($visual['prompt'] ?? null));
         if ($base === '') {
@@ -68,7 +69,24 @@ final class ScenePromptBuilder
             aspectRatio: self::aspectRatio($kind),
             size: self::size(),
             model: self::model(),
+            channelId: (string) $channel->getKey(),
         );
+    }
+
+    /**
+     * Whether the scene's `visual.type` asks for an image (`ai_image`, `ai_video`, `stock`), whatever its prompt.
+     * {@see for()} still returns null for such a scene when its `prompt`/`query` is empty.
+     *
+     * @param  array<array-key, mixed>  $scene
+     */
+    public static function needsImage(array $scene): bool
+    {
+        $sceneId = $scene['scene_id'] ?? null;
+        $visual = $scene['visual'] ?? null;
+
+        return is_string($sceneId) && $sceneId !== ''
+            && is_array($visual)
+            && in_array($visual['type'] ?? null, self::IMAGE_TYPES, true);
     }
 
     public static function aspectRatio(VideoKind $kind): string

@@ -6,13 +6,12 @@ namespace App\Jobs\Visuals;
 
 use App\Domain\Visuals\Gemini\GeminiBlocked;
 use App\Domain\Visuals\Gemini\GeminiException;
-use App\Domain\Visuals\Gemini\GeminiRateLimited;
 use App\Domain\Visuals\SceneImageGenerator;
+use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\VisualErrorMessage;
 use App\Enums\PipelineStepStatus;
 use App\Models\PipelineStep;
 use Illuminate\Bus\Batchable;
-use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Foundation\Queue\Queueable;
@@ -22,15 +21,20 @@ use Throwable;
 /**
  * Image of one scene (one `visual` pipeline step), on queue `visual`. The work is done by {@see SceneImageGenerator}.
  *
- * Retries only {@see GeminiException::isRetryable()} failures (429, 5xx, 408/425, connection, unreadable answer), at
- * most 5 attempts, by releasing the job back to the queue after 10/30/60/120 s — or after the `Retry-After` of a 429
- * when given. A refusal ({@see GeminiBlocked}), another non-retryable error or the last
- * attempt marks the step `failed` and the job ends normally, so the other scenes of the batch still run. Any other
- * exception fails the job at once (no retry) and the step with it.
+ * Retries only {@see GeminiException::isRetryable()} failures (429, 5xx, 408/425, connection, and one unusable 2xx
+ * answer), at most 5 attempts, by releasing the job back to the queue after 10/30/60/120 s — or after the wait the
+ * API asked for (`Retry-After` or `RetryInfo.retryDelay`) when given. A refusal ({@see GeminiBlocked}), another
+ * non-retryable error or the last attempt marks the step `failed` and the job ends normally, so the other scenes of
+ * the batch still run. Any other exception fails the job at once (no retry) and the step with it.
  *
- * Unique per step id, so the same step is never queued twice.
+ * When another job holds the step (`running`, not stale), this one releases itself until the step turns stale and
+ * then takes over, or finds it done; it never ends silently while the step is in flight.
+ *
+ * Not `ShouldBeUnique` (batches skip it, and a lingering lock would silently drop a dispatch): the step's queued
+ * marker ({@see SceneImageMarkers}) keeps one job per step in the queue, and the atomic claim in the generator keeps
+ * one paid call per step. The marker is refreshed on every release and removed when the job ends.
  */
-final class GenerateSceneImage implements ShouldBeUnique, ShouldQueue
+final class GenerateSceneImage implements ShouldQueue
 {
     use Batchable, Dispatchable, InteractsWithQueue, Queueable;
 
@@ -39,25 +43,19 @@ final class GenerateSceneImage implements ShouldBeUnique, ShouldQueue
     /** Delay before attempt n + 1, in seconds (index n − 1). */
     public const array BACKOFF_SECONDS = [10, 30, 60, 120];
 
-    /** Longest wait honoured from a `Retry-After` header. */
+    /** Longest wait honoured from `Retry-After` / `RetryInfo`. */
     public const int MAX_RETRY_AFTER_SECONDS = 600;
+
+    /** The HTTP timeout is 120 s; below the Redis `retry_after` (240 s). */
+    public const int TIMEOUT_SECONDS = 180;
 
     public int $tries = 5;
 
-    /** The HTTP timeout is 120 s. */
-    public int $timeout = 180;
-
-    /** A stale unique lock (crashed worker) expires after one hour. */
-    public int $uniqueFor = 3_600;
+    public int $timeout = self::TIMEOUT_SECONDS;
 
     public function __construct(public string $stepId, public bool $force = false)
     {
         $this->onQueue(self::QUEUE);
-    }
-
-    public function uniqueId(): string
-    {
-        return $this->stepId;
     }
 
     /**
@@ -71,30 +69,45 @@ final class GenerateSceneImage implements ShouldBeUnique, ShouldQueue
     public function handle(SceneImageGenerator $generator): void
     {
         if ($this->batch()?->cancelled() === true) {
+            SceneImageMarkers::clearQueued($this->stepId);
+
             return;
         }
 
         $step = PipelineStep::query()->find($this->stepId);
         if ($step === null || $step->status === PipelineStepStatus::Done) {
+            SceneImageMarkers::clearQueued($this->stepId);
+
             return;
         }
 
         try {
-            $generator->generate($step, $this->force);
+            $wait = $generator->generate($step, $this->force);
+
+            if ($wait !== null) {
+                $this->releaseFor($wait);
+
+                return;
+            }
         } catch (GeminiException $exception) {
             if ($exception->isRetryable() && $this->attempts() < $this->tries) {
                 $delay = $this->retryDelay($exception);
                 $generator->retrying($step, $exception, $this->attempts(), $delay);
-                $this->release($delay);
+                $this->releaseFor($delay);
 
                 return;
             }
 
             $generator->fail($step, VisualErrorMessage::forGemini($exception, $this->attempts()));
         } catch (Throwable $exception) {
+            SceneImageMarkers::clearQueued($this->stepId);
             $generator->fail($step, VisualErrorMessage::unexpected($exception));
             $this->fail($exception);
+
+            return;
         }
+
+        SceneImageMarkers::clearQueued($this->stepId);
     }
 
     /**
@@ -102,6 +115,7 @@ final class GenerateSceneImage implements ShouldBeUnique, ShouldQueue
      */
     public function failed(?Throwable $exception): void
     {
+        SceneImageMarkers::clearQueued($this->stepId);
         $step = PipelineStep::query()->find($this->stepId);
 
         if ($step === null || $step->status === PipelineStepStatus::Done) {
@@ -114,9 +128,15 @@ final class GenerateSceneImage implements ShouldBeUnique, ShouldQueue
         );
     }
 
+    private function releaseFor(int $seconds): void
+    {
+        SceneImageMarkers::refreshQueued($this->stepId);
+        $this->release($seconds);
+    }
+
     private function retryDelay(GeminiException $exception): int
     {
-        if ($exception instanceof GeminiRateLimited && $exception->retryAfterSeconds !== null) {
+        if ($exception->retryAfterSeconds !== null) {
             return max(1, min(self::MAX_RETRY_AFTER_SECONDS, $exception->retryAfterSeconds));
         }
 

@@ -17,12 +17,15 @@ use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Scene images of a video (decisions 72, 76, 77): one `visual` step per scene whose `visual.type` is `ai_image`,
  * `ai_video` or `stock` (template and character scenes get no step), generated in parallel on queue `visual`.
+ * An image scene with an empty `prompt`/`query` gets a `failed` step with the reason, so it is visible.
  *
  * Steps are never deleted and recreated (assets and ledger rows point to them): redoing resets the status.
+ * A step is queued only when it has no queued marker ({@see SceneImageMarkers}): never twice in the queue.
  */
 final readonly class VisualProduction
 {
@@ -43,9 +46,12 @@ final readonly class VisualProduction
     }
 
     /**
-     * The video's scene images in video order, with reuse and estimate (decision 56: reused → estimate 0).
+     * The video's scene images in video order, with reuse and estimate (decision 56: reused → estimate 0). Scenes
+     * with an empty prompt are not planned (see {@see start()}).
      *
      * @return list<ScenePlan>
+     *
+     * @throws VisualScriptException when the video's Short is not in its revision
      */
     public function plan(Video $video): array
     {
@@ -67,16 +73,19 @@ final readonly class VisualProduction
     }
 
     /**
-     * Creates the missing `visual` steps (one per planned scene, with its estimate) and queues the pending ones.
-     * Running it again creates nothing new.
+     * Creates the missing `visual` steps (one per planned scene, with its estimate; `failed` with the reason for an
+     * image scene without prompt/query) and queues the pending ones. Running it again creates nothing new.
      *
      * @return int number of jobs queued
+     *
+     * @throws VisualScriptException when the video's Short is not in its revision (nothing is created)
      */
     public function start(Video $video): int
     {
+        $script = VisualScript::for($video);
         $plans = $this->plan($video);
 
-        DB::transaction(function () use ($video, $plans): void {
+        DB::transaction(function () use ($video, $plans, $script): void {
             $existing = PipelineStep::query()
                 ->where('video_id', $video->getKey())
                 ->where('step', PipelineStepName::Visual)
@@ -85,18 +94,15 @@ final readonly class VisualProduction
                 ->all();
 
             foreach ($plans as $plan) {
-                if (in_array($plan->sceneId(), $existing, true)) {
-                    continue;
+                if (! in_array($plan->sceneId(), $existing, true)) {
+                    $this->createStep($video, $plan->sceneId(), PipelineStepStatus::Pending, $plan->estimatedCostUsd);
                 }
+            }
 
-                PipelineStep::query()->create([
-                    'video_id' => $video->getKey(),
-                    'step' => PipelineStepName::Visual,
-                    'scene_key' => $plan->sceneId(),
-                    'status' => PipelineStepStatus::Pending,
-                    'attempts' => 0,
-                    'estimated_cost_usd' => $plan->estimatedCostUsd,
-                ]);
+            foreach (array_keys($script->emptyPrompts) as $sceneId) {
+                if (! in_array($sceneId, $existing, true)) {
+                    $this->createStep($video, $sceneId, PipelineStepStatus::Failed, null, $script->missingPromptReason($sceneId));
+                }
             }
         });
 
@@ -104,46 +110,46 @@ final readonly class VisualProduction
     }
 
     /**
-     * Queues the video's `pending` visual steps as one batch on queue `visual` (failures allowed).
+     * Queues the video's `pending` visual steps that are not already queued, as one batch on queue `visual`
+     * (failures allowed).
      *
      * @return int number of jobs queued
      */
     public function dispatch(Video $video): int
     {
-        $steps = $this->steps($video, PipelineStepStatus::Pending);
-
-        if ($steps === []) {
-            return 0;
-        }
-
-        Bus::batch(array_map(static fn (PipelineStep $step): GenerateSceneImage => new GenerateSceneImage((string) $step->getKey()), $steps))
-            ->name('Imagens do vídeo '.$video->getKey())
-            ->allowFailures()
-            ->onQueue(GenerateSceneImage::QUEUE)
-            ->dispatch();
-
-        return count($steps);
+        return $this->dispatchSteps($video, $this->steps($video, PipelineStepStatus::Pending));
     }
 
     /**
-     * After a budget approval: paused visual steps back to `pending`, the video back to `producing`, and dispatch.
+     * After a budget approval: paused visual steps back to `pending`, the video back to `producing`, and only the
+     * steps moved here are dispatched (a step set `pending` elsewhere already has its job).
      *
      * @return int number of jobs queued
      */
     public function resume(Video $video): int
     {
-        DB::transaction(function () use ($video): void {
+        $moved = DB::transaction(function () use ($video): array {
+            $moved = [];
             foreach ($this->steps($video, PipelineStepStatus::Paused) as $step) {
-                $step->forceFill(['status' => PipelineStepStatus::Pending, 'error' => null])->save();
+                $changed = PipelineStep::query()
+                    ->whereKey($step->getKey())
+                    ->where('status', PipelineStepStatus::Paused->value)
+                    ->update(['status' => PipelineStepStatus::Pending->value, 'error' => null]);
+
+                if ($changed === 1) {
+                    $moved[] = $step;
+                }
             }
 
             $video->refresh();
             if ($video->status === VideoStatus::PausedBudget) {
                 $video->forceFill(['status' => VideoStatus::Producing])->save();
             }
+
+            return $moved;
         });
 
-        return $this->dispatch($video);
+        return $this->dispatchSteps($video, $moved);
     }
 
     /**
@@ -151,21 +157,27 @@ final readonly class VisualProduction
      */
     public function redoEstimate(PipelineStep $step): ?string
     {
-        $video = Video::query()->find($step->video_id);
-        $prompt = $video === null || $step->scene_key === null ? null : VisualScript::for($video)->prompt($step->scene_key);
+        $prompt = $this->promptOf($step);
 
         return $prompt === null ? null : $this->estimateOrNull($prompt);
     }
 
     /**
-     * «Refazer imagem»: generates the scene image again (never reused); the video's old image asset of that scene is
-     * replaced (its file stays while another asset uses it).
+     * «Refazer imagem»: generates the scene image again (never reused, also on a later retry or resume, until a new
+     * image is stored); the video's old image asset of that scene is replaced (its file stays while another asset
+     * uses it).
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step (it does the redo)
      *
      * @throws InvalidArgumentException when the step is not a finished scene visual step
      */
-    public function redo(PipelineStep $step): void
+    public function redo(PipelineStep $step): bool
     {
         $this->assertSceneStep($step, PipelineStepStatus::Done);
+        $stepId = (string) $step->getKey();
+
+        SceneImageMarkers::markRedo($stepId);
+        SceneImageMarkers::clearUnreadable($stepId);
 
         $step->forceFill([
             'status' => PipelineStepStatus::Pending,
@@ -174,21 +186,105 @@ final readonly class VisualProduction
             'estimated_cost_usd' => $this->redoEstimate($step),
         ])->save();
 
-        GenerateSceneImage::dispatch((string) $step->getKey(), true);
+        return $this->dispatchOne($step, true);
     }
 
     /**
-     * «Tentar de novo» on a failed step (reuse allowed: a step whose image was paid but not recorded records it now).
+     * «Tentar de novo» on a failed step, with a fresh estimate. Reuse is allowed (a step whose image was paid but
+     * not recorded records it now) unless a redo is still pending for the step.
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step
      *
      * @throws InvalidArgumentException when the step is not a failed scene visual step
      */
-    public function retry(PipelineStep $step): void
+    public function retry(PipelineStep $step): bool
     {
         $this->assertSceneStep($step, PipelineStepStatus::Failed);
 
-        $step->forceFill(['status' => PipelineStepStatus::Pending, 'error' => null, 'finished_at' => null])->save();
+        $step->forceFill([
+            'status' => PipelineStepStatus::Pending,
+            'error' => null,
+            'finished_at' => null,
+            'estimated_cost_usd' => $this->redoEstimate($step),
+        ])->save();
 
-        GenerateSceneImage::dispatch((string) $step->getKey());
+        return $this->dispatchOne($step, false);
+    }
+
+    /**
+     * @param  list<PipelineStep>  $steps
+     */
+    private function dispatchSteps(Video $video, array $steps): int
+    {
+        $marked = array_values(array_filter($steps, static fn (PipelineStep $step): bool => SceneImageMarkers::markQueued((string) $step->getKey())));
+
+        if ($marked === []) {
+            return 0;
+        }
+
+        try {
+            Bus::batch(array_map(static fn (PipelineStep $step): GenerateSceneImage => new GenerateSceneImage((string) $step->getKey()), $marked))
+                ->name('Imagens do vídeo '.$video->getKey())
+                ->allowFailures()
+                ->onQueue(GenerateSceneImage::QUEUE)
+                ->dispatch();
+        } catch (Throwable $exception) {
+            foreach ($marked as $step) {
+                SceneImageMarkers::clearQueued((string) $step->getKey());
+            }
+
+            throw $exception;
+        }
+
+        return count($marked);
+    }
+
+    private function dispatchOne(PipelineStep $step, bool $force): bool
+    {
+        $stepId = (string) $step->getKey();
+
+        if (! SceneImageMarkers::markQueued($stepId)) {
+            return false;
+        }
+
+        try {
+            GenerateSceneImage::dispatch($stepId, $force);
+        } catch (Throwable $exception) {
+            SceneImageMarkers::clearQueued($stepId);
+
+            throw $exception;
+        }
+
+        return true;
+    }
+
+    private function createStep(Video $video, string $sceneId, PipelineStepStatus $status, ?string $estimate, ?string $error = null): void
+    {
+        PipelineStep::query()->create([
+            'video_id' => $video->getKey(),
+            'step' => PipelineStepName::Visual,
+            'scene_key' => $sceneId,
+            'status' => $status,
+            'attempts' => 0,
+            'estimated_cost_usd' => $estimate,
+            'error' => $error,
+            'finished_at' => $status === PipelineStepStatus::Failed ? now() : null,
+        ]);
+    }
+
+    private function promptOf(PipelineStep $step): ?ImagePrompt
+    {
+        $video = Video::query()->find($step->video_id);
+
+        if ($video === null || $step->scene_key === null) {
+            return null;
+        }
+
+        try {
+            return VisualScript::for($video)->prompt($step->scene_key);
+        } catch (VisualScriptException) {
+            return null;
+        }
     }
 
     private function estimateOrNull(ImagePrompt $prompt): ?string
@@ -207,7 +303,11 @@ final readonly class VisualProduction
      */
     private function steps(Video $video, PipelineStepStatus $status): array
     {
-        $order = array_flip(VisualScript::for($video)->sceneIds());
+        try {
+            $order = array_flip(VisualScript::for($video)->sceneIds());
+        } catch (VisualScriptException) {
+            $order = [];
+        }
 
         /** @var Collection<int, PipelineStep> $steps */
         $steps = PipelineStep::query()

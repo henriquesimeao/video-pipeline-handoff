@@ -10,23 +10,31 @@ use App\Models\ScriptRevision;
 use App\Models\Video;
 
 /**
- * The scenes of a video as the image step needs them: its channel (soft-deleted included, for history) and the
- * image prompt of every scene that needs one, in video order.
+ * The scenes of a video as the image step needs them: its channel (soft-deleted included, for history), the image
+ * prompt of every scene that needs one, and the image scenes whose `prompt`/`query` is empty (they get a `failed`
+ * step instead of an image), all in video order.
  *
  * The long video uses every scene of the revision; a Short (`short_key`) uses the `scene_ids` of its entry in the
- * payload's `shorts[]`, in that order.
+ * payload's `shorts[]`, in that order. A `short_key` missing from `shorts[]` throws {@see VisualScriptException}.
  */
 final readonly class VisualScript
 {
     /**
      * @param  list<ImagePrompt>  $prompts
+     * @param  array<string, string>  $emptyPrompts  scene id → `visual.type`, for image scenes without prompt/query
+     * @param  list<string>  $order  every image scene id (with or without prompt), in video order
      */
     private function __construct(
         public Video $video,
         public Channel $channel,
         public array $prompts,
+        public array $emptyPrompts,
+        private array $order,
     ) {}
 
+    /**
+     * @throws VisualScriptException when the video's `short_key` is not in the revision
+     */
     public static function for(Video $video): self
     {
         $revision = ScriptRevision::query()->findOrFail($video->script_revision_id);
@@ -34,14 +42,29 @@ final readonly class VisualScript
         $channel = Channel::withTrashed()->findOrFail($script->channel_id);
 
         $prompts = [];
+        $empty = [];
+        $order = [];
         foreach (self::scenes($video, $revision) as $scene) {
+            if (! ScenePromptBuilder::needsImage($scene)) {
+                continue;
+            }
+
+            /** @var array{scene_id: string, visual: array{type: string}} $scene */
+            $sceneId = $scene['scene_id'];
+            if (in_array($sceneId, $order, true)) {
+                continue;
+            }
+
+            $order[] = $sceneId;
             $prompt = ScenePromptBuilder::for($scene, $channel, $video->kind);
-            if ($prompt !== null) {
+            if ($prompt === null) {
+                $empty[$sceneId] = $scene['visual']['type'];
+            } else {
                 $prompts[] = $prompt;
             }
         }
 
-        return new self($video, $channel, $prompts);
+        return new self($video, $channel, $prompts, $empty, $order);
     }
 
     public function prompt(string $sceneId): ?ImagePrompt
@@ -56,17 +79,38 @@ final readonly class VisualScript
     }
 
     /**
-     * Scene ids with an image, in video order.
+     * Image scene ids (with or without prompt), in video order.
      *
      * @return list<string>
      */
     public function sceneIds(): array
     {
-        return array_map(static fn (ImagePrompt $prompt): string => $prompt->sceneId, $this->prompts);
+        return $this->order;
+    }
+
+    /**
+     * pt_BR reason why a scene has no image to generate (empty prompt/query, or not an image scene of this video).
+     */
+    public function missingPromptReason(string $sceneId): string
+    {
+        $type = $this->emptyPrompts[$sceneId] ?? null;
+
+        if ($type === null) {
+            return sprintf('A cena %s não existe na revisão deste vídeo ou não precisa de imagem.', $sceneId);
+        }
+
+        return sprintf(
+            'A cena %s (%s) está sem «%s» no roteiro: corrija o roteiro e importe uma nova revisão.',
+            $sceneId,
+            $type,
+            $type === 'stock' ? 'visual.query' : 'visual.prompt',
+        );
     }
 
     /**
      * @return list<array<array-key, mixed>>
+     *
+     * @throws VisualScriptException
      */
     private static function scenes(Video $video, ScriptRevision $revision): array
     {
@@ -97,6 +141,6 @@ final readonly class VisualScript
             }
         }
 
-        return [];
+        throw VisualScriptException::unknownShort($video->short_key);
     }
 }

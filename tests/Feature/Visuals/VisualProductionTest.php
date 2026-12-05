@@ -177,6 +177,7 @@ describe('generation', function (): void {
                 'mime_type' => 'image/png',
                 'source_type' => 'ai_image',
                 'reused_from_asset_id' => null,
+                'cost_ledger_id' => CostLedger::query()->where('pipeline_step_id', $steps[0]->getKey())->sole()->getKey(),
             ])
             ->and(imageAssetOf($video, 's004')->meta['source_type'])->toBe('ai_video')
             ->and(imageAssetOf($video, 's005')->meta['source_type'])->toBe('stock');
@@ -193,7 +194,7 @@ describe('generation', function (): void {
     });
 
     it('reads the full steps response shape too', function (): void {
-        VisualFakes::fakeApi(fn (): mixed => VisualFakes::stepsImage(VisualFakes::jpeg()));
+        VisualFakes::fakeApi(fn (): mixed => VisualFakes::stepsImage(VisualFakes::jpeg(32, 18)));
         $video = VisualFakes::video();
 
         visuals()->start($video);

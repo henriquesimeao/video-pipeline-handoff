@@ -7,6 +7,7 @@ use App\Domain\Visuals\Gemini\GeminiBlocked;
 use App\Domain\Visuals\Gemini\GeminiException;
 use App\Domain\Visuals\Gemini\GeminiImageClient;
 use App\Domain\Visuals\Gemini\GeminiInvalidRequest;
+use App\Domain\Visuals\Gemini\GeminiInvalidResponse;
 use App\Domain\Visuals\Gemini\GeminiRateLimited;
 use App\Domain\Visuals\Gemini\GeminiServerError;
 use App\Domain\Visuals\Gemini\GeneratedImage;
@@ -101,19 +102,22 @@ it('treats text without an image as a refusal', function (): void {
         ->and($exception->getMessage())->toBe("Gemini (blocked): I can't create that image.");
 });
 
-it('treats an answer with neither image nor text, or unreadable image data, as a retryable server error', function (mixed $body): void {
+it('treats an answer with neither image nor text, or unreadable image data, as an invalid (paid) response', function (mixed $body): void {
     VisualFakes::fakeApi(fn (): mixed => Http::response($body));
 
     $exception = geminiFailure(fn () => gemini()->generate('A red elevator', '16:9'));
 
-    expect($exception)->toBeInstanceOf(GeminiServerError::class)
+    expect($exception)->toBeInstanceOf(GeminiInvalidResponse::class)
         ->and($exception->errorCode)->toBe('invalid_response')
-        ->and($exception->isRetryable())->toBeTrue();
+        ->and($exception->isRetryable())->toBeTrue()
+        ->and($exception->withoutRetry()->isRetryable())->toBeFalse();
 })->with([
     'empty object' => [['id' => 'x']],
+    'not a JSON object' => ['plain text'],
     'invalid base64' => [['output_image' => ['data' => '***not base64***']]],
     'not an image' => [['output_image' => ['data' => base64_encode('GIF89a not really')]]],
     'empty steps' => [['steps' => [['type' => 'model_output', 'content' => []]]]],
+    'truncated PNG' => [['output_image' => ['data' => base64_encode(substr(VisualFakes::png(), 0, 60))]]],
 ]);
 
 it('maps HTTP errors to typed exceptions', function (int $status, array $body, string $class, bool $retryable, string $message): void {
@@ -195,3 +199,66 @@ it('reports whether a key is configured', function (): void {
 
     expect(gemini()->hasApiKey())->toBeFalse();
 });
+
+it('sends the given model instead of the configured one, and refuses an empty model before calling', function (): void {
+    VisualFakes::fakeApi();
+
+    gemini()->generate('A red elevator', '16:9', '1K', 'gemini-other-model');
+
+    Http::assertSent(fn (Request $request): bool => $request['model'] === 'gemini-other-model');
+
+    $exception = geminiFailure(fn () => gemini()->generate('A red elevator', '16:9', '1K', ' '));
+    expect($exception)->toBeInstanceOf(GeminiInvalidRequest::class)
+        ->and($exception->errorCode)->toBe('invalid_model');
+});
+
+it('refuses a response body above 20 MB', function (): void {
+    VisualFakes::fakeApi(fn (): mixed => Http::response(str_repeat('x', GeminiImageClient::MAX_RESPONSE_BYTES + 1)));
+
+    $exception = geminiFailure(fn () => gemini()->generate('A red elevator', '16:9'));
+
+    expect($exception)->toBeInstanceOf(GeminiInvalidResponse::class)
+        ->and($exception->getMessage())->toContain('the maximum is 20971520');
+});
+
+it('refuses an image larger than 4096 px, before decoding it', function (): void {
+    VisualFakes::fakeApi(fn (): mixed => VisualFakes::outputImage(VisualFakes::png(4097, 2)));
+
+    $exception = geminiFailure(fn () => gemini()->generate('A red elevator', '16:9'));
+
+    expect($exception)->toBeInstanceOf(GeminiInvalidResponse::class)
+        ->and($exception->getMessage())->toContain('4097×2 px; the maximum is 4096 px per side');
+});
+
+it('checks the aspect ratio within 2 %', function (int $width, int $height, string $aspect, bool $accepted): void {
+    VisualFakes::fakeApi(fn (): mixed => VisualFakes::outputImage(VisualFakes::png($width, $height)));
+
+    if ($accepted) {
+        expect(gemini()->generate('A red elevator', $aspect)->width)->toBe($width);
+
+        return;
+    }
+
+    expect(geminiFailure(fn () => gemini()->generate('A red elevator', $aspect)))
+        ->toBeInstanceOf(GeminiInvalidResponse::class);
+})->with([
+    '1K 16:9 (1376×768, 0.8 % off)' => [1376, 768, '16:9', true],
+    '1K 9:16 (768×1376)' => [768, 1376, '9:16', true],
+    'square for 16:9' => [32, 32, '16:9', false],
+    'landscape for 9:16' => [32, 18, '9:16', false],
+    '3 % off' => [1440, 785, '16:9', false],
+]);
+
+it('reads the RetryInfo delay of the error body, and takes the larger of it and Retry-After', function (array $details, array $headers, ?int $expected): void {
+    VisualFakes::fakeApi(fn (): mixed => Http::response(['error' => ['status' => 'RESOURCE_EXHAUSTED', 'details' => $details]], 429, $headers));
+
+    expect(geminiFailure(fn () => gemini()->generate('A red elevator', '16:9'))->retryAfterSeconds)->toBe($expected);
+})->with([
+    'retryDelay only' => [[['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => '30s']], [], 30],
+    'fraction rounds up' => [[['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => '1.5s']], [], 2],
+    'seconds object' => [[['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => ['seconds' => 3, 'nanos' => 0]]], [], 3],
+    'header larger' => [[['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => '5s']], ['Retry-After' => '12'], 12],
+    'retryDelay larger' => [[['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => '20s']], ['Retry-After' => '7'], 20],
+    'other detail type ignored' => [[['@type' => 'type.googleapis.com/google.rpc.ErrorInfo', 'retryDelay' => '20s']], [], null],
+    'unreadable delay' => [[['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => 'soon']], [], null],
+]);

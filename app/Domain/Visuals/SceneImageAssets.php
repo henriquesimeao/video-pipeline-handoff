@@ -23,7 +23,14 @@ use RuntimeException;
  * replaced when a scene is redone; a file is deleted only when no asset row references it any more.
  *
  * Meta: `prompt` (final text sent), `model`, `aspect_ratio`, `image_size`, `width`, `height`, `mime_type`,
- * `source_type` (`ai_image`, `ai_video`, `stock`), `reused_from_asset_id` (nullable).
+ * `source_type` (`ai_image`, `ai_video`, `stock`), `reused_from_asset_id` (nullable), `cost_ledger_id` (the
+ * `cost_ledger` row of this generation; null for a reused asset, or while the cost could not be recorded).
+ *
+ * The hash includes the channel id (decision 84), so reuse never crosses channels.
+ *
+ * Accepted risk (review L1): reuse checks that the file exists, then attaches a new row to it. If, in between, the
+ * last other row of that file is replaced and its file deleted ({@see deleteUnreferencedFiles()}), the new row points
+ * to a missing file. The next run of the scene does not reuse it (the file is checked) and generates again.
  */
 final class SceneImageAssets
 {
@@ -135,8 +142,31 @@ final class SceneImageAssets
     {
         $meta = self::meta($source);
         $meta['reused_from_asset_id'] = self::rootId($source);
+        $meta['cost_ledger_id'] = null;
 
         return $this->attach($video, $step, $sceneKey, (string) $source->input_hash, $source->path, $source->checksum, $meta);
+    }
+
+    /**
+     * The `cost_ledger` row of the asset's own generation, when it exists (M3: the cost is per generation, not
+     * per step).
+     */
+    public static function ledgerId(Asset $asset): ?string
+    {
+        $id = self::meta($asset)['cost_ledger_id'] ?? null;
+
+        return is_string($id) && $id !== '' ? $id : null;
+    }
+
+    /**
+     * Stores the id of the `cost_ledger` row of the asset's generation in its meta.
+     */
+    public function linkLedger(Asset $asset, string $ledgerId): void
+    {
+        $meta = self::meta($asset);
+        $meta['cost_ledger_id'] = $ledgerId;
+
+        $asset->forceFill(['meta' => $meta])->save();
     }
 
     /**
