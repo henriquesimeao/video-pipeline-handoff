@@ -40,6 +40,19 @@ return [
         'timeout' => 120,
     ],
 
+    /*
+     * Internal HyperFrames render service (decisions 16, 79): compose service `renderer`, no host port.
+     * The token is shared with the service (RENDERER_TOKEN in .env) and never logged. `timeout` covers
+     * submit/status calls; snapshots run synchronously, so they get `snapshot_timeout` (above the
+     * service's own 180 s limit).
+     */
+    'renderer' => [
+        'url' => env('RENDERER_URL', 'http://renderer:8080'),
+        'token' => env('RENDERER_TOKEN'),
+        'timeout' => 30,
+        'snapshot_timeout' => 200,
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

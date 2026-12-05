@@ -1,0 +1,107 @@
+# syntax=docker/dockerfile:1
+#
+# Renderer service (decisions 16, 70, 79): Node 22 + HyperFrames + chrome-headless-shell + FFmpeg 8.
+# Reproduces the relevant steps of the official HyperFrames image
+# (heygen-com/hyperframes, packages/cli/src/docker/Dockerfile.render), with these changes:
+#   - browsers go to /opt (the official image uses /root/.cache, unreadable by the non-root user below);
+#   - Debian's `chromium` package is not installed (its arm64 build crashes, issue #2039; the pinned
+#     headless shell is used for both render and snapshot);
+#   - runs as a non-root user with the same UID/GID as the PHP image, so files in the `media` volume match.
+# Bump HYPERFRAMES_VERSION, PLAYWRIGHT_VERSION, the headless-shell version and the FFmpeg URLs/SHA-256 together.
+FROM node:22.23.5-bookworm-slim
+
+ARG HYPERFRAMES_VERSION=0.10.15
+ARG PLAYWRIGHT_VERSION=1.61.1
+ARG CHROME_HEADLESS_SHELL_VERSION=158.0.8127.88
+# Set by BuildKit from --platform; selects the FFmpeg build and the headless-shell source.
+ARG TARGETARCH
+ARG UID=1000
+ARG GID=1000
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl unzip xz-utils \
+        libgbm1 libnss3 libatk-bridge2.0-0 libdrm2 libxcomposite1 \
+        libxdamage1 libxrandr2 libcups2 libasound2 libpangocairo-1.0-0 \
+        libxshmfence1 libgtk-3-0 libxkbcommon0 \
+        fonts-liberation fonts-noto-color-emoji fonts-noto-cjk fonts-noto-core \
+        fonts-noto-extra fonts-noto-ui-core fonts-freefont-ttf fonts-dejavu-core \
+        fontconfig \
+    && rm -rf /var/lib/apt/lists/* && apt-get clean && fc-cache -f
+
+# Static FFmpeg BtbN n8.0.1, pinned per arch by SHA-256 (same values as the official image).
+ARG FFMPEG_RELEASE=https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-02-28-12-59
+ARG FFMPEG_BUILD=ffmpeg-n8.0.1-66-g27b8d1a017
+ARG FFMPEG_SHA256_AMD64=26d2ecd0cefba99f9d1ea92252a3a4f743a58df4c1c3cf9f8bbaaa40b1fca5b0
+ARG FFMPEG_SHA256_ARM64=d72cc324cb65dd92a9ffe699cc95ccbacfef4def8d3ad9fe2b5164a6a71b9595
+RUN case "$TARGETARCH" in \
+        amd64) FF_ARCH=linux64; FF_SHA256="$FFMPEG_SHA256_AMD64" ;; \
+        arm64) FF_ARCH=linuxarm64; FF_SHA256="$FFMPEG_SHA256_ARM64" ;; \
+        *) echo "unsupported TARGETARCH '$TARGETARCH'" >&2; exit 1 ;; \
+    esac \
+    && curl -fsSL -o /tmp/ffmpeg.tar.xz "$FFMPEG_RELEASE/$FFMPEG_BUILD-$FF_ARCH-gpl-8.0.tar.xz" \
+    && echo "$FF_SHA256  /tmp/ffmpeg.tar.xz" | sha256sum -c - \
+    && tar -xJf /tmp/ffmpeg.tar.xz -C /usr/local/bin --strip-components=2 --wildcards '*/bin/ffmpeg' '*/bin/ffprobe' \
+    && rm /tmp/ffmpeg.tar.xz \
+    && ffmpeg -version | grep -F "ffmpeg version ${FFMPEG_BUILD#ffmpeg-}" \
+    && ffprobe -version | grep -F "ffprobe version ${FFMPEG_BUILD#ffmpeg-}"
+
+# Pinned chrome-headless-shell (BeginFrame capture, frames streamed to FFmpeg):
+#   amd64 -> chrome-for-testing via @puppeteer/browsers; arm64 -> Playwright's linux-arm64 headless shell.
+# The resolved binary path is written to /opt/headless-shell-path; the entrypoint exports it.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
+RUN if [ "$TARGETARCH" = "amd64" ]; then \
+        npx --yes @puppeteer/browsers install "chrome-headless-shell@${CHROME_HEADLESS_SHELL_VERSION}" --path /opt/puppeteer; \
+    else \
+        npx --yes "playwright-core@${PLAYWRIGHT_VERSION}" install chromium-headless-shell; \
+    fi \
+    && SHELL_PATH=$(find /opt/puppeteer /opt/ms-playwright \
+        \( -name "chrome-headless-shell" -o -name "headless_shell" \) -type f 2>/dev/null | head -1) \
+    && if [ -z "$SHELL_PATH" ]; then \
+        echo "ERROR: chrome-headless-shell not found for ${TARGETARCH}" >&2; exit 1; \
+    fi \
+    && printf '%s' "$SHELL_PATH" > /opt/headless-shell-path \
+    && for dir in /opt/puppeteer /opt/ms-playwright; do \
+        if [ -d "$dir" ]; then chmod -R a+rX "$dir"; fi; \
+    done \
+    && "$SHELL_PATH" --version \
+    && rm -rf /root/.npm
+
+# GSAP for the compositions comes from the copy vendored inside the pinned hyperframes package (no CDN at
+# render time). The server writes it into each composition folder as `_vendor/gsap.min.js`.
+ARG GSAP_VERSION=3.15.0
+RUN npm install -g "hyperframes@${HYPERFRAMES_VERSION}" \
+    && hyperframes --version \
+    && mkdir -p /opt/renderer-vendor \
+    && cp "/usr/local/lib/node_modules/hyperframes/dist/vendor/npm/gsap@${GSAP_VERSION}/dist/gsap.min.js" /opt/renderer-vendor/gsap.min.js \
+    && chmod -R a+rX /opt/renderer-vendor \
+    && rm -rf /root/.npm
+
+# No telemetry and no update checks: the service has no business calling out (decision 79).
+ENV CONTAINER=true \
+    PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true \
+    NODE_ENV=production \
+    HYPERFRAMES_NO_TELEMETRY=1 \
+    HF_CLI_TELEMETRY_DISABLED=1 \
+    DO_NOT_TRACK=1 \
+    HYPERFRAMES_NO_UPDATE_CHECK=1 \
+    GSAP_FILE=/opt/renderer-vendor/gsap.min.js \
+    MEDIA_ROOT=/var/www/html/storage/app/private \
+    RENDERER_PORT=8080
+
+COPY docker/renderer/entrypoint.sh /usr/local/bin/renderer-entrypoint
+
+# Same UID/GID as the PHP image (media volume permissions). -o allows reusing an id (node is 1000).
+RUN groupadd -o -g "${GID}" renderer \
+    && useradd -o -m -u "${UID}" -g "${GID}" -s /bin/sh renderer \
+    && chmod 0755 /usr/local/bin/renderer-entrypoint \
+    && mkdir -p /srv/renderer /var/www/html/storage/app/private \
+    && chown -R renderer:renderer /srv/renderer /var/www/html
+
+WORKDIR /srv/renderer
+COPY --chown=renderer:renderer renderer/ /srv/renderer/
+
+USER renderer
+
+EXPOSE 8080
+ENTRYPOINT ["renderer-entrypoint"]
+CMD ["node", "server.mjs"]

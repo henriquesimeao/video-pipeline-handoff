@@ -1,0 +1,48 @@
+<!doctype html>
+<!--
+  Smoke composition (T11): 3 s, 1920x1080, coloured background and a title from the `title` variable,
+  animated with GSAP. GSAP is loaded from `_vendor/gsap.min.js`, which the renderer service writes into the
+  composition folder before every render and snapshot (no network access; see templates/hyperframes/README.md).
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"title","type":"string","label":"Title","default":"Video Pipeline"},
+  {"id":"subtitle","type":"string","label":"Subtitle","default":"HyperFrames smoke render"},
+  {"id":"background","type":"color","label":"Background","default":"#1e3a8a"}
+]'>
+<head>
+  <meta charset="utf-8">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body { width: 1920px; height: 1080px; overflow: hidden; background: #000; }
+    #root { position: relative; width: 1920px; height: 1080px; overflow: hidden; }
+    .clip { position: absolute; left: 0; width: 1920px; }
+    #background { top: 0; height: 1080px; background: #1e3a8a; }
+    .text { font-family: "Noto Sans", "Liberation Sans", sans-serif; color: #fff; text-align: center; opacity: 0; }
+    #title { top: 400px; height: 160px; font-size: 120px; line-height: 160px; font-weight: 700; }
+    #subtitle { top: 600px; height: 64px; font-size: 48px; line-height: 64px; font-weight: 400; }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="smoke" data-width="1920" data-height="1080" data-duration="3">
+    <div id="background" class="clip" data-start="0" data-duration="3" data-track-index="0"></div>
+    <h1 id="title" class="clip text" data-start="0" data-duration="3" data-track-index="1"></h1>
+    <p id="subtitle" class="clip text" data-start="0" data-duration="3" data-track-index="2"></p>
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script>
+    const { title, subtitle, background } = window.__hyperframes.getVariables();
+    document.getElementById('title').textContent = title;
+    document.getElementById('subtitle').textContent = subtitle;
+    document.getElementById('background').style.background = background;
+
+    const tl = gsap.timeline({ paused: true });
+    tl.fromTo('#title', { opacity: 0, y: 60 }, { opacity: 1, y: 0, duration: 0.8, ease: 'power2.out' }, 0.2);
+    tl.fromTo('#subtitle', { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: 'power2.out' }, 0.7);
+    tl.to('#title', { scale: 1.06, duration: 1.4, ease: 'sine.inOut' }, 1.2);
+    tl.to(['#title', '#subtitle'], { opacity: 0, duration: 0.3 }, 2.7);
+
+    window.__timelines = window.__timelines || {};
+    window.__timelines['smoke'] = tl;
+  </script>
+</body>
+</html>
