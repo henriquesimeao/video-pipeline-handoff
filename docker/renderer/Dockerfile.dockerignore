@@ -1,0 +1,6 @@
+# Build context is the repository root; the renderer image only needs these two folders.
+*
+!docker/renderer/entrypoint.sh
+!renderer/**
+renderer/node_modules
+renderer/**/*.mp4

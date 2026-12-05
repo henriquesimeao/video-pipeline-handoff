@@ -95,6 +95,40 @@ services:
       timeout: 3s
       retries: 20
 
+  # HyperFrames render service (decisions 16, 70, 79). Internal only: no host port; the app reaches it at
+  # http://renderer:8080 with the shared RENDERER_TOKEN. Reads and writes the same `media` volume as `app`.
+  renderer:
+    build:
+      context: .
+      dockerfile: docker/renderer/Dockerfile
+      args:
+        UID: ${HOST_UID:-1000}
+        GID: ${HOST_GID:-1000}
+    image: video-pipeline-renderer:dev
+    restart: unless-stopped
+    # tini as PID 1: reaps orphaned Chrome/FFmpeg processes and forwards SIGTERM to the server.
+    init: true
+    # The server closes its port, kills running renders (SIGTERM, SIGKILL after 10 s) and records them as
+    # interrompido; 30 s covers that before Docker sends SIGKILL.
+    stop_grace_period: 30s
+    environment:
+      MEDIA_ROOT: /var/www/html/storage/app/private
+      RENDERER_TOKEN: ${RENDERER_TOKEN:?set RENDERER_TOKEN in .env}
+      RENDER_CONCURRENCY: ${RENDER_CONCURRENCY:-1}
+      # Decision 86: 1 worker streams frames into FFmpeg; 2+ write every frame to disk (~25 GB/min at 1080p).
+      RENDER_WORKERS: ${RENDER_WORKERS:-1}
+      RENDER_MIN_FREE_GB: ${RENDER_MIN_FREE_GB:-10}
+      SNAPSHOT_CONCURRENCY: ${SNAPSHOT_CONCURRENCY:-1}
+    volumes:
+      - media:/var/www/html/storage/app
+      - ./renderer:/srv/renderer:ro
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
 volumes:
   mysql-data:
   redis-data:

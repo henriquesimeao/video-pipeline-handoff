@@ -27,7 +27,7 @@ No PHP packages. Node side: only `hyperframes` (pinned) and Node built-ins — n
   the `app` image (media volume permissions), `WORKDIR /srv/renderer`, copies `renderer/`.
 - `compose.yaml` service `renderer`: build from it; volume `media` at `/var/www/html/storage/app` (same path as `app`); env
   `MEDIA_ROOT=/var/www/html/storage/app/private`, `RENDERER_TOKEN` (from `.env`, required `:?`), `RENDER_CONCURRENCY` (default 1),
-  `RENDER_WORKERS` (default 2); no host port; healthcheck on `/health`; `restart: unless-stopped`.
+  `RENDER_WORKERS` (default 1, decisão 86); no host port; healthcheck on `/health`; `restart: unless-stopped`.
 
 ## 2. HTTP API (`renderer/server.mjs`, Node built-ins only)
 

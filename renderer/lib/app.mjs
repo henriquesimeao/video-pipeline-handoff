@@ -1,0 +1,246 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { parseRenderRequest, parseSnapshotRequest, validId } from './args.mjs';
+import { HttpError } from './errors.mjs';
+import { Slots } from './hyperframes.mjs';
+
+export const MAX_BODY_BYTES = 1024 * 1024;
+export const TOKEN_HEADER = 'x-renderer-token';
+/** Seconds a client should wait before retrying a snapshot refused because every slot was taken. */
+export const SNAPSHOT_RETRY_AFTER_S = 5;
+/** After a 413, the rest of the body is read and dropped for at most this long / this much, then the connection is cut. */
+export const DISCARD_AFTER_413_MS = 2000;
+export const DISCARD_AFTER_413_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Reads and drops what is left of a refused request body, within {@link DISCARD_AFTER_413_MS} and
+ * {@link DISCARD_AFTER_413_BYTES}; past either limit the request is destroyed (`req.destroy()`), which stops a
+ * chunked body that never ends. Cutting the connection right away instead would reset it while the client still
+ * has the 413 in flight (the kernel answers unread data with a TCP RST), so the client could miss the answer.
+ */
+function discardRest(req) {
+  if (req.readableEnded || req.destroyed) {
+    return;
+  }
+  let discarded = 0;
+  const drop = () => {
+    clearTimeout(timer);
+    req.destroy();
+  };
+  const timer = setTimeout(drop, DISCARD_AFTER_413_MS);
+  req.on('data', (chunk) => {
+    discarded += chunk.length;
+    if (discarded > DISCARD_AFTER_413_BYTES) {
+      drop();
+    }
+  });
+  req.once('end', () => clearTimeout(timer));
+  req.once('close', () => clearTimeout(timer));
+  req.resume();
+}
+
+function digest(value) {
+  return createHash('sha256').update(value, 'utf8').digest();
+}
+
+/**
+ * Constant-time token comparison (hashes first, so lengths never leak through timing).
+ */
+export function tokenMatches(expected, given) {
+  return typeof given === 'string' && given !== '' && timingSafeEqual(digest(expected), digest(given));
+}
+
+function send(res, status, body) {
+  const json = JSON.stringify(body);
+  res.writeHead(status, {
+    'content-type': 'application/json; charset=utf-8',
+    'content-length': Buffer.byteLength(json),
+    'cache-control': 'no-store',
+  });
+  res.end(json);
+}
+
+function sendError(res, error) {
+  if (error instanceof HttpError) {
+    for (const [name, value] of Object.entries(error.headers ?? {})) {
+      res.setHeader(name, value);
+    }
+    send(res, error.status, { error: { code: error.code, message: error.message, ...(error.tail ? { log_tail: error.tail } : {}) } });
+    return;
+  }
+  send(res, 500, { error: { code: 'internal_error', message: 'unexpected error in the render service' } });
+}
+
+function tooLarge() {
+  return new HttpError(413, 'body_too_large', 'request body is larger than 1 MB');
+}
+
+/**
+ * Reads a JSON object body of at most {@link MAX_BODY_BYTES}. Past the limit it stops reading and rejects with 413
+ * (the handler answers, then drops the rest of the body within bounds and cuts the connection, also for chunked
+ * bodies without a length).
+ */
+export function readJson(req) {
+  return new Promise((resolve, reject) => {
+    const declared = Number(req.headers['content-length']);
+    if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
+      reject(tooLarge());
+      return;
+    }
+    const chunks = [];
+    let size = 0;
+    const onData = (chunk) => {
+      size += chunk.length;
+      if (size > MAX_BODY_BYTES) {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.pause();
+        reject(tooLarge());
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => {
+      let body;
+      try {
+        body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+      } catch {
+        reject(new HttpError(400, 'invalid_json', 'request body is not valid JSON'));
+        return;
+      }
+      if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+        reject(new HttpError(400, 'invalid_json', 'request body must be a JSON object'));
+        return;
+      }
+      resolve(body);
+    };
+    req.on('data', onData);
+    req.on('end', onEnd);
+    req.on('error', reject);
+  });
+}
+
+/**
+ * Request handler of the render service.
+ *
+ * - `GET /health` (no token) → 200 `{ok: true, hyperframes, ffmpeg, chromium}`; 503 with `ok: false` when a tool
+ *   is missing
+ * - `POST /renders` → 202 with the new job's status; 200 with the current status when the id is known
+ * - `GET /renders/{id}` → status, 404 when unknown
+ * - `POST /snapshots` → 200 `{paths: [...]}` (synchronous); 503 + `Retry-After` when SNAPSHOT_CONCURRENCY
+ *   snapshots already run; the snapshot is cancelled (its processes killed) when the client disconnects
+ *
+ * Anything else is 404 (there is no generic FFmpeg endpoint), a known path with another method is 405.
+ * The returned handler has `abortSnapshots()` (used on shutdown).
+ *
+ * @param {{token: string, queue: import('./queue.mjs').RenderQueue, hyperframes: import('./hyperframes.mjs').HyperFrames, defaults: {workers: number}, snapshotConcurrency?: number}} deps
+ */
+export function createHandler({ token, queue, hyperframes, defaults, snapshotConcurrency = 1 }) {
+  const snapshotSlots = new Slots(snapshotConcurrency);
+  /** @type {Set<AbortController>} */
+  const activeSnapshots = new Set();
+
+  const routes = [
+    { pattern: /^\/health$/, methods: { GET: health }, open: true },
+    { pattern: /^\/renders$/, methods: { POST: submitRender } },
+    { pattern: /^\/renders\/([^/]+)$/, methods: { GET: renderStatus } },
+    { pattern: /^\/snapshots$/, methods: { POST: snapshot } },
+  ];
+
+  async function health(_req, res) {
+    const versions = await hyperframes.versions();
+    const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium);
+    send(res, ok ? 200 : 503, { ok, ...versions });
+  }
+
+  async function submitRender(req, res) {
+    const request = parseRenderRequest(await readJson(req), defaults);
+    const { created, status } = await queue.submit(request, (job) => hyperframes.validateRender(job));
+    send(res, created ? 202 : 200, status);
+  }
+
+  async function renderStatus(_req, res, [rawId]) {
+    let id;
+    try {
+      id = decodeURIComponent(rawId);
+    } catch {
+      id = '';
+    }
+    if (!validId(id)) {
+      throw new HttpError(404, 'not_found', 'unknown render id');
+    }
+    const status = await queue.get(id);
+    if (!status) {
+      throw new HttpError(404, 'not_found', 'unknown render id');
+    }
+    send(res, 200, status);
+  }
+
+  async function snapshot(req, res) {
+    const request = parseSnapshotRequest(await readJson(req));
+    const release = snapshotSlots.tryAcquire();
+    if (!release) {
+      throw Object.assign(
+        new HttpError(503, 'busy', `${snapshotSlots.capacity} snapshot(s) already running; retry later`),
+        { headers: { 'retry-after': String(SNAPSHOT_RETRY_AFTER_S) } },
+      );
+    }
+    const controller = new AbortController();
+    activeSnapshots.add(controller);
+    const onClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    res.on('close', onClose);
+    try {
+      const paths = await hyperframes.snapshot(request, controller.signal);
+      send(res, 200, { paths });
+    } finally {
+      res.off('close', onClose);
+      activeSnapshots.delete(controller);
+      release();
+    }
+  }
+
+  async function handle(req, res) {
+    try {
+      const { pathname } = new URL(req.url ?? '/', 'http://renderer');
+      const route = routes.find((candidate) => candidate.pattern.test(pathname));
+      if (!route) {
+        throw new HttpError(404, 'not_found', 'no such endpoint');
+      }
+      if (!route.open && !tokenMatches(token, req.headers[TOKEN_HEADER])) {
+        req.resume();
+        throw new HttpError(401, 'unauthorized', 'missing or wrong X-Renderer-Token');
+      }
+      const action = route.methods[req.method ?? 'GET'];
+      if (!action) {
+        req.resume();
+        res.setHeader('allow', Object.keys(route.methods).join(', '));
+        throw new HttpError(405, 'method_not_allowed', 'method not allowed');
+      }
+      await action(req, res, route.pattern.exec(pathname).slice(1));
+    } catch (error) {
+      if (!(error instanceof HttpError)) {
+        console.error('[renderer] request failed:', error?.stack ?? error);
+      }
+      if (error instanceof HttpError && error.status === 413) {
+        // The body is not read past the limit: answer first, then drop the rest within bounds (see discardRest).
+        res.once('finish', () => discardRest(req));
+      }
+      if (!res.headersSent && !res.destroyed) {
+        sendError(res, error);
+      } else {
+        res.destroy();
+      }
+    }
+  }
+
+  handle.abortSnapshots = () => {
+    for (const controller of activeSnapshots) {
+      controller.abort();
+    }
+  };
+
+  return handle;
+}

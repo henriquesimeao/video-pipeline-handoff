@@ -1,0 +1,16 @@
+{
+  "name": "video-pipeline-renderer",
+  "private": true,
+  "type": "module",
+  "description": "Internal HTTP service that renders HyperFrames compositions (decision 79). The server uses Node built-ins only; the hyperframes CLI is installed from package-lock.json into /opt/hyperframes in the image (npm ci).",
+  "engines": {
+    "node": ">=22.19"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "hyperframes": "0.10.15"
+  }
+}

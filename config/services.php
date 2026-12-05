@@ -41,6 +41,19 @@ return [
     ],
 
     /*
+     * Internal HyperFrames render service (decisions 16, 79): compose service `renderer`, no host port.
+     * The token is shared with the service (RENDERER_TOKEN in .env) and never logged. `timeout` covers
+     * submit/status calls; snapshots run synchronously, so they get `snapshot_timeout` (above the
+     * service's own 180 s limit).
+     */
+    'renderer' => [
+        'url' => env('RENDERER_URL', 'http://renderer:8080'),
+        'token' => env('RENDERER_TOKEN'),
+        'timeout' => 30,
+        'snapshot_timeout' => 200,
+    ],
+
+    /*
      * Scene images with Gemini (decisions 72, 76, 77). The key lives only in .env; it is sent in the
      * `x-goog-api-key` header and never logged. `api_revision` goes in the `Api-Revision` header.
      */
