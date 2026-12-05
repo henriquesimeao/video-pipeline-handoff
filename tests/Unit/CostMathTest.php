@@ -103,3 +103,22 @@ describe('CostMath', function (): void {
             ->and(CostMath::compare('0.9999', '1.0000'))->toBe(-1);
     });
 });
+
+describe('CostMath column ranges', function (): void {
+    it('accepts units up to decimal(14,4) and USD up to decimal(10,4)', function (): void {
+        expect(CostMath::units('9999999999.9999'))->toBe('9999999999.9999')
+            ->and(CostMath::units(0))->toBe('0.0000')
+            ->and(CostMath::usd('999999.9999'))->toBe('999999.9999')
+            ->and(CostMath::usd('20'))->toBe('20.0000');
+    });
+
+    it('refuses values above the column maximum, after rounding', function (Closure $call, string $message): void {
+        expect($call)->toThrow(InvalidArgumentException::class, $message);
+    })->with([
+        'units, 11 digits' => [fn () => CostMath::units('10000000000'), 'units must be at most 9999999999.9999'],
+        'units, rounding' => [fn () => CostMath::units('9999999999.99995'), '9999999999.9999'],
+        'usd, 7 digits' => [fn () => CostMath::usd('1000000', 'limit'), 'limit must be at most 999999.9999'],
+        'usd, rounding' => [fn () => CostMath::usd('999999.99995'), '999999.9999'],
+        'usd, still validates format' => [fn () => CostMath::usd('-1', 'limit'), 'non-negative'],
+    ]);
+});

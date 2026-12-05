@@ -14,6 +14,15 @@ final class CostMath
 {
     public const int SCALE = 4;
 
+    /** Largest value of a `decimal(14,4)` units column (`cost_ledger.units`). */
+    public const string MAX_UNITS = '9999999999.9999';
+
+    /**
+     * Largest value of a `decimal(10,4)` money column (`cost_ledger.cost_usd`, `budget_approvals.estimated_total_usd`
+     * and `approved_limit_usd`, `pipeline_steps.estimated_cost_usd`).
+     */
+    public const string MAX_USD = '999999.9999';
+
     /** Decimals kept in intermediate results before the final rounding; enough for exact half-up rounding. */
     private const int WORK_SCALE = 24;
 
@@ -32,6 +41,45 @@ final class CostMath
         }
 
         return self::round($value);
+    }
+
+    /**
+     * {@see self::amount()} that also fits a `decimal(14,4)` units column ({@see self::MAX_UNITS}).
+     *
+     * @throws InvalidArgumentException when the value is not a non-negative decimal or is too large
+     */
+    public static function units(string|int $value, string $name = 'units'): string
+    {
+        return self::atMost(self::amount($value, $name), self::MAX_UNITS, $name);
+    }
+
+    /**
+     * {@see self::amount()} that also fits a `decimal(10,4)` money column ({@see self::MAX_USD}).
+     *
+     * @throws InvalidArgumentException when the value is not a non-negative decimal or is too large
+     */
+    public static function usd(string|int $value, string $name = 'amount'): string
+    {
+        return self::atMost(self::amount($value, $name), self::MAX_USD, $name);
+    }
+
+    /**
+     * Returns `$amount` (already normalized) when it is not above `$max`.
+     *
+     * @throws InvalidArgumentException when `$amount` is above `$max`
+     */
+    public static function atMost(string $amount, string $max, string $name): string
+    {
+        if (self::compare($amount, $max) > 0) {
+            throw new InvalidArgumentException(sprintf(
+                '%s must be at most %s to fit its database column, got "%s".',
+                $name,
+                $max,
+                $amount,
+            ));
+        }
+
+        return $amount;
     }
 
     /**

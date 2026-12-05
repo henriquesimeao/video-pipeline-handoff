@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Domain\Channels\ChannelAudioStyle;
 use App\Models\Channel;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Channel stored with `style.audio` = `$audio` (omitted when null), read back from the database.
@@ -93,4 +94,35 @@ it('uses the defaults when audio is not an object', function (mixed $audio): voi
 })->with([
     'string' => ['fast'],
     'number' => [5],
+]);
+
+it('accepts floats with an integral value (decision 45)', function (): void {
+    expect(ChannelAudioStyle::fromArray([
+        'pause_between_scenes_ms' => 900.0,
+        'pause_section_change_ms' => 5000.0,
+    ]))->toEqual(new ChannelAudioStyle(900, 5000, false))
+        ->and(ChannelAudioStyle::fromArray(['pause_between_scenes_ms' => -0.0])->pauseBetweenScenesMs)->toBe(0);
+});
+
+it('reads an integral float stored as such in the JSON column', function (): void {
+    $channel = Channel::factory()->create();
+    // MySQL keeps 900.0 as a double, so the cast decodes it as a float.
+    DB::table('channels')->where('id', $channel->getKey())
+        ->update(['style' => '{"audio": {"pause_between_scenes_ms": 900.0, "pause_section_change_ms": 1200.0}}']);
+
+    $audio = $channel->refresh()->style['audio'] ?? null;
+
+    expect($audio['pause_between_scenes_ms'] ?? null)->toBeFloat()
+        ->and($channel->audioStyle())->toEqual(new ChannelAudioStyle(900, 1200, false));
+});
+
+it('still rejects floats that are fractional, out of range or not finite', function (float $invalid): void {
+    expect(ChannelAudioStyle::fromArray(['pause_between_scenes_ms' => $invalid])->pauseBetweenScenesMs)->toBe(300);
+})->with([
+    'fractional' => [900.5],
+    'negative' => [-1.0],
+    'above 5000' => [5001.0],
+    'huge' => [1e300],
+    'infinite' => [INF],
+    'not a number' => [NAN],
 ]);

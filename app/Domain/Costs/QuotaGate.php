@@ -15,6 +15,9 @@ use InvalidArgumentException;
  */
 final class QuotaGate
 {
+    /** Largest value of the unsigned int column `provider_quota_approvals.extra_units`. */
+    public const int MAX_EXTRA_UNITS = 4_294_967_295;
+
     /**
      * Allowed when `used + unitsNeeded ≤ limit + approved extra` of the quota's cycle.
      *
@@ -43,12 +46,20 @@ final class QuotaGate
     /**
      * Records `$extraUnits` extra units for the quota's cycle.
      *
-     * @throws InvalidArgumentException when `$extraUnits` is not positive
+     * @throws InvalidArgumentException when `$extraUnits` is not positive or does not fit the unsigned int column
      */
     public function approve(ProviderQuota $quota, int $extraUnits, User $by, ?string $note = null): ProviderQuotaApproval
     {
         if ($extraUnits < 1) {
             throw new InvalidArgumentException('Extra units must be positive.');
+        }
+
+        if ($extraUnits > self::MAX_EXTRA_UNITS) {
+            throw new InvalidArgumentException(sprintf(
+                'Extra units must be at most %d to fit provider_quota_approvals.extra_units, got %d.',
+                self::MAX_EXTRA_UNITS,
+                $extraUnits,
+            ));
         }
 
         return ProviderQuotaApproval::query()->create([

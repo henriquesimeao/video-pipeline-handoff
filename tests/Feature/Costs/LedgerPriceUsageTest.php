@@ -11,6 +11,7 @@ use App\Models\CostLedger;
 use App\Models\ProviderPrice;
 use App\Models\User;
 use Filament\Actions\Testing\TestAction;
+use Illuminate\Database\QueryException;
 use Livewire\Livewire;
 
 it('binds the ledger-backed price usage', function (): void {
@@ -54,4 +55,13 @@ it('hides delete in the panel for a price in the ledger and allows it for an unu
 
     expect(ProviderPrice::query()->whereKey($unused->getKey())->exists())->toBeFalse()
         ->and(ProviderPrice::query()->whereKey($used->getKey())->exists())->toBeTrue();
+});
+
+it('is protected by the foreign key when the model guard is bypassed', function (): void {
+    $price = ProviderPrice::factory()->create();
+    CostLedger::factory()->for($price)->create();
+
+    // A query-builder delete skips the model's deleting guard; the restrict FK still refuses it.
+    expect(fn () => ProviderPrice::query()->whereKey($price->getKey())->delete())->toThrow(QueryException::class)
+        ->and(ProviderPrice::query()->whereKey($price->getKey())->exists())->toBeTrue();
 });

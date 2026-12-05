@@ -25,9 +25,13 @@ final readonly class CostRecorder
      * `$at` (default: now) picks the price in force.
      *
      * `$video` must belong to `$channel` and `$step` to `$video`; when only `$step` is given, its video is used.
+     * `$expectedBase` (e.g. `chars`) is the base unit the caller counted `$units` in; when given, a price with
+     * another base is refused. Every check runs before the write: units must fit `decimal(14,4)` and the cost
+     * `decimal(10,4)`.
      *
      * @throws MissingPriceException when no price is in force for provider + sku at `$at`
-     * @throws InvalidArgumentException when the units are invalid or video/step/channel do not match
+     * @throws InvalidArgumentException when the units are invalid or out of range, the cost is out of range, the
+     *                                  price's base differs from `$expectedBase`, or video/step/channel do not match
      */
     public function record(
         string $provider,
@@ -38,8 +42,9 @@ final readonly class CostRecorder
         ?Video $video = null,
         ?PipelineStep $step = null,
         ?CarbonInterface $at = null,
+        ?string $expectedBase = null,
     ): CostLedger {
-        $units = CostMath::amount($units, 'units');
+        $units = CostMath::units($units, 'units');
 
         if ($step !== null) {
             if ($video === null) {
@@ -54,6 +59,8 @@ final readonly class CostRecorder
         }
 
         $price = $this->estimator->priceFor($provider, $sku, $at);
+        $this->estimator->assertBase($price, $expectedBase);
+        $cost = CostMath::atMost($this->estimator->costFor($price, $units), CostMath::MAX_USD, 'cost_usd');
 
         return CostLedger::query()->create([
             'channel_id' => $channel->getKey(),
@@ -64,7 +71,7 @@ final readonly class CostRecorder
             'operation' => $operation,
             'units' => $units,
             'unit_type' => UnitType::parse($price->unit_type)->base,
-            'cost_usd' => $this->estimator->costFor($price, $units),
+            'cost_usd' => $cost,
         ]);
     }
 }

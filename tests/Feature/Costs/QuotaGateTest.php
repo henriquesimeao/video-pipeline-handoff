@@ -119,3 +119,16 @@ it('refuses approvals without extra units', function (int $extra): void {
 it('refuses a quota with negative values', function (): void {
     expect(fn () => new ProviderQuota('elevenlabs', -1, 600_000, $this->resetsAt))->toThrow(InvalidArgumentException::class);
 });
+
+it('refuses extra units that do not fit the unsigned int column, before writing', function (): void {
+    expect(fn () => app(QuotaGate::class)->approve($this->quota, QuotaGate::MAX_EXTRA_UNITS + 1, $this->user))
+        ->toThrow(InvalidArgumentException::class, '4294967295');
+
+    expect(ProviderQuotaApproval::query()->count())->toBe(0);
+});
+
+it('records the largest extra units that fit', function (): void {
+    $approval = app(QuotaGate::class)->approve($this->quota, QuotaGate::MAX_EXTRA_UNITS, $this->user)->refresh();
+
+    expect($approval->extra_units)->toBe(4_294_967_295);
+});

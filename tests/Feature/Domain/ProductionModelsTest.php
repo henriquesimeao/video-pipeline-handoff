@@ -6,6 +6,7 @@ use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\Renderer;
+use App\Enums\ScriptFormat;
 use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Exceptions\ImmutableRecordException;
@@ -22,6 +23,7 @@ use App\Models\User;
 use App\Models\Video;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 
 dataset('production models', [
@@ -174,6 +176,50 @@ describe('videos', function (): void {
         expect(fn () => Video::query()->whereKey($step->video_id)->delete())->toThrow(QueryException::class)
             ->and(Video::query()->whereKey($step->video_id)->exists())->toBeTrue();
     });
+
+    it('refuses to delete a video with recorded costs', function (): void {
+        $video = Video::factory()->create();
+        CostLedger::factory()->forVideo($video)->create();
+
+        expect(fn () => $video->delete())->toThrow(QueryException::class)
+            ->and(fn () => Video::query()->whereKey($video->getKey())->delete())->toThrow(QueryException::class)
+            ->and(Video::query()->whereKey($video->getKey())->exists())->toBeTrue()
+            ->and(CostLedger::query()->where('video_id', $video->getKey())->count())->toBe(1);
+    });
+});
+
+describe('enum columns', function (): void {
+    /**
+     * Values of a MySQL `enum(...)` column, in definition order, read with SHOW COLUMNS.
+     *
+     * @return list<string>
+     */
+    function mysqlEnumValues(string $table, string $column): array
+    {
+        $definition = DB::selectOne(sprintf("SHOW COLUMNS FROM `%s` WHERE Field = '%s'", $table, $column));
+        $type = (string) ($definition->Type ?? '');
+
+        expect($type)->toStartWith('enum(');
+        preg_match_all("/'((?:[^']|'')*)'/", $type, $matches);
+
+        return array_map(fn (string $value): string => str_replace("''", "'", $value), $matches[1]);
+    }
+
+    it('has the cases of the PHP enum, in the same order', function (string $table, string $column, string $enum): void {
+        /** @var class-string<BackedEnum> $enum */
+        $cases = array_map(fn (BackedEnum $case): string|int => $case->value, $enum::cases());
+
+        expect(mysqlEnumValues($table, $column))->toBe($cases);
+    })->with([
+        'videos.kind' => ['videos', 'kind', VideoKind::class],
+        'videos.renderer' => ['videos', 'renderer', Renderer::class],
+        'videos.status' => ['videos', 'status', VideoStatus::class],
+        'pipeline_steps.step' => ['pipeline_steps', 'step', PipelineStepName::class],
+        'pipeline_steps.status' => ['pipeline_steps', 'status', PipelineStepStatus::class],
+        'assets.type' => ['assets', 'type', AssetType::class],
+        'channels.default_renderer' => ['channels', 'default_renderer', Renderer::class],
+        'scripts.format' => ['scripts', 'format', ScriptFormat::class],
+    ]);
 });
 
 describe('pipeline steps', function (): void {

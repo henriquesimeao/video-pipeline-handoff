@@ -28,7 +28,8 @@ final readonly class ChannelAudioStyle
 
     /**
      * Builds the settings from the decoded `style.audio` object. Pauses must be integers from 0 to
-     * {@see self::MAX_PAUSE_MS}; `burn_captions_long` must be a boolean. Anything else uses the default.
+     * {@see self::MAX_PAUSE_MS}; a float with an integral value counts as that integer (`900.0` → 900, as in
+     * decision 45); `burn_captions_long` must be a boolean. Anything else uses the default.
      *
      * @param  array<array-key, mixed>  $audio
      */
@@ -45,6 +46,11 @@ final readonly class ChannelAudioStyle
 
     private static function pause(mixed $value, int $default): int
     {
+        // The range check comes first so out-of-range floats (and INF/NAN) are never cast to int.
+        if (is_float($value) && $value >= 0 && $value <= self::MAX_PAUSE_MS && floor($value) === $value) {
+            $value = (int) $value;
+        }
+
         return is_int($value) && $value >= 0 && $value <= self::MAX_PAUSE_MS ? $value : $default;
     }
 }

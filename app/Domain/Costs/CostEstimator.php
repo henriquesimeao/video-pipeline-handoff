@@ -18,12 +18,24 @@ final class CostEstimator
     /**
      * Cost in USD (4 decimals) of `$units` base units of the price's unit (e.g. chars for a `1k chars` price).
      *
+     * `$expectedBase` (e.g. `chars`) is the base unit the caller counted `$units` in; when given, a price with
+     * another base is refused instead of silently pricing the wrong unit.
+     *
      * @throws MissingPriceException when no price is in force at `$at` (default: now)
-     * @throws InvalidArgumentException when the units or the price's unit type are invalid
+     * @throws InvalidArgumentException when the units or the price's unit type are invalid, or the base differs
      */
-    public function estimate(string $provider, string $sku, string|int $units, ?CarbonInterface $at = null): string
-    {
-        return $this->costFor($this->priceFor($provider, $sku, $at), CostMath::amount($units, 'units'));
+    public function estimate(
+        string $provider,
+        string $sku,
+        string|int $units,
+        ?CarbonInterface $at = null,
+        ?string $expectedBase = null,
+    ): string {
+        $units = CostMath::amount($units, 'units');
+        $price = $this->priceFor($provider, $sku, $at);
+        $this->assertBase($price, $expectedBase);
+
+        return $this->costFor($price, $units);
     }
 
     /**
@@ -46,5 +58,30 @@ final class CostEstimator
     public function costFor(ProviderPrice $price, string $units): string
     {
         return CostMath::cost($units, (string) $price->unit_price_usd, UnitType::parse($price->unit_type)->scale);
+    }
+
+    /**
+     * Refuses a price whose base unit is not `$expectedBase` (no check when it is null).
+     *
+     * @throws InvalidArgumentException when the price's unit type is invalid or its base differs
+     */
+    public function assertBase(ProviderPrice $price, ?string $expectedBase): void
+    {
+        if ($expectedBase === null) {
+            return;
+        }
+
+        $base = UnitType::parse($price->unit_type)->base;
+
+        if ($base !== $expectedBase) {
+            throw new InvalidArgumentException(sprintf(
+                'The price in force for provider "%s", sku "%s" is per "%s" (%s), but the units were counted in "%s".',
+                $price->provider,
+                $price->sku,
+                $base,
+                $price->unit_type,
+                $expectedBase,
+            ));
+        }
     }
 }

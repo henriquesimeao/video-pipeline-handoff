@@ -179,3 +179,82 @@ describe('CostEstimator::estimate', function (): void {
             ->toThrow(InvalidArgumentException::class, 'per thousand chars');
     });
 });
+
+describe('expected base unit (review M3)', function (): void {
+    it('records and estimates when the price base matches', function (): void {
+        $entry = app(CostRecorder::class)->record(
+            'elevenlabs', 'tts-pro-credit', 'tts', 1000, $this->channel, $this->video, expectedBase: 'chars',
+        );
+
+        expect($entry->refresh()->unit_type)->toBe('chars')
+            ->and(app(CostEstimator::class)->estimate('elevenlabs', 'tts-pro-credit', 1000, expectedBase: 'chars'))
+            ->toBe('0.1650');
+    });
+
+    it('refuses to record against a price with another base, before writing', function (): void {
+        // The price in force changed unit (e.g. created outside the panel): units counted in chars would be mispriced.
+        ProviderPrice::factory()->create([
+            'provider' => 'elevenlabs', 'sku' => 'tts-pro-credit', 'unit_type' => '1k credits',
+            'unit_price_usd' => '0.165000', 'valid_from' => '2026-12-08',
+        ]);
+
+        expect(fn () => app(CostRecorder::class)->record(
+            'elevenlabs', 'tts-pro-credit', 'tts', 1000, $this->channel, $this->video, expectedBase: 'chars',
+        ))->toThrow(InvalidArgumentException::class, '"credits" (1k credits), but the units were counted in "chars"');
+
+        expect(CostLedger::query()->count())->toBe(0);
+    });
+
+    it('refuses to estimate against a price with another base', function (): void {
+        expect(fn () => app(CostEstimator::class)->estimate('elevenlabs', 'tts-pro-credit', 1000, expectedBase: 'tokens'))
+            ->toThrow(InvalidArgumentException::class, 'tokens');
+    });
+
+    it('does not check the base when none is expected', function (): void {
+        expect(app(CostEstimator::class)->estimate('elevenlabs', 'tts-pro-credit', 1000))->toBe('0.1650');
+    });
+});
+
+describe('column ranges (review L2)', function (): void {
+    it('refuses units that do not fit decimal(14,4), before writing', function (string $units): void {
+        expect(fn () => app(CostRecorder::class)->record('elevenlabs', 'tts-pro-credit', 'tts', $units, $this->channel))
+            ->toThrow(InvalidArgumentException::class, '9999999999.9999');
+
+        expect(CostLedger::query()->count())->toBe(0);
+    })->with([
+        'eleven integer digits' => ['10000000000'],
+        'rounds up past the maximum' => ['9999999999.99995'],
+    ]);
+
+    it('refuses a cost that does not fit decimal(10,4), before writing', function (): void {
+        ProviderPrice::factory()->create([
+            'provider' => 'google', 'sku' => 'veo-3-1-lite', 'unit_type' => 'second',
+            'unit_price_usd' => '1.000000', 'valid_from' => '2026-12-05',
+        ]);
+
+        // 1 000 000 s × US$ 1 = US$ 1 000 000, above 999 999.9999.
+        expect(fn () => app(CostRecorder::class)->record('google', 'veo-3-1-lite', 'video', 1_000_000, $this->channel))
+            ->toThrow(InvalidArgumentException::class, 'cost_usd');
+
+        expect(CostLedger::query()->count())->toBe(0);
+    });
+
+    it('records the largest units and cost that fit', function (): void {
+        ProviderPrice::factory()->create([
+            'provider' => 'google', 'sku' => 'veo-3-1-lite', 'unit_type' => 'second',
+            'unit_price_usd' => '1.000000', 'valid_from' => '2026-12-05',
+        ]);
+        ProviderPrice::factory()->create([
+            'provider' => 'acme', 'sku' => 'cheap', 'unit_type' => '1M tokens',
+            'unit_price_usd' => '0.000001', 'valid_from' => '2026-12-05',
+        ]);
+        $recorder = app(CostRecorder::class);
+
+        $maxCost = $recorder->record('google', 'veo-3-1-lite', 'video', '999999.9999', $this->channel)->refresh();
+        $maxUnits = $recorder->record('acme', 'cheap', 'test', '9999999999.9999', $this->channel)->refresh();
+
+        expect($maxCost->cost_usd)->toBe('999999.9999')
+            ->and($maxUnits->units)->toBe('9999999999.9999')
+            ->and($maxUnits->cost_usd)->toBe('0.0100');
+    });
+});

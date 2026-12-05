@@ -22,8 +22,8 @@ beforeEach(function (): void {
 });
 
 /**
- * Spent 5.0000 (two ledger rows), pending 5.0000 (pending 3 + paused 2 + pending without estimate); running, done
- * and failed steps and other videos' rows do not count.
+ * Spent 5.0000 (two ledger rows), pending 6.0000 (pending 3 + paused 2 + running 1 + pending without estimate);
+ * done and failed steps and other videos' rows do not count (decision 64).
  */
 function seedBudgetHistory(Video $video): void
 {
@@ -33,7 +33,7 @@ function seedBudgetHistory(Video $video): void
     PipelineStep::factory()->for($video)->audio('s001')->pending()->estimated('3.0000')->create();
     PipelineStep::factory()->for($video)->audio('s002')->paused()->estimated('2.0000')->create();
     PipelineStep::factory()->for($video)->audio('s003')->pending()->create(); // null estimate counts as 0
-    PipelineStep::factory()->for($video)->audio('s004')->running()->estimated('100.0000')->create();
+    PipelineStep::factory()->for($video)->audio('s004')->running()->estimated('1.0000')->create();
     PipelineStep::factory()->for($video)->audio('s005')->done()->estimated('100.0000')->create();
     PipelineStep::factory()->for($video)->audio('s006')->failed()->estimated('100.0000')->create();
 
@@ -51,17 +51,28 @@ describe('check', function (): void {
         expect($check)->toBeInstanceOf(BudgetCheck::class)
             ->and($check->allowed)->toBeTrue()
             ->and($check->spentUsd)->toBe('5.0000')
-            ->and($check->pendingEstimateUsd)->toBe('5.0000')
-            ->and($check->projectedTotalUsd)->toBe('14.2500')
+            ->and($check->pendingEstimateUsd)->toBe('6.0000')
+            ->and($check->projectedTotalUsd)->toBe('15.2500')
             ->and($check->limitUsd)->toBe('20.0000')
             ->and($check->limitSource)->toBe(BudgetCheck::LIMIT_FROM_CHANNEL)
             ->and($check->limitSource)->toBe('channel');
     });
 
+    it('counts running steps and leaves done and failed steps out', function (): void {
+        PipelineStep::factory()->for($this->video)->audio('s001')->running()->estimated('7.0000')->create();
+        PipelineStep::factory()->for($this->video)->audio('s002')->failed()->estimated('50.0000')->create();
+        PipelineStep::factory()->for($this->video)->audio('s003')->done()->estimated('50.0000')->create();
+
+        $check = app(VideoBudget::class)->check($this->video, '0');
+
+        expect($check->pendingEstimateUsd)->toBe('7.0000')
+            ->and($check->projectedTotalUsd)->toBe('7.0000');
+    });
+
     it('allows a projected total equal to the limit', function (): void {
         seedBudgetHistory($this->video);
 
-        $check = app(VideoBudget::class)->check($this->video, '10');
+        $check = app(VideoBudget::class)->check($this->video, '9');
 
         expect($check->projectedTotalUsd)->toBe('20.0000')
             ->and($check->allowed)->toBeTrue();
@@ -70,7 +81,7 @@ describe('check', function (): void {
     it('refuses a projected total over the limit', function (): void {
         seedBudgetHistory($this->video);
 
-        $check = app(VideoBudget::class)->check($this->video, '10.0001');
+        $check = app(VideoBudget::class)->check($this->video, '9.0001');
 
         expect($check->projectedTotalUsd)->toBe('20.0001')
             ->and($check->allowed)->toBeFalse();
@@ -119,7 +130,7 @@ describe('check', function (): void {
         expect($check->allowed)->toBeTrue()
             ->and($check->limitUsd)->toBe('30.0000')
             ->and($check->limitSource)->toBe(BudgetCheck::LIMIT_FROM_APPROVAL)
-            ->and($budget->check($this->video, '20.0001')->allowed)->toBeFalse();
+            ->and($budget->check($this->video, '19.0001')->allowed)->toBeFalse();
     });
 
     it('uses the latest approval, even when its limit is lower', function (): void {
@@ -156,7 +167,7 @@ describe('approve', function (): void {
         expect($approval->video_id)->toBe($this->video->getKey())
             ->and($approval->pipeline_step_id)->toBe($step->getKey())
             ->and($approval->budget_usd)->toBe('20.00')
-            ->and($approval->estimated_total_usd)->toBe('22.0000') // 5 spent + 5 pending + 12 paused step
+            ->and($approval->estimated_total_usd)->toBe('23.0000') // 5 spent + 6 pending + 12 paused step, counted once
             ->and($approval->approved_limit_usd)->toBe('25.5000')
             ->and($approval->approved_by)->toBe($this->user->getKey())
             ->and($approval->approved_at?->toDateTimeString())->toBe('2026-12-10 15:00:00')
@@ -180,17 +191,32 @@ describe('approve', function (): void {
     it('accepts a limit equal to the projected total', function (): void {
         seedBudgetHistory($this->video);
 
-        expect(app(VideoBudget::class)->approve($this->video, '10.0000', $this->user)->refresh()->approved_limit_usd)
-            ->toBe('10.0000');
+        expect(app(VideoBudget::class)->approve($this->video, '11.0000', $this->user)->refresh()->approved_limit_usd)
+            ->toBe('11.0000');
     });
 
     it('refuses a limit below the projected total', function (): void {
         seedBudgetHistory($this->video);
 
-        expect(fn () => app(VideoBudget::class)->approve($this->video, '9.9999', $this->user))
-            ->toThrow(InvalidArgumentException::class, '10.0000');
+        expect(fn () => app(VideoBudget::class)->approve($this->video, '10.9999', $this->user))
+            ->toThrow(InvalidArgumentException::class, '11.0000');
 
         expect(BudgetApproval::query()->count())->toBe(0);
+    });
+
+    it('refuses a limit that does not fit decimal(10,4) before writing', function (string $limit): void {
+        expect(fn () => app(VideoBudget::class)->approve($this->video, $limit, $this->user))
+            ->toThrow(InvalidArgumentException::class, '999999.9999');
+
+        expect(BudgetApproval::query()->count())->toBe(0);
+    })->with([
+        'seven integer digits' => ['1000000'],
+        'rounds up past the maximum' => ['999999.99995'],
+    ]);
+
+    it('accepts the largest limit that fits', function (): void {
+        expect(app(VideoBudget::class)->approve($this->video, '999999.9999', $this->user)->refresh()->approved_limit_usd)
+            ->toBe('999999.9999');
     });
 
     it('refuses an invalid limit', function (): void {
@@ -215,5 +241,78 @@ describe('approve', function (): void {
 
         expect($video->refresh()->status)->toBe(VideoStatus::PausedBudget)
             ->and($step->refresh()->status->value)->toBe('paused');
+    });
+});
+
+describe('checkStep (decision 64)', function (): void {
+    it('counts the step once: spent 18 + paused step of 3, approved at 21, does not pause again', function (): void {
+        CostLedger::factory()->forVideo($this->video)->cost('18.0000')->create();
+        $step = PipelineStep::factory()->for($this->video)->audio('s010')->paused()->estimated('3.0000')->create();
+        $budget = app(VideoBudget::class);
+
+        $before = $budget->checkStep($step, '3.0000');
+
+        expect($before->allowed)->toBeFalse() // 21 > 20 (channel budget)
+            ->and($before->pendingEstimateUsd)->toBe('0.0000')
+            ->and($before->projectedTotalUsd)->toBe('21.0000');
+
+        $approval = $budget->approve($this->video, '21', $this->user, $step)->refresh();
+
+        $after = $budget->checkStep($step, '3.0000');
+
+        expect($approval->estimated_total_usd)->toBe('21.0000')
+            ->and($after->allowed)->toBeTrue()
+            ->and($after->projectedTotalUsd)->toBe('21.0000')
+            ->and($after->limitSource)->toBe(BudgetCheck::LIMIT_FROM_APPROVAL)
+            // The whole-video check plus the same estimate would count the paused step twice (18 + 3 + 3).
+            ->and($budget->check($this->video, '3.0000')->projectedTotalUsd)->toBe('24.0000')
+            ->and($budget->check($this->video, '3.0000')->allowed)->toBeFalse();
+    });
+
+    it('replaces the stored estimate with the given one, whatever the step status', function (string $status): void {
+        CostLedger::factory()->forVideo($this->video)->cost('2.0000')->create();
+        PipelineStep::factory()->for($this->video)->audio('s001')->pending()->estimated('1.0000')->create();
+        PipelineStep::factory()->for($this->video)->audio('s002')->running()->estimated('0.5000')->create();
+        $step = PipelineStep::factory()->for($this->video)->audio('s003')->state(['status' => $status])->estimated('4.0000')->create();
+
+        $check = app(VideoBudget::class)->checkStep($step, '6.0000');
+
+        expect($check->spentUsd)->toBe('2.0000')
+            ->and($check->pendingEstimateUsd)->toBe('1.5000')
+            ->and($check->projectedTotalUsd)->toBe('9.5000');
+    })->with(['pending', 'paused', 'running', 'done', 'failed']);
+
+    it('uses the video of the step, its kind and its latest approval', function (): void {
+        $short = Video::factory()->for($this->revision)->short('sh01')->create();
+        $step = PipelineStep::factory()->for($short)->audio('s001')->pending()->estimated('0.8000')->create();
+        PipelineStep::factory()->for($this->video)->audio('s001')->pending()->estimated('50.0000')->create();
+
+        $budget = app(VideoBudget::class);
+
+        expect($budget->checkStep($step, '1.0000')->allowed)->toBeTrue()
+            ->and($budget->checkStep($step, '1.0001')->allowed)->toBeFalse()
+            ->and($budget->checkStep($step, '0')->limitUsd)->toBe('1.0000');
+
+        $budget->approve($short, '2', $this->user, $step);
+
+        expect($budget->checkStep($step, '2.0000')->allowed)->toBeTrue();
+    });
+
+    it('refuses an invalid estimate', function (string $estimate): void {
+        $step = PipelineStep::factory()->for($this->video)->create();
+
+        expect(fn () => app(VideoBudget::class)->checkStep($step, $estimate))->toThrow(InvalidArgumentException::class);
+    })->with(['negative' => ['-1'], 'text' => ['abc'], 'empty' => ['']]);
+
+    it('counts the stored estimate of the step given to approve exactly once', function (): void {
+        seedBudgetHistory($this->video);
+        $running = PipelineStep::query()->where('video_id', $this->video->getKey())->where('scene_key', 's004')->sole();
+
+        // 5 spent + 6 pending (including the running step's 1) = 11, with the step counted once.
+        expect(fn () => app(VideoBudget::class)->approve($this->video, '10.9999', $this->user, $running))
+            ->toThrow(InvalidArgumentException::class, '11.0000');
+
+        expect(app(VideoBudget::class)->approve($this->video, '11', $this->user, $running)->refresh()->estimated_total_usd)
+            ->toBe('11.0000');
     });
 });

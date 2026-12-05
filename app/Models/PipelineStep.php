@@ -16,8 +16,8 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 
 /**
  * One step of a video's pipeline, optionally for a single scene (`scene_key`, e.g. `s007`).
- * `estimated_cost_usd` is the estimate made before the step runs; pending and paused steps count in the
- * video's projected total (decision 59).
+ * `estimated_cost_usd` is the estimate made before the step runs; pending, paused and running steps count in the
+ * video's projected total (decisions 59 and 64).
  *
  * @property PipelineStepName $step
  * @property PipelineStepStatus $status
