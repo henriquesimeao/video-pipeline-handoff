@@ -227,6 +227,20 @@ return [
             'timeout' => 180,
             'nice' => 0,
         ],
+        // Scene images with Gemini (T12, decision 72): two parallel calls, 180 s per job (the HTTP timeout is 120 s).
+        // Retries are decided by the job (5 attempts, retryable errors only).
+        'supervisor-visual' => [
+            'connection' => 'redis',
+            'queue' => ['visual'],
+            'balance' => 'simple',
+            'maxProcesses' => 2,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            'tries' => 5,
+            'timeout' => 180,
+            'nice' => 0,
+        ],
     ],
 
     'environments' => [
@@ -239,6 +253,9 @@ return [
             'supervisor-audio' => [
                 'maxProcesses' => 3,
             ],
+            'supervisor-visual' => [
+                'maxProcesses' => 2,
+            ],
         ],
 
         'local' => [
@@ -247,6 +264,9 @@ return [
             ],
             'supervisor-audio' => [
                 'maxProcesses' => 3,
+            ],
+            'supervisor-visual' => [
+                'maxProcesses' => 2,
             ],
         ],
     ],

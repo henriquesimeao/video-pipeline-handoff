@@ -1,0 +1,204 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Visuals\Gemini;
+
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\Response;
+
+/**
+ * Gemini image generation (decision 72; Laravel HTTP client, no SDK):
+ * `POST /v1beta/interactions` with headers `x-goog-api-key` and `Api-Revision`.
+ *
+ * Reads `config('services.gemini')` and the model from `config('pipeline.visuals.model')` when built. Never retries
+ * (the job does, using {@see GeminiException::isRetryable()}); never logs the key. The key lives only in a private
+ * property: it is never a method argument (so never in a stack trace), and connection errors are rethrown without
+ * the original exception attached.
+ *
+ * The response is parsed defensively, both shapes: the convenience `output_image.data` (base64) and the full
+ * `steps[]` where a `model_output` step has `content[]` blocks (`{type: image, data}` or `{type: text, text}`).
+ * No image but some text → {@see GeminiBlocked} with that text as the refusal reason.
+ */
+final class GeminiImageClient
+{
+    public const string DEFAULT_MODEL = 'gemini-nano-banana-2.1';
+
+    /** @var list<string> */
+    public const array SIZES = ['1K', '2K', '4K'];
+
+    private const string ASPECT_RATIO_PATTERN = '/^[1-9]\d?:[1-9]\d?$/';
+
+    private readonly ?string $apiKey;
+
+    private readonly string $baseUrl;
+
+    private readonly string $apiRevision;
+
+    private readonly int $timeoutSeconds;
+
+    public readonly string $model;
+
+    public function __construct(private readonly HttpFactory $http)
+    {
+        $key = config('services.gemini.key');
+        $baseUrl = config('services.gemini.base_url');
+        $revision = config('services.gemini.api_revision');
+        $timeout = config('services.gemini.timeout');
+        $model = config('pipeline.visuals.model');
+
+        $this->apiKey = is_string($key) && trim($key) !== '' ? trim($key) : null;
+        $this->baseUrl = is_string($baseUrl) && $baseUrl !== '' ? rtrim($baseUrl, '/') : 'https://generativelanguage.googleapis.com';
+        $this->apiRevision = is_string($revision) && $revision !== '' ? $revision : '2026-05-20';
+        $this->timeoutSeconds = is_int($timeout) && $timeout > 0 ? $timeout : 120;
+        $this->model = is_string($model) && $model !== '' ? $model : self::DEFAULT_MODEL;
+    }
+
+    public function hasApiKey(): bool
+    {
+        return $this->apiKey !== null;
+    }
+
+    /**
+     * Generates one image.
+     *
+     * @param  string  $aspectRatio  e.g. `16:9`, `9:16`
+     * @param  string  $size  `1K`, `2K` or `4K`
+     *
+     * @throws GeminiException (invalid size, aspect ratio or empty prompt are refused before calling)
+     */
+    public function generate(string $prompt, string $aspectRatio, string $size = '1K'): GeneratedImage
+    {
+        if (trim($prompt) === '') {
+            throw GeminiInvalidRequest::withoutStatus('empty_prompt', 'the prompt is empty.');
+        }
+
+        if (! in_array($size, self::SIZES, true)) {
+            throw GeminiInvalidRequest::withoutStatus('invalid_size', sprintf('image size must be one of %s.', implode(', ', self::SIZES)));
+        }
+
+        if (preg_match(self::ASPECT_RATIO_PATTERN, $aspectRatio) !== 1) {
+            throw GeminiInvalidRequest::withoutStatus('invalid_aspect_ratio', 'aspect ratio must look like 16:9.');
+        }
+
+        $response = $this->send([
+            'model' => $this->model,
+            'input' => $prompt,
+            'response_format' => [
+                'type' => 'image',
+                'mime_type' => GeneratedImage::MIME_PNG,
+                'aspect_ratio' => $aspectRatio,
+                'image_size' => $size,
+            ],
+        ]);
+
+        return $this->parse($response->json());
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     *
+     * @throws GeminiException
+     */
+    private function send(array $body): Response
+    {
+        if ($this->apiKey === null) {
+            throw GeminiAuthFailed::withoutStatus('missing_api_key', 'GEMINI_API_KEY is not set.');
+        }
+
+        try {
+            $response = $this->http
+                ->baseUrl($this->baseUrl)
+                ->withHeaders(['x-goog-api-key' => $this->apiKey, 'Api-Revision' => $this->apiRevision])
+                ->acceptJson()
+                ->asJson()
+                ->timeout($this->timeoutSeconds)
+                ->post('/v1beta/interactions', $body);
+        } catch (ConnectionException) {
+            throw GeminiServerError::withoutStatus('connection_failed', 'could not reach the API.');
+        }
+
+        if (! $response->successful()) {
+            throw GeminiException::fromResponse($response, $this->redact(...));
+        }
+
+        return $response;
+    }
+
+    /**
+     * @throws GeminiException
+     */
+    private function parse(mixed $data): GeneratedImage
+    {
+        if (! is_array($data)) {
+            throw GeminiServerError::withoutStatus('invalid_response', 'the response is not a JSON object.');
+        }
+
+        $shape = [];
+        $images = [];
+        $texts = [];
+
+        $output = $data['output_image'] ?? null;
+        if (is_array($output)) {
+            $shape[] = 'output_image';
+            if (is_string($output['data'] ?? null) && $output['data'] !== '') {
+                $shape[] = 'output_image.data';
+                $images[] = $output['data'];
+            }
+            if (is_string($output['mime_type'] ?? null)) {
+                $shape[] = 'output_image.mime_type';
+            }
+        }
+
+        if (is_string($data['output_text'] ?? null) && trim($data['output_text']) !== '') {
+            $shape[] = 'output_text';
+            $texts[] = $data['output_text'];
+        }
+
+        foreach (is_array($data['steps'] ?? null) ? $data['steps'] : [] as $step) {
+            $type = is_array($step) && is_string($step['type'] ?? null) ? $step['type'] : '?';
+            $shape[] = "steps[{$type}]";
+
+            if ($type !== 'model_output' || ! is_array($step['content'] ?? null)) {
+                continue;
+            }
+
+            foreach ($step['content'] as $block) {
+                $blockType = is_array($block) && is_string($block['type'] ?? null) ? $block['type'] : '?';
+                $shape[] = "steps[model_output].content[{$blockType}]";
+
+                if ($blockType === 'image' && is_string($block['data'] ?? null) && $block['data'] !== '') {
+                    $images[] = $block['data'];
+                } elseif ($blockType === 'text' && is_string($block['text'] ?? null) && trim($block['text']) !== '') {
+                    $texts[] = $block['text'];
+                }
+            }
+        }
+
+        $shape = array_values(array_unique($shape));
+
+        if ($images === []) {
+            if ($texts !== []) {
+                throw GeminiBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))));
+            }
+
+            throw GeminiServerError::withoutStatus('invalid_response', 'the response has no image and no text.');
+        }
+
+        $bytes = base64_decode($images[0], true);
+        if ($bytes === false || $bytes === '') {
+            throw GeminiServerError::withoutStatus('invalid_response', 'the image data is not valid base64.');
+        }
+
+        return GeneratedImage::fromBytes($bytes, $shape);
+    }
+
+    /**
+     * The API key never appears in a text taken from an API response. Takes the text, never the key.
+     */
+    private function redact(string $text): string
+    {
+        return $this->apiKey === null ? $text : str_replace($this->apiKey, '[redacted]', $text);
+    }
+}
