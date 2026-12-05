@@ -70,21 +70,30 @@ final readonly class VideoSeo
      * block. The stored `chapters_block` is kept; when the edit no longer contains it verbatim,
      * `chapters_out_of_date` is set.
      *
+     * `$expectedChaptersHash` ({@see chaptersHash()} of the SEO the form was filled from): when given and the stored
+     * chapters block changed since (a {@see refresh()} with new audio ran while the form was open), nothing is saved,
+     * so the owner never overwrites chapters they did not see (T14d L5).
+     *
      * @param  list<string>  $tags
      * @return array<string, mixed> the stored `videos.seo`
      *
      * @throws InvalidArgumentException when the title is empty
+     * @throws SeoEditConflict when the chapters block changed since the form was filled
      */
-    public function edit(Video $video, string $title, string $description, array $tags): array
+    public function edit(Video $video, string $title, string $description, array $tags, ?string $expectedChaptersHash = null): array
     {
         if (trim($title) === '') {
             throw new InvalidArgumentException('The SEO title must not be empty.');
         }
 
-        return DB::transaction(function () use ($video, $title, $description, $tags): array {
+        return DB::transaction(function () use ($video, $title, $description, $tags, $expectedChaptersHash): array {
             $locked = Video::query()->whereKey($video->getKey())->lockForUpdate()->firstOrFail();
             $current = $locked->getAttribute('seo');
             $block = is_array($current) ? self::string($current[self::CHAPTERS_BLOCK] ?? null) : '';
+
+            if ($expectedChaptersHash !== null && ! hash_equals(self::hashOf($block), $expectedChaptersHash)) {
+                throw new SeoEditConflict;
+            }
 
             $chapterWarnings = $block !== '' && SeoDescription::occurrences($description, $block) !== 1
                 ? [SeoWarning::CHAPTERS_OUT_OF_DATE]
@@ -111,6 +120,20 @@ final readonly class VideoSeo
     public static function isEdited(array $seo): bool
     {
         return is_string($seo[self::EDITED_AT] ?? null) && $seo[self::EDITED_AT] !== '';
+    }
+
+    /**
+     * Fingerprint of the stored chapters block (sha256 of `chapters_block`, `''` when none), sent with the «Editar
+     * SEO» form and checked by {@see edit()}.
+     */
+    public static function chaptersHash(mixed $seo): string
+    {
+        return self::hashOf(is_array($seo) ? self::string($seo[self::CHAPTERS_BLOCK] ?? null) : '');
+    }
+
+    private static function hashOf(string $block): string
+    {
+        return hash('sha256', $block);
     }
 
     /**

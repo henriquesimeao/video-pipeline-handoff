@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Music;
 
+use App\Domain\Audio\PauseReason;
 use App\Domain\Costs\CostEstimator;
 use App\Domain\Costs\CostMath;
 use App\Enums\PipelineStepName;
@@ -14,6 +15,8 @@ use App\Jobs\Music\GenerateMusic;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Illuminate\Bus\UniqueLock;
+use Illuminate\Cache\Lock;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
@@ -27,7 +30,8 @@ use InvalidArgumentException;
  * the existing step, and resuming, retrying or redoing resets its status.
  *
  * {@see GenerateMusic} is unique per step: a dispatch made while its unique lock is held would be dropped silently,
- * so «Refazer trilha» and «Tentar de novo» check the lock first and report `false` («já está na fila») instead.
+ * so «Refazer trilha», «Tentar de novo» and {@see resume()} check the lock first (read-only) and report `false`
+ * instead of queueing nothing.
  */
 final readonly class MusicProduction
 {
@@ -109,37 +113,85 @@ final readonly class MusicProduction
     }
 
     /**
-     * After a budget or quota approval: a paused `music` step back to `pending`, the video back to `producing`, and
-     * queued again.
+     * After a budget or quota approval or «Retomar»: a paused `music` step (only when paused for `$reason`, if given)
+     * back to `pending`, the video back to `producing`, and queued again.
+     *
+     * The unique lock is checked first: while a job of the step holds it (e.g. the job that paused the step has not
+     * ended yet), a dispatch would be dropped silently, so nothing changes and false is returned. The flip is a
+     * conditional update (`paused` → `pending`): when the step changed meanwhile, nothing is queued either.
      *
      * @return bool whether a job was queued
      */
-    public function resume(Video $video): bool
+    public function resume(Video $video, ?PauseReason $reason = null): bool
     {
-        $step = DB::transaction(function () use ($video): ?PipelineStep {
-            $step = $this->step($video);
+        $step = $this->step($video);
 
-            if ($step === null || $step->status !== PipelineStepStatus::Paused) {
-                return null;
+        if ($step === null || $step->status !== PipelineStepStatus::Paused) {
+            return false;
+        }
+
+        if ($reason !== null && PauseReason::of($step->error) !== $reason) {
+            return false;
+        }
+
+        if ($this->isQueued($step)) {
+            return false;
+        }
+
+        $moved = DB::transaction(function () use ($video, $step): bool {
+            $changed = PipelineStep::query()
+                ->whereKey($step->getKey())
+                ->where('status', PipelineStepStatus::Paused->value)
+                ->where('error', $step->error)
+                ->update(['status' => PipelineStepStatus::Pending->value, 'error' => null]);
+
+            if ($changed !== 1) {
+                return false;
             }
-
-            $step->forceFill(['status' => PipelineStepStatus::Pending, 'error' => null])->save();
 
             $video->refresh();
             if ($video->status === VideoStatus::PausedBudget) {
                 $video->forceFill(['status' => VideoStatus::Producing])->save();
             }
 
-            return $step;
+            return true;
         });
 
-        if ($step === null) {
+        if (! $moved) {
             return false;
         }
 
         GenerateMusic::dispatch((string) $step->getKey());
 
         return true;
+    }
+
+    /**
+     * Queues the video's `music` step when it is `pending` with no job holding its unique lock (a dispatch lost when
+     * the queue was unavailable; «Retomar», T14d M1).
+     *
+     * @return bool whether a job was queued
+     */
+    public function dispatch(Video $video): bool
+    {
+        $step = $this->step($video);
+
+        if ($step === null || $step->status !== PipelineStepStatus::Pending || $this->isQueued($step)) {
+            return false;
+        }
+
+        GenerateMusic::dispatch((string) $step->getKey());
+
+        return true;
+    }
+
+    /**
+     * Frees the unique lock of the step's {@see GenerateMusic} after its push failed (the queue refused it after the
+     * lock was taken), so the step can be queued again.
+     */
+    public function releaseQueued(PipelineStep $step): void
+    {
+        (new UniqueLock(app(CacheRepository::class)))->release(new GenerateMusic((string) $step->getKey()));
     }
 
     /**
@@ -208,12 +260,18 @@ final readonly class MusicProduction
     }
 
     /**
-     * Whether a {@see GenerateMusic} of the step holds its unique lock (queued, waiting a retry or running).
+     * Whether a {@see GenerateMusic} of the step holds its unique lock (queued, waiting a retry or running). Read
+     * without taking the lock, so a concurrent dispatch is never dropped because of this check.
      */
-    private function isQueued(PipelineStep $step): bool
+    public function isQueued(PipelineStep $step): bool
     {
         $lock = Cache::lock(UniqueLock::getKey(new GenerateMusic((string) $step->getKey())), 1);
 
+        if ($lock instanceof Lock) {
+            return $lock->isLocked();
+        }
+
+        // A lock driver without a read-only check: take it for an instant.
         if (! $lock->get()) {
             return true;
         }

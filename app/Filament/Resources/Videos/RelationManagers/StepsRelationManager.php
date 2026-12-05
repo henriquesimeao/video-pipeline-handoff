@@ -9,6 +9,7 @@ use App\Domain\Audio\AudioScript;
 use App\Domain\Audio\AudioStepAlreadyQueued;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Music\MusicProduction;
+use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\VisualProduction;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
@@ -28,6 +29,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\HtmlString;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Every pipeline step of the video: `audio` per scene (script order), then `visual` per image scene, `music`,
@@ -185,10 +187,11 @@ final class StepsRelationManager extends RelationManager
                 ->modalSubmitActionLabel('Refazer')
                 ->action(function (PipelineStep $record): void {
                     self::run(
-                        fn (): bool => app(VisualProduction::class)->redo($record),
+                        // Checked first (T14d L1): redo() would mark the redo and reset the step before finding out.
+                        fn (): bool => ! SceneImageMarkers::isQueued((string) $record->getKey()) && app(VisualProduction::class)->redo($record),
                         "Imagem da cena {$record->scene_key} na fila",
                         'Imagem não refeita',
-                        "A imagem da cena {$record->scene_key} já está na fila: ela será refeita quando o job rodar.",
+                        "A imagem da cena {$record->scene_key} já está na fila: nada foi alterado. Tente de novo quando o job terminar.",
                     );
                 }),
             Action::make('retryImage')
@@ -202,10 +205,10 @@ final class StepsRelationManager extends RelationManager
                 ->modalSubmitActionLabel('Tentar de novo')
                 ->action(function (PipelineStep $record): void {
                     self::run(
-                        fn (): bool => app(VisualProduction::class)->retry($record),
+                        fn (): bool => ! SceneImageMarkers::isQueued((string) $record->getKey()) && app(VisualProduction::class)->retry($record),
                         "Imagem da cena {$record->scene_key} na fila",
                         'Imagem não enfileirada',
-                        "A imagem da cena {$record->scene_key} já está na fila.",
+                        "A imagem da cena {$record->scene_key} já está na fila: nada foi alterado.",
                     );
                 }),
         ];
@@ -270,6 +273,11 @@ final class StepsRelationManager extends RelationManager
             return;
         } catch (InvalidArgumentException) {
             Notification::make()->warning()->title($refused)->body('A etapa mudou de status enquanto a página estava aberta: atualize a página.')->send();
+
+            return;
+        } catch (Throwable $exception) {
+            report($exception);
+            Notification::make()->danger()->title($refused)->body('Erro inesperado (registrado no log); a fila pode estar indisponível. Tente de novo em instantes.')->send();
 
             return;
         }

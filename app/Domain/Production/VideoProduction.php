@@ -6,6 +6,7 @@ namespace App\Domain\Production;
 
 use App\Domain\Audio\ApprovalNotNeeded;
 use App\Domain\Audio\AudioProduction;
+use App\Domain\Audio\AudioStepMarkers;
 use App\Domain\Audio\ElevenLabs\ElevenLabsAccount;
 use App\Domain\Audio\PauseReason;
 use App\Domain\Audio\ProductionBlocked;
@@ -16,6 +17,7 @@ use App\Domain\Costs\QuotaGate;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
 use App\Domain\Music\MusicProduction;
+use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\ScenePlan as ImagePlan;
 use App\Domain\Visuals\VisualProduction;
 use App\Domain\Visuals\VisualScriptException;
@@ -33,7 +35,9 @@ use App\Models\Video;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * A video's production across its parts, as driven from the panel (decisions 49, 59, 60, 69, 72, 74, 80):
@@ -43,12 +47,15 @@ use InvalidArgumentException;
  *   the video, its `audio` steps (one per scene) and `captions` step, the `seo` step, the `music` step (when the
  *   script has `music`) and the `visual` steps (one per image scene). Jobs dispatched inside the transaction are
  *   pushed only after it commits (`after_commit` on the Redis queue connections), and the audio is dispatched after
- *   the commit: an exception leaves nothing half-created and no job runs for an uncommitted step;
+ *   the commit: an exception inside the transaction leaves nothing half-created and no job runs for an uncommitted
+ *   step. When the queue refuses a push after the commit, the video exists: the steps that did not reach the queue
+ *   are marked `failed` with {@see QUEUE_UNAVAILABLE} and {@see ProductionDispatchFailed} is thrown (T14d M1);
  * - the pauses of every paid step type (`audio`, `visual`, `music`; {@see PauseReason}) and what resumes them:
- *   «Aprovar novo teto» ({@see approveBudget()}), «Liberar créditos extras» ({@see approveQuota()}) and «Retomar»
- *   ({@see resumeWithoutApproval()}). Resuming re-queues every paused step through its own service
- *   ({@see AudioProduction::resume()}, {@see VisualProduction::resume()}, {@see MusicProduction::resume()}), and each
- *   job checks its gates again.
+ *   «Aprovar novo teto» ({@see approveBudget()}) and «Liberar créditos extras» ({@see approveQuota()}) resume only
+ *   the steps paused for their own reason; «Retomar» ({@see resumeWithoutApproval()}) resumes every paused step when
+ *   both gates pass now, and first queues again the steps no job will pick up ({@see requeueStuck()}), so a stuck
+ *   video can always be recovered. Resuming goes through each step's own service ({@see AudioProduction::resume()},
+ *   {@see VisualProduction::resume()}, {@see MusicProduction::resume()}), and each job checks its gates again.
  *
  * ElevenLabs credits: speech and music share the account's quota, so the credits in flight are those of both
  * ({@see ElevenLabsInFlight::total()}). Visual steps pause only for the budget.
@@ -62,6 +69,9 @@ final readonly class VideoProduction
 
     public const int APPROVAL_LOCK_WAIT_SECONDS = 10;
 
+    /** `error` of a step the queue refused at «Produzir» (never ran; «Tentar de novo» or «Retomar» queue it). */
+    public const string QUEUE_UNAVAILABLE = 'Fila indisponível ao iniciar a produção; use Tentar de novo.';
+
     /** Step types that can be paused by a gate, in the order they are listed and resumed. */
     private const array PAUSABLE_STEPS = [PipelineStepName::Audio, PipelineStepName::Visual, PipelineStepName::Music];
 
@@ -73,6 +83,7 @@ final readonly class VideoProduction
         private VideoBudget $budget,
         private QuotaGate $quotaGate,
         private ElevenLabsInFlight $inFlight,
+        private AudioStepMarkers $markers,
     ) {}
 
     public static function budgetApprovalLockKey(string $videoId): string
@@ -174,10 +185,12 @@ final readonly class VideoProduction
         }
 
         $plan = $this->audio->plan($revision, withSubscription: false);
+        $created = null;
 
         try {
-            $video = DB::transaction(function () use ($revision, $plan): Video {
+            $video = DB::transaction(function () use ($revision, $plan, &$created): Video {
                 $video = $this->audio->createVideo($revision, $plan);
+                $created = $video;
 
                 PipelineStep::query()->create([
                     'video_id' => $video->getKey(),
@@ -196,11 +209,160 @@ final readonly class VideoProduction
             });
         } catch (VisualScriptException $exception) {
             throw new ProductionBlocked([$exception->getMessage()]);
+        } catch (Throwable $exception) {
+            // Thrown inside the transaction: rolled back, nothing exists. Thrown by the pushes the commit runs
+            // (music and images): the video and its steps exist, and the audio was not dispatched yet.
+            if (! $created instanceof Video || ! Video::query()->whereKey($created->getKey())->exists()) {
+                throw $exception;
+            }
+
+            throw $this->dispatchFailed($created, $exception, audioOnly: false);
         }
 
-        $this->audio->dispatch($video);
+        try {
+            $this->audio->dispatch($video);
+        } catch (Throwable $exception) {
+            throw $this->dispatchFailed($video, $exception, audioOnly: true);
+        }
 
         return $video->refresh();
+    }
+
+    /**
+     * After the video exists, the queue refused a push (T14d M1): logs it, marks the paid steps that did not reach
+     * the queue `failed` with {@see QUEUE_UNAVAILABLE} (their queued markers and the music unique lock removed, so
+     * «Tentar de novo» and «Retomar» can queue them) and returns the exception for the panel.
+     *
+     * `$audioOnly`: the music and image pushes went through (the commit ran them all) and only the audio failed.
+     * Otherwise a commit push failed: the audio was never dispatched and every pending music and image step counts
+     * as not queued. A push that did go through before the failing one may still run its job: the step then becomes
+     * `done` (or fails), and the paid call stays single thanks to each generator's in-flight guard.
+     */
+    private function dispatchFailed(Video $video, Throwable $exception, bool $audioOnly): ProductionDispatchFailed
+    {
+        Log::error('«Produzir»: a fila recusou os jobs depois de criar o vídeo.', [
+            'video_id' => $video->getKey(),
+            'exception' => $exception,
+        ]);
+
+        $failed = 0;
+        $steps = PipelineStep::query()
+            ->where('video_id', $video->getKey())
+            ->whereIn('step', $audioOnly ? [PipelineStepName::Audio] : self::PAUSABLE_STEPS)
+            ->where('status', PipelineStepStatus::Pending)
+            ->get();
+
+        foreach ($steps as $step) {
+            // An audio job pushed before the failing one keeps its marker (the others were removed by the dispatch).
+            if ($step->step === PipelineStepName::Audio && $this->markers->isQueued((string) $step->getKey())) {
+                continue;
+            }
+
+            $this->forgetQueued($step);
+            $failed += PipelineStep::query()
+                ->whereKey($step->getKey())
+                ->where('status', PipelineStepStatus::Pending->value)
+                ->update(['status' => PipelineStepStatus::Failed->value, 'error' => self::QUEUE_UNAVAILABLE, 'finished_at' => now()]);
+        }
+
+        return new ProductionDispatchFailed($video->refresh(), $failed, $exception);
+    }
+
+    /**
+     * Removes what says a job of the step is queued (audio and image markers, the music unique lock). Best effort:
+     * the cache may be the thing that is down; {@see requeueStuck()} removes them again before queueing.
+     */
+    private function forgetQueued(PipelineStep $step): void
+    {
+        $id = (string) $step->getKey();
+
+        try {
+            match ($step->step) {
+                PipelineStepName::Audio => $this->markers->release($id),
+                PipelineStepName::Visual => SceneImageMarkers::clearQueued($id),
+                PipelineStepName::Music => $this->music->releaseQueued($step),
+                default => null,
+            };
+        } catch (Throwable $exception) {
+            report($exception);
+        }
+    }
+
+    /**
+     * Whether a job of the step is queued, waiting a retry or running (its marker or unique lock is held).
+     */
+    private function isQueued(PipelineStep $step): bool
+    {
+        $id = (string) $step->getKey();
+
+        return match ($step->step) {
+            PipelineStepName::Audio => $this->markers->isQueued($id),
+            PipelineStepName::Visual => SceneImageMarkers::isQueued($id),
+            PipelineStepName::Music => $this->music->isQueued($step),
+            default => true,
+        };
+    }
+
+    /**
+     * The video's paid steps (`audio`, `visual`, `music`) that no job will pick up: `pending` with no queued marker
+     * or unique lock (a dispatch lost), or `failed` with {@see QUEUE_UNAVAILABLE} (the queue refused them at
+     * «Produzir»). «Retomar» queues them again ({@see requeueStuck()}).
+     *
+     * @return list<PipelineStep>
+     */
+    public function stuckSteps(Video $video): array
+    {
+        return PipelineStep::query()
+            ->where('video_id', $video->getKey())
+            ->whereIn('step', self::PAUSABLE_STEPS)
+            ->whereIn('status', [PipelineStepStatus::Pending, PipelineStepStatus::Failed])
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get()
+            ->filter(fn (PipelineStep $step): bool => self::isQueueUnavailable($step)
+                || ($step->status === PipelineStepStatus::Pending && ! $this->isQueued($step)))
+            ->values()
+            ->all();
+    }
+
+    public function hasStuckSteps(Video $video): bool
+    {
+        return $this->stuckSteps($video) !== [];
+    }
+
+    /**
+     * The recovery path of «Retomar» (T14d M1): steps failed with {@see QUEUE_UNAVAILABLE} back to `pending` (their
+     * stale markers and lock removed first), then every `pending` audio, image and music step without a queued job
+     * is queued, each through its own service. The jobs check their gates.
+     *
+     * @return int number of jobs queued
+     */
+    public function requeueStuck(Video $video): int
+    {
+        $steps = PipelineStep::query()
+            ->where('video_id', $video->getKey())
+            ->whereIn('step', self::PAUSABLE_STEPS)
+            ->where('status', PipelineStepStatus::Failed)
+            ->where('error', self::QUEUE_UNAVAILABLE)
+            ->get();
+
+        foreach ($steps as $step) {
+            $this->forgetQueued($step);
+            PipelineStep::query()
+                ->whereKey($step->getKey())
+                ->where('status', PipelineStepStatus::Failed->value)
+                ->where('error', self::QUEUE_UNAVAILABLE)
+                ->update(['status' => PipelineStepStatus::Pending->value, 'error' => null, 'finished_at' => null]);
+        }
+
+        return $this->audio->dispatch($video)
+            + $this->visuals->dispatch($video)
+            + ($this->music->dispatch($video) ? 1 : 0);
+    }
+
+    public static function isQueueUnavailable(PipelineStep $step): bool
+    {
+        return $step->status === PipelineStepStatus::Failed && $step->error === self::QUEUE_UNAVAILABLE;
     }
 
     /**
@@ -243,30 +405,44 @@ final readonly class VideoProduction
     }
 
     /**
-     * Every paused step back to `pending` (the video back to `producing`) and queued again, each through its own
-     * service; the jobs check their gates again.
+     * Paused steps back to `pending` (the video back to `producing`) and queued again, each through its own
+     * service; the jobs check their gates again. With `$reason`, only the steps paused for it (T14d L3): a budget
+     * approval never resumes a step waiting for credits, nor the reverse. Images pause only for the budget, so they
+     * are left alone for {@see PauseReason::Quota}. When steps paused for the other reason remain, the video stays
+     * `paused_budget`.
      *
      * @return int number of jobs queued
      */
-    public function resume(Video $video): int
+    public function resume(Video $video, ?PauseReason $reason = null): int
     {
-        return $this->audio->resume($video)
-            + $this->visuals->resume($video)
-            + ($this->music->resume($video) ? 1 : 0);
+        $queued = $this->audio->resume($video, $reason)
+            + ($reason === PauseReason::Quota ? 0 : $this->visuals->resume($video))
+            + ($this->music->resume($video, $reason) ? 1 : 0);
+
+        $video->refresh();
+        if ($video->status === VideoStatus::Producing && $this->isPaused($video)) {
+            $video->forceFill(['status' => VideoStatus::PausedBudget])->save();
+        }
+
+        return $queued;
     }
 
     /**
-     * «Retomar» (T09b M3, every step type): checks both gates again now and resumes the paused steps without writing
-     * any approval when they pass (e.g. the channel budget was raised or the credits renewed). Otherwise nothing
-     * changes and the reasons say which approval is still needed — or, when ElevenLabs gives no cycle date, that the
-     * plan must be checked.
+     * «Retomar» (T09b M3, every step type): queues again the steps no job will pick up ({@see requeueStuck()}),
+     * then checks both gates again now and resumes the paused steps without writing any approval when they pass
+     * (e.g. the channel budget was raised or the credits renewed). Otherwise the paused steps stay paused and the
+     * reasons say which approval is still needed — or, when ElevenLabs gives no cycle date, that the plan must be
+     * checked.
      */
     public function resumeWithoutApproval(Video $video): ResumeAttempt
     {
         $paused = $this->pausedSteps($video);
+        $requeued = $this->requeueStuck($video);
 
         if ($paused === []) {
-            return new ResumeAttempt(false, 0, ['Nenhuma etapa deste vídeo está pausada.']);
+            return $requeued > 0
+                ? new ResumeAttempt(true, $requeued, [])
+                : new ResumeAttempt(false, 0, ['Nenhuma etapa deste vídeo está pausada nem parada sem job na fila.']);
         }
 
         $reasons = [];
@@ -292,10 +468,14 @@ final readonly class VideoProduction
         }
 
         if ($reasons !== []) {
-            return new ResumeAttempt(false, 0, $reasons);
+            if ($requeued > 0) {
+                $reasons[] = sprintf('%d etapa(s) parada(s) sem job voltaram para a fila; as pausadas continuam pausadas.', $requeued);
+            }
+
+            return new ResumeAttempt(false, $requeued, $reasons);
         }
 
-        return new ResumeAttempt(true, $this->resume($video), []);
+        return new ResumeAttempt(true, $requeued + $this->resume($video), []);
     }
 
     /**
@@ -326,7 +506,7 @@ final readonly class VideoProduction
                 }
 
                 $approval = $this->budget->approve($video, $limitUsd, $by, $pausedStep, $note);
-                $this->resume($video);
+                $this->resume($video, PauseReason::Budget);
 
                 return $approval;
             },
@@ -372,7 +552,7 @@ final readonly class VideoProduction
                 }
 
                 if ($need->check?->allowed === true) {
-                    $this->resume($video);
+                    $this->resume($video, PauseReason::Quota);
 
                     throw ApprovalNotNeeded::quotaCovered();
                 }
@@ -386,7 +566,7 @@ final readonly class VideoProduction
 
                 $approval = $this->quotaGate->approve($need->quota, $extraCredits, $by, $note);
                 $this->account->forget();
-                $this->resume($video);
+                $this->resume($video, PauseReason::Quota);
 
                 return $approval;
             },

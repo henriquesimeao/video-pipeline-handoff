@@ -316,7 +316,7 @@ describe('M3 — «Retomar» without approval', function (): void {
         $attempt = gates()->resumeWithoutApproval(fixes()->start(AudioFakes::revision()));
 
         expect($attempt->resumed)->toBeFalse()
-            ->and($attempt->reasons)->toBe(['Nenhuma etapa deste vídeo está pausada.']);
+            ->and($attempt->reasons)->toBe(['Nenhuma etapa deste vídeo está pausada nem parada sem job na fila.']);
     });
 });
 

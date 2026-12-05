@@ -29,6 +29,12 @@ use Illuminate\Support\Facades\Cache;
  *   checked with ({@see MusicGenerator::runningCreditsKey()}), else its track's current credits.
  *
  * Depends on neither generator (both depend on it), so the container never meets a cycle.
+ *
+ * Accepted risk (T14d L4): for a moment a call can be counted twice. Once ElevenLabs answers, its credits are already
+ * in the account's `character_count`, but the step stays `running` (counted here too) until the transaction that
+ * records its cost marks it `done`; a subscription reading taken during that window sees both. The gate then asks
+ * for more credits than needed and may pause a step early (until the next reading or «Retomar»); it never lets a
+ * call through that the account cannot cover, so it never overspends.
  */
 final readonly class ElevenLabsInFlight
 {

@@ -10,6 +10,7 @@ use App\Domain\Costs\CostMath;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
 use App\Domain\Production\VideoProduction;
+use App\Domain\Seo\SeoEditConflict;
 use App\Domain\Seo\VideoSeo;
 use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\VideoResource;
@@ -17,6 +18,7 @@ use App\Models\User;
 use App\Models\Video;
 use Closure;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Hidden;
 use Filament\Forms\Components\TagsInput;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
@@ -49,8 +51,9 @@ final class ViewVideo extends ViewRecord
     }
 
     /**
-     * «Retomar» (T09b M3): shown while a step is paused; checks both gates again and resumes without an approval
-     * when they pass now (budget raised in the channel, credits renewed…).
+     * «Retomar» (T09b M3, T14d M1): shown while a step is paused, or a paid step has no job that will pick it up
+     * (lost dispatch, or refused by the queue at «Produzir»). Queues those again, then checks both gates and resumes
+     * the paused steps without an approval when they pass now (budget raised in the channel, credits renewed…).
      */
     private function resumeAction(): Action
     {
@@ -58,10 +61,16 @@ final class ViewVideo extends ViewRecord
             ->label('Retomar')
             ->icon(Heroicon::OutlinedPlay)
             ->color('gray')
-            ->visible(fn (): bool => app(VideoProduction::class)->isPaused($this->video()))
+            ->visible(function (): bool {
+                $production = app(VideoProduction::class);
+                $video = $this->video();
+
+                return $production->isPaused($video) || $production->hasStuckSteps($video);
+            })
             ->requiresConfirmation()
             ->modalHeading('Retomar o vídeo')
-            ->modalDescription('Confere de novo o orçamento e os créditos da ElevenLabs agora. Se os dois cobrirem as etapas pausadas '
+            ->modalDescription('Põe de volta na fila as etapas paradas sem job (por exemplo, quando a fila estava indisponível). '
+                .'Depois confere de novo o orçamento e os créditos da ElevenLabs: se os dois cobrirem as etapas pausadas '
                 .'(áudio, imagens, trilha), elas voltam para a fila sem registrar aprovação.')
             ->modalSubmitActionLabel('Conferir e retomar')
             ->action(function (): void {
@@ -215,7 +224,9 @@ final class ViewVideo extends ViewRecord
     /**
      * «Editar SEO» (decision 81): the owner's title, description and tags, with counters as YouTube counts them
      * ({@see VideoFigures::titleCounter()} and siblings). Nothing is truncated (decision 83): over a limit is a warning shown on the page; the upload
-     * (Phase 5) refuses it. After an edit, new audio only refreshes the chapters block of the description.
+     * (Phase 5) refuses it. After an edit, new audio only refreshes the chapters block of the description. The form
+     * carries the fingerprint of the chapters block it was filled with: when new audio changed the block while the
+     * form was open, the save is refused (T14d L5).
      */
     private function editSeoAction(): Action
     {
@@ -235,9 +246,11 @@ final class ViewVideo extends ViewRecord
                     'title' => is_string($seo['title'] ?? null) ? $seo['title'] : '',
                     'description' => is_string($seo['description'] ?? null) ? $seo['description'] : '',
                     'tags' => is_array($seo['tags'] ?? null) ? array_values(array_filter($seo['tags'], is_string(...))) : [],
+                    'chapters_hash' => VideoSeo::chaptersHash($seo),
                 ];
             })
             ->schema([
+                Hidden::make('chapters_hash'),
                 TextInput::make('title')
                     ->label('Título')
                     ->required()
@@ -256,9 +269,21 @@ final class ViewVideo extends ViewRecord
             ->modalSubmitActionLabel('Salvar SEO')
             ->action(function (array $data): void {
                 $tags = is_array($data['tags'] ?? null) ? array_values(array_filter($data['tags'], is_string(...))) : [];
+                $hash = $data['chapters_hash'] ?? null;
 
                 try {
-                    app(VideoSeo::class)->edit($this->video(), (string) ($data['title'] ?? ''), (string) ($data['description'] ?? ''), $tags);
+                    app(VideoSeo::class)->edit(
+                        $this->video(),
+                        (string) ($data['title'] ?? ''),
+                        (string) ($data['description'] ?? ''),
+                        $tags,
+                        // A form without the field (never filled by this page) is refused like a stale one.
+                        is_string($hash) ? $hash : '',
+                    );
+                } catch (SeoEditConflict $conflict) {
+                    Notification::make()->danger()->title('SEO não salvo')->body(e($conflict->getMessage()))->send();
+
+                    return;
                 } catch (InvalidArgumentException) {
                     Notification::make()->danger()->title('SEO não salvo')->body('O título não pode ficar vazio.')->send();
 

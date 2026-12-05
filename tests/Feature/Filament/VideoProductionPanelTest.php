@@ -205,17 +205,18 @@ describe('steps table', function (): void {
         $step = panelStep($video, PipelineStepName::Visual, 's003');
         panelMedia($step, AssetType::Visual, 'png', VisualFakes::png());
 
-        // The start's job of the step is still queued (its marker is set): the redo is done by that job.
+        // The start's job of the step is still queued (its marker is set): refused before anything changes (T14d L1).
+        $estimate = $step->refresh()->estimated_cost_usd;
         stepsTable($video)
             ->mountAction(TestAction::make('redoImage')->table($step))
             ->assertMountedActionModalSee('Custo estimado: US$')
             ->callMountedAction()
             ->assertNotified('Já está na fila');
 
-        expect($step->refresh()->status)->toBe(PipelineStepStatus::Pending)
-            ->and(SceneImageMarkers::hasRedo((string) $step->getKey()))->toBeTrue();
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Done)
+            ->and($step->estimated_cost_usd)->toBe($estimate)
+            ->and(SceneImageMarkers::hasRedo((string) $step->getKey()))->toBeFalse();
 
-        $step->forceFill(['status' => PipelineStepStatus::Done])->save();
         SceneImageMarkers::clearQueued((string) $step->getKey());
         Bus::fake();
 

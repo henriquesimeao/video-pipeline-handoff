@@ -95,14 +95,18 @@ function t14bStep(Video $video, PipelineStepName $name, ?string $sceneKey = null
 }
 
 /**
- * As the image and music workers do when their jobs end: the queued markers and the music unique lock are released.
- * The audio jobs are still queued (their markers stay).
+ * As the image and music workers do when their jobs end: the steps are done, the queued markers and the music unique
+ * lock released. The audio jobs are still queued (their markers stay).
  */
 function t14bJobsEnded(Video $video): void
 {
     foreach (PipelineStep::query()->where('video_id', $video->getKey())->get() as $step) {
         SceneImageMarkers::clearQueued((string) $step->getKey());
         (new UniqueLock(app(Repository::class)))->release(new GenerateMusic((string) $step->getKey()));
+
+        if (in_array($step->step, [PipelineStepName::Visual, PipelineStepName::Music], true) && $step->status === PipelineStepStatus::Pending) {
+            $step->forceFill(['status' => PipelineStepStatus::Done, 'finished_at' => now()])->save();
+        }
     }
 }
 
@@ -376,7 +380,7 @@ describe('approvals and «Retomar» for every step type', function (): void {
 
     it('«Retomar» resumes a paused image without asking ElevenLabs when the budget covers it', function (): void {
         $video = t14bPausedVideo();
-        t14bStep($video, PipelineStepName::Music)->forceFill(['status' => PipelineStepStatus::Pending, 'error' => null])->save();
+        t14bStep($video, PipelineStepName::Music)->forceFill(['status' => PipelineStepStatus::Done, 'error' => null])->save();
         $before = count(AudioFakes::subscriptionRequests());
 
         $attempt = t14b()->resumeWithoutApproval($video);
@@ -411,9 +415,11 @@ describe('approvals and «Retomar» for every step type', function (): void {
 
         expect(ProviderQuotaApproval::query()->sole()->extra_units)->toBe(MusicFakes::CREDITS - 1_000)
             ->and(t14bStep($video, PipelineStepName::Music)->status)->toBe(PipelineStepStatus::Pending)
-            // The resume re-queues every paused step: the image paused by the budget goes too (its job checks again).
-            ->and(t14bStep($video, PipelineStepName::Visual, 's003')->status)->toBe(PipelineStepStatus::Pending);
+            // Only the steps paused for the quota resume (T14d L3): the image paused by the budget waits for its approval.
+            ->and(t14bStep($video, PipelineStepName::Visual, 's003')->status)->toBe(PipelineStepStatus::Paused)
+            ->and($video->refresh()->status)->toBe(VideoStatus::PausedBudget);
         Bus::assertDispatched(GenerateMusic::class);
+        Bus::assertNothingBatched();
     });
 });
 

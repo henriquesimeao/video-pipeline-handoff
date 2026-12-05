@@ -25,6 +25,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Audio production of a video (decisions 49, 56): the audio part of «Produzir», resuming the audio steps after an
@@ -38,8 +39,10 @@ use InvalidArgumentException;
  * stitching (decision 51), else as a batch in parallel.
  *
  * Only `pending` steps that are not already queued or waiting a retry are dispatched ({@see AudioStepMarkers}), and a
- * video never runs two chains: while its chain runs, other pending steps go as single jobs. Approvals, «Retomar» and
- * the pause queries over every step type are in {@see VideoProduction}.
+ * video never runs two chains: while its chain runs, other pending steps go as single jobs. When the queue refuses
+ * the push, the markers taken for it (and the chain marker) are removed before the exception goes up, so the steps
+ * can be queued again (T14d M1). Approvals, «Retomar» and the pause queries over every step type are in
+ * {@see VideoProduction}.
  *
  * Steps are never deleted and recreated (assets, ledger rows and approvals point to them): redoing resets the status.
  */
@@ -247,7 +250,15 @@ final readonly class AudioProduction
             }
 
             $jobs = array_map(static fn (string $id): GenerateSceneAudio => new GenerateSceneAudio($id, false, $chainToken), $ids);
-            Bus::chain($jobs)->onQueue(GenerateSceneAudio::QUEUE)->dispatch();
+
+            try {
+                Bus::chain($jobs)->onQueue(GenerateSceneAudio::QUEUE)->dispatch();
+            } catch (Throwable $exception) {
+                $this->unclaim($ids);
+                $this->markers->endChain($videoId, $chainToken);
+
+                throw $exception;
+            }
 
             return count($jobs);
         }
@@ -260,35 +271,49 @@ final readonly class AudioProduction
 
         if ($script->stitching()) {
             // The video's chain is running: never a second chain.
-            foreach ($ids as $id) {
-                GenerateSceneAudio::dispatch($id);
+            foreach ($ids as $index => $id) {
+                try {
+                    GenerateSceneAudio::dispatch($id);
+                } catch (Throwable $exception) {
+                    $this->unclaim(array_slice($ids, $index));
+
+                    throw $exception;
+                }
             }
 
             return count($ids);
         }
 
-        Bus::batch(array_map(static fn (string $id): GenerateSceneAudio => new GenerateSceneAudio($id), $ids))
-            ->name('Áudio do vídeo '.$videoId)
-            ->allowFailures()
-            ->onQueue(GenerateSceneAudio::QUEUE)
-            ->dispatch();
+        try {
+            Bus::batch(array_map(static fn (string $id): GenerateSceneAudio => new GenerateSceneAudio($id), $ids))
+                ->name('Áudio do vídeo '.$videoId)
+                ->allowFailures()
+                ->onQueue(GenerateSceneAudio::QUEUE)
+                ->dispatch();
+        } catch (Throwable $exception) {
+            $this->unclaim($ids);
+
+            throw $exception;
+        }
 
         return count($ids);
     }
 
     /**
-     * After an approval: paused audio steps back to `pending`, the video back to `producing`, and dispatch.
+     * After an approval: paused audio steps back to `pending` (only those paused for `$reason` when given), the
+     * video back to `producing`, and dispatch.
      *
      * @return int number of jobs queued
      */
-    public function resume(Video $video): int
+    public function resume(Video $video, ?PauseReason $reason = null): int
     {
-        DB::transaction(function () use ($video): void {
+        DB::transaction(function () use ($video, $reason): void {
             PipelineStep::query()
                 ->where('video_id', $video->getKey())
                 ->where('step', PipelineStepName::Audio)
                 ->where('status', PipelineStepStatus::Paused)
                 ->get()
+                ->filter(static fn (PipelineStep $step): bool => $reason === null || PauseReason::of($step->error) === $reason)
                 ->each(fn (PipelineStep $step): bool => $step->forceFill([
                     'status' => PipelineStepStatus::Pending,
                     'error' => null,
@@ -375,6 +400,19 @@ final readonly class AudioProduction
         }
 
         return $ids;
+    }
+
+    /**
+     * Removes the queued markers of steps whose job could not be pushed (the queue refused it), so they can be
+     * queued again.
+     *
+     * @param  list<string>  $ids
+     */
+    private function unclaim(array $ids): void
+    {
+        foreach ($ids as $id) {
+            $this->markers->release($id);
+        }
     }
 
     private function scenePlan(AudioScript $script, ScriptScene $scene, bool $hasPrice): ScenePlan

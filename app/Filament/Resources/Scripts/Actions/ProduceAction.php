@@ -6,6 +6,7 @@ namespace App\Filament\Resources\Scripts\Actions;
 
 use App\Domain\Audio\ProductionBlocked;
 use App\Domain\Costs\UsdFormat;
+use App\Domain\Production\ProductionDispatchFailed;
 use App\Domain\Production\ProductionSummary;
 use App\Domain\Production\VideoProduction;
 use App\Filament\Resources\Videos\Support\VideoFigures;
@@ -15,15 +16,19 @@ use Closure;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\HtmlString;
 use Livewire\Component;
+use Throwable;
 
 /**
  * «Produzir» (decision 49, T14b): starts the long video (or the Short of a short script) of the selected revision —
  * its audio, captions, SEO, background track and scene images. Disabled, with the reasons as tooltip, while
  * {@see VideoProduction::blockers()} is not empty (voice, ElevenLabs, `GEMINI_API_KEY`, a Short missing from the
  * revision). The confirmation shows, per part, what will be sent and spent, and the total against the channel budget,
- * before anything is paid for.
+ * before anything is paid for. Every failure ends in a notification, never a 500 (T14d L6): when the queue refuses the
+ * jobs after the video was created ({@see ProductionDispatchFailed}), the page goes to the video so «Retomar» can
+ * queue them later.
  */
 final class ProduceAction
 {
@@ -73,6 +78,25 @@ final class ProduceAction
                     $video = app(VideoProduction::class)->start($selected);
                 } catch (ProductionBlocked $blocked) {
                     Notification::make()->danger()->title('Não foi possível produzir')->body(e($blocked->getMessage()))->send();
+
+                    return;
+                } catch (ProductionDispatchFailed $failed) {
+                    // The video exists (logged by the service): show it, so «Retomar» can queue its steps.
+                    Notification::make()->danger()->title('Vídeo criado, mas a fila não aceitou os jobs')
+                        ->body(e($failed->getMessage()))
+                        ->persistent()
+                        ->send();
+                    $livewire->redirect(VideoResource::getUrl('view', ['record' => $failed->video]));
+
+                    return;
+                } catch (Throwable $exception) {
+                    Log::error('«Produzir» falhou com um erro inesperado.', [
+                        'script_revision_id' => $selected->getKey(),
+                        'exception' => $exception,
+                    ]);
+                    Notification::make()->danger()->title('Não foi possível produzir')
+                        ->body('Erro inesperado (registrado no log). Confira a lista de vídeos antes de tentar de novo.')
+                        ->send();
 
                     return;
                 } finally {
