@@ -65,6 +65,32 @@ return [
 
     /*
     |--------------------------------------------------------------------------
+    | Background music (ElevenLabs Music)
+    |--------------------------------------------------------------------------
+    |
+    | One track per video from the script's `music` (decisions 74 and 80),
+    | looped with a crossfade in the mix. `music_v2_5` is always sent
+    | (`music_v1`, the API default, is deprecated on 2027-01-31).
+    | `length_ms` must be between 3 000 and 600 000. Music consumes the
+    | subscription's credits (about `credits_per_minute`, to be confirmed),
+    | recorded at the `music-credit` price and subject to the same quota as
+    | the voice (decision 60). `timeout` is the HTTP timeout of the compose
+    | call in seconds (composing takes longer than speech); the job runs on
+    | queue `music` of the `redis-long` connection, whose `retry_after` and
+    | Horizon timeout are sized for it (GenerateMusic::TIMEOUT_SECONDS).
+    |
+    */
+
+    'music' => [
+        'model_id' => 'music_v2_5',
+        'length_ms' => 150_000,
+        'credits_per_minute' => 900,
+        'output_format' => 'mp3_48000_192',
+        'timeout' => 300,
+    ],
+
+    /*
+    |--------------------------------------------------------------------------
     | Scene images (Gemini)
     |--------------------------------------------------------------------------
     |

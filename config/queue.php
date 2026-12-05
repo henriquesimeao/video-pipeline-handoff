@@ -76,6 +76,17 @@ return [
             'after_commit' => false,
         ],
 
+        // Long jobs (GenerateMusic, queue `music`: timeout 600 s, HTTP timeout 300 s). `retry_after` must exceed the
+        // job timeout and the music stale threshold (630 s), or a running job is handed out twice.
+        'redis-long' => [
+            'driver' => 'redis',
+            'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
+            'queue' => 'music',
+            'retry_after' => 660,
+            'block_for' => null,
+            'after_commit' => false,
+        ],
+
         'deferred' => [
             'driver' => 'deferred',
         ],

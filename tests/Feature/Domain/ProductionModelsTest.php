@@ -53,7 +53,7 @@ it('has exactly the columns of the data model', function (string $table, array $
     expect(Schema::getColumnListing($table))->toEqualCanonicalizing([...$columns, 'id', 'created_at', 'updated_at']);
 })->with([
     'videos' => ['videos', [
-        'script_revision_id', 'kind', 'short_key', 'renderer', 'status', 'duration_ms', 'youtube_video_id', 'published_at',
+        'script_revision_id', 'kind', 'short_key', 'renderer', 'status', 'duration_ms', 'youtube_video_id', 'seo', 'published_at',
     ]],
     'pipeline_steps' => ['pipeline_steps', [
         'video_id', 'step', 'scene_key', 'status', 'attempts', 'estimated_cost_usd', 'error', 'started_at', 'finished_at',
