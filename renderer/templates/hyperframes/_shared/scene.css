@@ -1,0 +1,86 @@
+/*
+ * Shared styles of the HyperFrames scene templates (T14a). Copied next to each scene's index.html as
+ * `_shared/scene.css`. Brand values arrive as CSS custom properties set on #root by `_shared/scene.js`.
+ * A scene is one shot: its layers are static (no data-start, so HyperFrames shows them for the whole
+ * composition) and absolutely positioned; animated elements start hidden (opacity 0) and only the GSAP
+ * timeline shows them.
+ */
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { overflow: hidden; background: #000; }
+
+#root {
+  --color-primary: #1e40af;
+  --color-background: #0f172a;
+  --color-background-rgb: 15, 23, 42;
+  --color-text: #f8fafc;
+  --font-heading: Inter, "Noto Sans", sans-serif;
+  --font-body: Inter, "Noto Sans", sans-serif;
+  /* Safe area: 5 % of each side. */
+  --safe-x: 96px;
+  --safe-y: 54px;
+  position: relative;
+  overflow: hidden;
+  background: var(--color-background);
+  color: var(--color-text);
+  font-family: var(--font-body);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+}
+
+.layer { position: absolute; }
+.full { left: 0; top: 0; width: 100%; height: 100%; }
+.backdrop { background: var(--color-background); }
+.heading { font-family: var(--font-heading); }
+
+/* Corner logo (optional): top right, inside the safe area. */
+.corner-logo {
+  top: var(--safe-y);
+  right: var(--safe-x);
+  height: 72px;
+  width: 240px;
+  object-fit: contain;
+  object-position: right center;
+  opacity: 0;
+}
+
+/* Section kicker (optional): small uppercase label in the brand colour. */
+.kicker {
+  font-family: var(--font-body);
+  font-size: 30px;
+  line-height: 40px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-text);
+  opacity: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* on_screen_text: lower third, bottom left inside the safe area, at most two lines. */
+.lower-third {
+  left: var(--safe-x);
+  bottom: 120px;
+  max-width: 1400px;
+  padding: 22px 36px 24px 32px;
+  border-left: 10px solid var(--color-primary);
+  border-radius: 6px;
+  background: rgba(var(--color-background-rgb), 0.86);
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  color: var(--color-text);
+  font-family: var(--font-body);
+  font-size: 44px;
+  line-height: 1.25;
+  font-weight: 600;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  opacity: 0;
+}
+.lower-third.is-long { font-size: 38px; }
+
+/* Fade from / to black at the scene edges (decision 90); always on top. */
+.fade { left: 0; top: 0; width: 100%; height: 100%; background: #000; opacity: 0; z-index: 100; pointer-events: none; }

@@ -1,5 +1,6 @@
 import { createServer } from 'node:http';
 import { createHandler } from './app.mjs';
+import { Assembler } from './assembler.mjs';
 import { HyperFrames } from './hyperframes.mjs';
 import { MediaPaths, SERVICE_DIR, STAGING_DIR } from './paths.mjs';
 import { RenderQueue } from './queue.mjs';
@@ -14,11 +15,12 @@ export async function createService(config) {
   const paths = await MediaPaths.create(config.mediaRoot);
 
   const hyperframes = new HyperFrames({ paths, config });
+  const assembler = new Assembler({ paths, config, assertFreeSpace: () => hyperframes.assertFreeSpace() });
   const queue = new RenderQueue({
     serviceDir: paths.reservedPath(SERVICE_DIR),
     stagingDir: paths.reservedPath(STAGING_DIR),
     concurrency: config.concurrency,
-    run: (request, hooks) => hyperframes.render(request, hooks),
+    run: (request, hooks) => (request.kind === 'assembly' ? assembler.assemble(request, hooks) : hyperframes.render(request, hooks)),
   });
   const interrupted = await queue.recover();
 
@@ -26,6 +28,7 @@ export async function createService(config) {
     token: config.token,
     queue,
     hyperframes,
+    assembler,
     defaults: { workers: config.workers },
     snapshotConcurrency: config.snapshotConcurrency ?? 1,
   });
@@ -38,6 +41,7 @@ export async function createService(config) {
     server,
     queue,
     hyperframes,
+    assembler,
     interrupted,
     /**
      * Stops accepting connections first, then cancels snapshots and drains the queue (running renders are

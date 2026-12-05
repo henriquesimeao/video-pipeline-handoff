@@ -1,0 +1,69 @@
+<!doctype html>
+<!--
+  image_motion (T14a; decisions 76, 77): one image (ai_image, stock, ai_video scenes) with a slow Ken Burns
+  move over the whole scene, cover-fit, no letterbox. Scene folder: this file, _shared/, media/.
+  The root data-duration is the scene length and the only data-duration in the file (README, "Scene folder").
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"duration_s","type":"number","label":"Scene length (s)","default":5},
+  {"id":"fade_in_ms","type":"number","label":"Fade in (ms)","default":300},
+  {"id":"fade_out_ms","type":"number","label":"Fade out (ms)","default":300},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"font_body","type":"string","label":"Body font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""},
+  {"id":"section","type":"string","label":"Section","default":""},
+  {"id":"on_screen_text","type":"string","label":"On-screen text","default":""},
+  {"id":"image","type":"string","label":"Image (media/...)","default":""},
+  {"id":"motion","type":"string","label":"Motion: zoom_in, zoom_out, pan_left, pan_right","default":"zoom_in"}
+]'>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="_shared/scene.css">
+  <style>
+    html, body, #root { width: 1920px; height: 1080px; }
+    #image { object-fit: cover; object-position: center; transform-origin: 50% 50%; opacity: 0; }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="image_motion" data-width="1920" data-height="1080" data-duration="5">
+    <img id="image" class="layer full" alt="">
+    <img id="logo" class="layer corner-logo" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+    <div id="lower-third" class="layer lower-third"></div>
+    <div id="fade" class="layer fade"></div>
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      var motion = kit.choice(vars.motion, ['zoom_in', 'zoom_out', 'pan_left', 'pan_right'], 'zoom_in');
+
+      kit.brand(kit.byId('root'), scene);
+      kit.image(kit.byId('logo'), scene.logo, 0.92);
+      var tl = kit.timeline(scene);
+
+      var image = kit.byId('image');
+      if (kit.image(image, kit.media(vars.image))) {
+        // Scale >= 1 keeps the cover fit; pans move 4 % of the width inside the 6 % margin that scale 1.12 gives.
+        var moves = {
+          zoom_in: [{ scale: 1, xPercent: 0 }, { scale: 1.12, xPercent: 0 }],
+          zoom_out: [{ scale: 1.12, xPercent: 0 }, { scale: 1, xPercent: 0 }],
+          pan_left: [{ scale: 1.12, xPercent: 4 }, { scale: 1.12, xPercent: -4 }],
+          pan_right: [{ scale: 1.12, xPercent: -4 }, { scale: 1.12, xPercent: 4 }]
+        }[motion];
+        tl.fromTo(image, moves[0], Object.assign({ duration: scene.duration, ease: 'none' }, moves[1]), 0);
+      }
+
+      kit.lowerThird(tl, scene);
+      kit.finish(tl, scene);
+      window.__timelines = window.__timelines || {};
+      window.__timelines['image_motion'] = tl;
+    })();
+  </script>
+</body>
+</html>

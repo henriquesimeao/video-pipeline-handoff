@@ -1,0 +1,117 @@
+<!doctype html>
+<!--
+  labeled_diagram (T14a; decision 89): an AI technical illustration (no text in it) on the left with a gentle
+  zoom; on the right the section, the title (the humanised `diagram` param) and a highlight chip (the humanised
+  `highlight` param). Scene folder: this file, _shared/, media/.
+  The root data-duration is the scene length and the only data-duration in the file (README, "Scene folder").
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"duration_s","type":"number","label":"Scene length (s)","default":5},
+  {"id":"fade_in_ms","type":"number","label":"Fade in (ms)","default":300},
+  {"id":"fade_out_ms","type":"number","label":"Fade out (ms)","default":300},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"font_body","type":"string","label":"Body font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""},
+  {"id":"section","type":"string","label":"Section","default":""},
+  {"id":"on_screen_text","type":"string","label":"On-screen text","default":""},
+  {"id":"image","type":"string","label":"Illustration (media/...)","default":""},
+  {"id":"title","type":"string","label":"Title (humanised diagram)","default":""},
+  {"id":"highlight_label","type":"string","label":"Highlight (humanised highlight)","default":""}
+]'>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="_shared/scene.css">
+  <style>
+    html, body, #root { width: 1920px; height: 1080px; }
+    #panel {
+      left: var(--safe-x); top: 135px; width: 1040px; height: 810px; border-radius: 28px; overflow: hidden;
+      background: rgba(255, 255, 255, 0.04); box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45); opacity: 0;
+    }
+    #panel img { display: block; width: 100%; height: 100%; object-fit: cover; object-position: center; transform-origin: 50% 50%; }
+    #column {
+      left: 1216px; top: 135px; width: 608px; height: 810px;
+      display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 32px;
+    }
+    #column > * { position: relative; }
+    #accent { width: 120px; height: 10px; border-radius: 5px; background: var(--color-primary); transform-origin: 0 50%; transform: scaleX(0); }
+    #kicker { max-width: 608px; }
+    #title {
+      width: 608px; max-height: 348px;
+      font-size: 76px; line-height: 87px; font-weight: 800; letter-spacing: -0.01em;
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden;
+      overflow-wrap: anywhere; opacity: 0;
+    }
+    #title.is-long { font-size: 60px; line-height: 70px; max-height: 280px; }
+    #chip {
+      margin-top: 16px; max-width: 608px; padding: 18px 32px 18px 28px; border-radius: 999px;
+      background: var(--color-primary); color: var(--color-text);
+      font-size: 40px; line-height: 50px; font-weight: 700;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0;
+    }
+    #chip:empty, #title:empty, #kicker:empty { display: none; }
+    #chip::before { content: ""; display: inline-block; width: 18px; height: 18px; margin-right: 18px; border-radius: 50%; background: var(--color-text); vertical-align: 4px; }
+    #lower-third { max-width: 1040px; }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="labeled_diagram" data-width="1920" data-height="1080" data-duration="5">
+    <picture id="panel" class="layer"><img id="image" alt=""></picture>
+    <div id="column" class="layer">
+      <div id="kicker" class="kicker"></div>
+      <div id="accent"></div>
+      <div id="title" class="heading"></div>
+      <div id="chip"></div>
+    </div>
+    <img id="logo" class="layer corner-logo" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+    <div id="lower-third" class="layer lower-third"></div>
+    <div id="fade" class="layer fade"></div>
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      var title = kit.text(vars.title, 80);
+      var highlight = kit.text(vars.highlight_label, 40);
+
+      kit.brand(kit.byId('root'), scene);
+      kit.image(kit.byId('logo'), scene.logo, 0.92);
+      var tl = kit.timeline(scene);
+
+      var start = kit.span(scene, 0.05).start;
+      var rest = Math.max(0.01, kit.span(scene, 0.05).end - start);
+      var beat = Math.min(0.35, rest * 0.1);
+
+      tl.fromTo('#panel', { opacity: 0, x: -40 }, { opacity: 1, x: 0, duration: beat * 2, ease: 'power2.out' }, start);
+      if (kit.image(kit.byId('image'), kit.media(vars.image))) {
+        tl.fromTo('#image', { scale: 1 }, { scale: 1.08, duration: scene.duration, ease: 'none' }, 0);
+      }
+
+      tl.fromTo('#accent', { scaleX: 0 }, { scaleX: 1, duration: beat * 1.5, ease: 'power2.out' }, start + beat);
+      if (title !== '') {
+        var titleElement = kit.byId('title');
+        if (kit.graphemes(title).length > 32) {
+          titleElement.classList.add('is-long');
+        }
+        kit.setText(titleElement, title);
+        tl.fromTo(titleElement, { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: beat * 2, ease: 'power3.out' }, start + beat);
+      }
+      if (highlight !== '') {
+        kit.setText(kit.byId('chip'), highlight);
+        tl.fromTo('#chip', { opacity: 0, scale: 0.85, transformOrigin: '0% 50%' }, { opacity: 1, scale: 1, duration: beat * 1.6, ease: 'back.out(1.8)' }, start + beat * 3);
+      }
+
+      kit.kicker(tl, scene, 0.05);
+      kit.lowerThird(tl, scene);
+      kit.finish(tl, scene);
+      window.__timelines = window.__timelines || {};
+      window.__timelines['labeled_diagram'] = tl;
+    })();
+  </script>
+</body>
+</html>

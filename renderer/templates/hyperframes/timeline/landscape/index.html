@@ -1,0 +1,127 @@
+<!doctype html>
+<!--
+  timeline (T14a; params `year`, `label` of the seeded params_schema): a big year and its label over a timeline
+  bar that fills up to a marker, in the brand colours. Scene folder: this file, _shared/, media/.
+  The root data-duration is the scene length and the only data-duration in the file (README, "Scene folder").
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"duration_s","type":"number","label":"Scene length (s)","default":5},
+  {"id":"fade_in_ms","type":"number","label":"Fade in (ms)","default":300},
+  {"id":"fade_out_ms","type":"number","label":"Fade out (ms)","default":300},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"font_body","type":"string","label":"Body font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""},
+  {"id":"section","type":"string","label":"Section","default":""},
+  {"id":"on_screen_text","type":"string","label":"On-screen text","default":""},
+  {"id":"year","type":"string","label":"Year (1-20 characters)","default":""},
+  {"id":"label","type":"string","label":"Label (1-120 characters)","default":""}
+]'>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="_shared/scene.css">
+  <style>
+    html, body, #root { width: 1920px; height: 1080px; }
+    #glow {
+      left: -240px; top: -300px; width: 1400px; height: 1400px; border-radius: 50%;
+      background: radial-gradient(circle, var(--color-primary) 0%, rgba(0, 0, 0, 0) 68%);
+      opacity: 0;
+    }
+    #kicker { left: var(--safe-x); top: var(--safe-y); max-width: 1300px; }
+    #year {
+      left: var(--safe-x); top: 250px; width: 1728px; height: 300px;
+      font-size: 240px; line-height: 300px; font-weight: 800; letter-spacing: -0.02em;
+      text-align: center; white-space: nowrap; overflow: hidden; opacity: 0;
+    }
+    #year.size-m { font-size: 180px; }
+    #year.size-s { font-size: 136px; }
+    #year.size-xs { font-size: 104px; }
+    #track { left: var(--safe-x); top: 646px; width: 1728px; height: 8px; border-radius: 4px; background: var(--color-text); opacity: 0; }
+    #progress {
+      left: var(--safe-x); top: 643px; width: 1728px; height: 14px; border-radius: 7px;
+      background: var(--color-primary); transform-origin: 0 50%; transform: scaleX(0);
+      box-shadow: 0 0 24px rgba(0, 0, 0, 0.25);
+    }
+    #marker {
+      left: 924px; top: 614px; width: 72px; height: 72px; border-radius: 50%;
+      background: var(--color-background); border: 14px solid var(--color-primary);
+      box-shadow: 0 0 0 10px rgba(var(--color-background-rgb), 0.6); opacity: 0;
+    }
+    #label {
+      left: 260px; top: 740px; width: 1400px; max-height: 176px;
+      font-size: 64px; line-height: 88px; font-weight: 600; text-align: center;
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+      overflow-wrap: anywhere; opacity: 0;
+    }
+    #label.is-long { font-size: 52px; line-height: 72px; max-height: 144px; }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="timeline" data-width="1920" data-height="1080" data-duration="5">
+    <div id="glow" class="layer"></div>
+    <div id="kicker" class="layer kicker"></div>
+    <div id="year" class="layer heading"></div>
+    <div id="track" class="layer"></div>
+    <div id="progress" class="layer"></div>
+    <div id="marker" class="layer"></div>
+    <div id="label" class="layer"></div>
+    <img id="logo" class="layer corner-logo" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+    <div id="lower-third" class="layer lower-third"></div>
+    <div id="fade" class="layer fade"></div>
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      var year = kit.text(vars.year, 20);
+      var label = kit.text(vars.label, 120);
+
+      kit.brand(kit.byId('root'), scene);
+      kit.image(kit.byId('logo'), scene.logo, 0.92);
+      var tl = kit.timeline(scene);
+
+      var span = kit.span(scene, 0.1);
+      var start = span.start;
+      var rest = Math.max(0.01, span.end - start);
+      // Entrance beats, compressed for short scenes (never past 40 % of the time left).
+      var beat = Math.min(0.35, rest * 0.1);
+
+      tl.fromTo('#glow', { opacity: 0, x: 0 }, { opacity: 0.35, x: 160, duration: scene.duration, ease: 'none' }, 0);
+      tl.fromTo('#track', { opacity: 0 }, { opacity: 0.22, duration: beat * 1.2, ease: 'power1.out' }, start);
+      // The bar fills to the marker in the middle, then keeps creeping right until the end of the scene.
+      tl.fromTo('#progress', { scaleX: 0 }, { scaleX: 0.5, duration: beat * 3, ease: 'power2.out' }, start);
+      tl.to('#progress', { scaleX: 0.62, duration: Math.max(0.01, scene.duration - start - beat * 3), ease: 'none' }, start + beat * 3);
+      tl.fromTo('#marker', { opacity: 0, scale: 0.3 }, { opacity: 1, scale: 1, duration: beat * 1.4, ease: 'back.out(2)' }, start + beat * 2.4);
+
+      var yearElement = kit.byId('year');
+      if (year !== '') {
+        var length = kit.graphemes(year).length;
+        yearElement.classList.add(length <= 6 ? 'size-l' : length <= 10 ? 'size-m' : length <= 14 ? 'size-s' : 'size-xs');
+        kit.setText(yearElement, year);
+        tl.fromTo(yearElement, { opacity: 0, y: 50 }, { opacity: 1, y: 0, duration: beat * 2, ease: 'power3.out' }, start + beat);
+        tl.fromTo(yearElement, { scale: 1 }, { scale: 1.04, duration: Math.max(0.01, scene.duration - start - beat * 3), ease: 'none' }, start + beat * 3);
+      }
+
+      var labelElement = kit.byId('label');
+      if (label !== '') {
+        if (kit.graphemes(label).length > 60) {
+          labelElement.classList.add('is-long');
+        }
+        kit.setText(labelElement, label);
+        tl.fromTo(labelElement, { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: beat * 2, ease: 'power2.out' }, start + beat * 3);
+      }
+
+      kit.kicker(tl, scene, 0.1);
+      kit.lowerThird(tl, scene);
+      kit.finish(tl, scene);
+      window.__timelines = window.__timelines || {};
+      window.__timelines['timeline'] = tl;
+    })();
+  </script>
+</body>
+</html>

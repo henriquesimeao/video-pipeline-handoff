@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseRenderRequest, parseSnapshotRequest, validId } from './args.mjs';
+import { parseAssemblyRequest } from './assembly.mjs';
 import { HttpError } from './errors.mjs';
 import { Slots } from './hyperframes.mjs';
 
@@ -126,15 +127,18 @@ export function readJson(req) {
  *   is missing
  * - `POST /renders` → 202 with the new job's status; 200 with the current status when the id is known
  * - `GET /renders/{id}` → status, 404 when unknown
+ * - `POST /assemblies` → 202 / 200 like `/renders` (final mix and encode of a long video, see assembler.mjs)
+ * - `GET /assemblies/{id}` → status (with `loudness` and `video` when done), 404 when unknown
+ *   (renders and assemblies share one id space and one queue; an id of the other kind is 409 on submit, 404 on GET)
  * - `POST /snapshots` → 200 `{paths: [...]}` (synchronous); 503 + `Retry-After` when SNAPSHOT_CONCURRENCY
  *   snapshots already run; the snapshot is cancelled (its processes killed) when the client disconnects
  *
  * Anything else is 404 (there is no generic FFmpeg endpoint), a known path with another method is 405.
  * The returned handler has `abortSnapshots()` (used on shutdown).
  *
- * @param {{token: string, queue: import('./queue.mjs').RenderQueue, hyperframes: import('./hyperframes.mjs').HyperFrames, defaults: {workers: number}, snapshotConcurrency?: number}} deps
+ * @param {{token: string, queue: import('./queue.mjs').RenderQueue, hyperframes: import('./hyperframes.mjs').HyperFrames, assembler: import('./assembler.mjs').Assembler, defaults: {workers: number}, snapshotConcurrency?: number}} deps
  */
-export function createHandler({ token, queue, hyperframes, defaults, snapshotConcurrency = 1 }) {
+export function createHandler({ token, queue, hyperframes, assembler, defaults, snapshotConcurrency = 1 }) {
   const snapshotSlots = new Slots(snapshotConcurrency);
   /** @type {Set<AbortController>} */
   const activeSnapshots = new Set();
@@ -142,7 +146,9 @@ export function createHandler({ token, queue, hyperframes, defaults, snapshotCon
   const routes = [
     { pattern: /^\/health$/, methods: { GET: health }, open: true },
     { pattern: /^\/renders$/, methods: { POST: submitRender } },
-    { pattern: /^\/renders\/([^/]+)$/, methods: { GET: renderStatus } },
+    { pattern: /^\/renders\/([^/]+)$/, methods: { GET: (req, res, params) => jobStatus(res, params, 'render', 'unknown render id') } },
+    { pattern: /^\/assemblies$/, methods: { POST: submitAssembly } },
+    { pattern: /^\/assemblies\/([^/]+)$/, methods: { GET: (req, res, params) => jobStatus(res, params, 'assembly', 'unknown assembly id') } },
     { pattern: /^\/snapshots$/, methods: { POST: snapshot } },
   ];
 
@@ -153,12 +159,18 @@ export function createHandler({ token, queue, hyperframes, defaults, snapshotCon
   }
 
   async function submitRender(req, res) {
-    const request = parseRenderRequest(await readJson(req), defaults);
+    const request = { ...parseRenderRequest(await readJson(req), defaults), kind: 'render' };
     const { created, status } = await queue.submit(request, (job) => hyperframes.validateRender(job));
     send(res, created ? 202 : 200, status);
   }
 
-  async function renderStatus(_req, res, [rawId]) {
+  async function submitAssembly(req, res) {
+    const request = parseAssemblyRequest(await readJson(req));
+    const { created, status } = await queue.submit(request, (job) => assembler.validate(job));
+    send(res, created ? 202 : 200, status);
+  }
+
+  async function jobStatus(res, [rawId], kind, unknown) {
     let id;
     try {
       id = decodeURIComponent(rawId);
@@ -166,11 +178,11 @@ export function createHandler({ token, queue, hyperframes, defaults, snapshotCon
       id = '';
     }
     if (!validId(id)) {
-      throw new HttpError(404, 'not_found', 'unknown render id');
+      throw new HttpError(404, 'not_found', unknown);
     }
-    const status = await queue.get(id);
+    const status = await queue.get(id, kind);
     if (!status) {
-      throw new HttpError(404, 'not_found', 'unknown render id');
+      throw new HttpError(404, 'not_found', unknown);
     }
     send(res, 200, status);
   }
