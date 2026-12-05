@@ -17,7 +17,6 @@ use App\Rules\UniqueIncludingTrashed;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
-use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
@@ -138,16 +137,12 @@ final class ChannelForm
                         self::budgetInput('budget_short_usd', 'Orçamento por Short'),
                     ]),
                 Section::make('Áudio')
-                    ->description('Pausas da narração completa (decisão 55) e legenda queimada no vídeo longo (decisão 54). Gravadas em «style.audio».')
-                    ->columns(3)
+                    ->description('Pausas da narração completa (decisão 55), gravadas em «style.audio». As legendas vão só como arquivo SRT para o YouTube, nunca queimadas no vídeo (decisão 82).')
+                    ->columns(2)
                     ->columnSpanFull()
                     ->schema([
                         self::pauseInput('pause_between_scenes_ms', 'Pausa entre cenas', ChannelAudioStyle::DEFAULT_PAUSE_BETWEEN_SCENES_MS),
                         self::pauseInput('pause_section_change_ms', 'Pausa na troca de seção', ChannelAudioStyle::DEFAULT_PAUSE_SECTION_CHANGE_MS),
-                        Toggle::make(self::AUDIO_STATE.'.burn_captions_long')
-                            ->label('Queimar legendas no vídeo longo')
-                            ->default(ChannelAudioStyle::DEFAULT_BURN_CAPTIONS_LONG)
-                            ->inline(false),
                     ]),
                 Section::make('Conteúdo')
                     ->columnSpanFull()
@@ -275,7 +270,7 @@ final class ChannelForm
     /**
      * State of the «Áudio» section for an existing channel (defaults for missing or invalid values).
      *
-     * @return array{pause_between_scenes_ms: int, pause_section_change_ms: int, burn_captions_long: bool}
+     * @return array{pause_between_scenes_ms: int, pause_section_change_ms: int}
      */
     public static function audioState(Channel $channel): array
     {
@@ -284,7 +279,6 @@ final class ChannelForm
         return [
             'pause_between_scenes_ms' => $style->pauseBetweenScenesMs,
             'pause_section_change_ms' => $style->pauseSectionChangeMs,
-            'burn_captions_long' => $style->burnCaptionsLong,
         ];
     }
 
@@ -305,7 +299,6 @@ final class ChannelForm
 
         $audio->pause_between_scenes_ms = (int) ($fields['pause_between_scenes_ms'] ?? ChannelAudioStyle::DEFAULT_PAUSE_BETWEEN_SCENES_MS);
         $audio->pause_section_change_ms = (int) ($fields['pause_section_change_ms'] ?? ChannelAudioStyle::DEFAULT_PAUSE_SECTION_CHANGE_MS);
-        $audio->burn_captions_long = (bool) ($fields['burn_captions_long'] ?? ChannelAudioStyle::DEFAULT_BURN_CAPTIONS_LONG);
 
         $style->audio = $audio;
         $data['style'] = $style;

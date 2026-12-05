@@ -19,6 +19,7 @@ use App\Domain\Audio\ScriptScene;
 use App\Domain\Audio\ScriptScenes;
 use App\Domain\Audio\Wav;
 use App\Domain\Captions\SceneAlignmentFile;
+use App\Domain\Production\VideoProduction;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -58,6 +59,11 @@ beforeEach(function (): void {
 function fixes(): AudioProduction
 {
     return app(AudioProduction::class);
+}
+
+function gates(): VideoProduction
+{
+    return app(VideoProduction::class);
 }
 
 function fixStep(Video $video, string $sceneKey): PipelineStep
@@ -260,14 +266,14 @@ describe('M3 — «Retomar» without approval', function (): void {
         $video = fixes()->start($revision)->refresh();
         expect($video->status)->toBe(VideoStatus::PausedBudget);
 
-        $refused = fixes()->resumeWithoutApproval($video);
+        $refused = gates()->resumeWithoutApproval($video);
         expect($refused->resumed)->toBeFalse()
             ->and($refused->reasons[0])->toStartWith('O orçamento ainda não cobre o previsto')
             ->and($refused->reasons[0])->toContain('«Aprovar novo teto»')
             ->and(fixStatuses($video))->each->toBe(PipelineStepStatus::Paused);
 
         Channel::query()->findOrFail($video->resolveChannel()->getKey())->update(['budget_long_usd' => '20.00']);
-        $attempt = fixes()->resumeWithoutApproval($video->refresh());
+        $attempt = gates()->resumeWithoutApproval($video->refresh());
 
         expect($attempt->resumed)->toBeTrue()
             ->and($attempt->queued)->toBe(6)
@@ -281,7 +287,7 @@ describe('M3 — «Retomar» without approval', function (): void {
         $video = fixes()->start(AudioFakes::revision())->refresh();
         expect(PauseReason::of(fixStep($video, 's001')->error))->toBe(PauseReason::Quota);
 
-        $refused = fixes()->resumeWithoutApproval($video);
+        $refused = gates()->resumeWithoutApproval($video);
         expect($refused->resumed)->toBeFalse()
             ->and($refused->reasons)->toHaveCount(1)
             ->and($refused->reasons[0])->toContain('«Liberar créditos extras»');
@@ -289,7 +295,7 @@ describe('M3 — «Retomar» without approval', function (): void {
         AudioFakes::fakeApi(subscription: fn (): mixed => Http::response(AudioFakes::subscription(used: 0)));
         app(ElevenLabsAccount::class)->forget();
 
-        expect(fixes()->resumeWithoutApproval($video)->resumed)->toBeTrue()
+        expect(gates()->resumeWithoutApproval($video)->resumed)->toBeTrue()
             ->and(fixStatuses($video))->each->toBe(PipelineStepStatus::Done)
             ->and(ProviderQuotaApproval::query()->count())->toBe(0);
     });
@@ -298,7 +304,7 @@ describe('M3 — «Retomar» without approval', function (): void {
         AudioFakes::fakeApi(subscription: fn (): mixed => Http::response(AudioFakes::subscription(used: 599_950, resetUnix: null)));
         $video = fixes()->start(AudioFakes::revision());
 
-        $attempt = fixes()->resumeWithoutApproval($video);
+        $attempt = gates()->resumeWithoutApproval($video);
 
         expect($attempt->resumed)->toBeFalse()
             ->and($attempt->reasons[0])->toContain('o plano não informa a data de renovação do ciclo')
@@ -307,22 +313,22 @@ describe('M3 — «Retomar» without approval', function (): void {
 
     it('says so when nothing is paused', function (): void {
         Bus::fake();
-        $attempt = fixes()->resumeWithoutApproval(fixes()->start(AudioFakes::revision()));
+        $attempt = gates()->resumeWithoutApproval(fixes()->start(AudioFakes::revision()));
 
         expect($attempt->resumed)->toBeFalse()
-            ->and($attempt->reasons)->toBe(['Nenhuma cena deste vídeo está pausada.']);
+            ->and($attempt->reasons)->toBe(['Nenhuma etapa deste vídeo está pausada.']);
     });
 });
 
 describe('M4 — approvals are serialised and checked again', function (): void {
     it('writes nothing on a second budget approval', function (): void {
         $video = fixes()->start(AudioFakes::revision(channel: ['budget_long_usd' => '0.05']));
-        $limit = fixes()->suggestedLimit($video);
+        $limit = gates()->suggestedLimit($video);
         $user = User::factory()->create();
 
-        fixes()->approveBudget($video, $limit, $user);
+        gates()->approveBudget($video, $limit, $user);
 
-        expect(fn () => fixes()->approveBudget($video, $limit, $user))->toThrow(ApprovalNotNeeded::class, 'Já aprovado')
+        expect(fn () => gates()->approveBudget($video, $limit, $user))->toThrow(ApprovalNotNeeded::class, 'Já aprovado')
             ->and(BudgetApproval::query()->count())->toBe(1);
     });
 
@@ -340,13 +346,13 @@ describe('M4 — approvals are serialised and checked again', function (): void 
         $generous = 1_000_000;
 
         // Generous enough for both videos; the first approval is written once.
-        fixes()->approveQuota($first, $generous, $user);
+        gates()->approveQuota($first, $generous, $user);
 
-        expect(fn () => fixes()->approveQuota($first, $generous, $user))->toThrow(ApprovalNotNeeded::class, 'nenhuma cena deste vídeo está pausada pela cota')
+        expect(fn () => gates()->approveQuota($first, $generous, $user))->toThrow(ApprovalNotNeeded::class, 'nenhuma etapa deste vídeo está pausada pela cota')
             ->and(ProviderQuotaApproval::query()->count())->toBe(1);
 
         try {
-            fixes()->approveQuota($second, $generous, $user);
+            gates()->approveQuota($second, $generous, $user);
             $this->fail('Expected ApprovalNotNeeded.');
         } catch (ApprovalNotNeeded $covered) {
             expect($covered->resumed)->toBeTrue();

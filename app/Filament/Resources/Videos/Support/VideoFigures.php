@@ -6,12 +6,14 @@ namespace App\Filament\Resources\Videos\Support;
 
 use App\Domain\Costs\CostMath;
 use App\Domain\Costs\UsdFormat;
+use App\Domain\Seo\SeoLimits;
 use App\Enums\AssetType;
+use App\Http\Controllers\AssetMediaController;
 use App\Models\Asset;
 use App\Models\Video;
 
 /**
- * Display helpers of the video pages: durations, cost sums and the `<audio>` player.
+ * Display helpers of the video pages: durations, cost sums, the `<audio>` player and the image preview.
  */
 final class VideoFigures
 {
@@ -38,22 +40,73 @@ final class VideoFigures
     }
 
     /**
-     * Player for an audio asset streamed through the authenticated media route (never a disk path).
+     * Player for an audio or music asset streamed through the authenticated media route (never a disk path).
      */
     public static function player(?Asset $asset): ?string
     {
-        if ($asset === null || $asset->type !== AssetType::Audio) {
+        if ($asset === null || ! in_array($asset->type, [AssetType::Audio, AssetType::Music], true)) {
             return null;
         }
 
         return sprintf(
             '<audio controls preload="none" style="max-width: 18rem; height: 2rem" src="%s"></audio>',
-            e(route('filament.admin.media.asset', ['asset' => $asset->getKey()])),
+            e(AssetMediaController::url($asset)),
+        );
+    }
+
+    /**
+     * Preview of a scene image asset through the authenticated media route (never a disk path), linking to the full
+     * image in a new tab.
+     */
+    public static function image(?Asset $asset): ?string
+    {
+        if ($asset === null || $asset->type !== AssetType::Visual || ! AssetMediaController::serves($asset)) {
+            return null;
+        }
+
+        $url = e(AssetMediaController::url($asset));
+
+        return sprintf(
+            '<a href="%s" target="_blank" rel="noopener noreferrer"><img src="%s" alt="%s" loading="lazy" '
+            .'style="max-width: 10rem; max-height: 6rem; border-radius: 0.25rem"></a>',
+            $url,
+            $url,
+            e('Imagem da cena '.($asset->scene_key ?? '')),
         );
     }
 
     public static function scriptTitle(Video $video): ?string
     {
         return $video->scriptRevision?->script?->title;
+    }
+
+    /**
+     * SEO counters as YouTube counts them ({@see SeoLimits}): title in characters.
+     */
+    public static function titleCounter(string $title): string
+    {
+        return sprintf('%s / %s caracteres', UsdFormat::credits(mb_strlen($title)), UsdFormat::credits(SeoLimits::MAX_TITLE_CHARACTERS));
+    }
+
+    /**
+     * Description in UTF-8 bytes (an accented letter counts 2).
+     */
+    public static function descriptionCounter(string $description): string
+    {
+        return sprintf('%s / %s bytes (UTF-8)', UsdFormat::credits(strlen($description)), UsdFormat::credits(SeoLimits::MAX_DESCRIPTION_BYTES));
+    }
+
+    /**
+     * Tags in YouTube's count: + 2 per tag with a space (quotes) and + 1 per comma between tags.
+     *
+     * @param  list<string>  $tags
+     */
+    public static function tagsCounter(array $tags): string
+    {
+        return sprintf(
+            '%s / %s caracteres (contagem do YouTube: aspas nas tags com espaço e vírgulas)',
+            UsdFormat::credits(SeoLimits::tagsLength($tags)),
+            UsdFormat::credits(SeoLimits::MAX_TAGS_CHARACTERS),
+        );
     }
 }

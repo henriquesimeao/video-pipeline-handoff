@@ -13,6 +13,8 @@ use App\Exceptions\MissingPriceException;
 use App\Jobs\Music\GenerateMusic;
 use App\Models\PipelineStep;
 use App\Models\Video;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -22,7 +24,10 @@ use InvalidArgumentException;
  * the mix (T14).
  *
  * Steps are never deleted and recreated (assets, ledger rows and approvals point to them): starting again returns
- * the existing step, and resuming or retrying resets its status.
+ * the existing step, and resuming, retrying or redoing resets its status.
+ *
+ * {@see GenerateMusic} is unique per step: a dispatch made while its unique lock is held would be dropped silently,
+ * so «Refazer trilha» and «Tentar de novo» check the lock first and report `false` («já está na fila») instead.
  */
 final readonly class MusicProduction
 {
@@ -32,10 +37,10 @@ final readonly class MusicProduction
     ) {}
 
     /**
-     * Estimate in USD of the video's track: 0 when an earlier video of the channel has it (reuse), null without a
-     * usable `music-credit` price or when the revision has no `music`.
+     * What «Produzir» will do for the video's track; null when the revision has no `music` (no track, no cost:
+     * decision 83). The video may be unsaved (the plan shown before creating it).
      */
-    public function estimate(Video $video): ?string
+    public function plan(Video $video): ?MusicPlan
     {
         $track = MusicTrack::for($video);
 
@@ -43,17 +48,33 @@ final readonly class MusicProduction
             return null;
         }
 
-        if ($this->assets->findReusable($track->inputHash(), $track->channel, $video) !== null) {
-            return CostMath::amount('0');
-        }
+        $reused = $this->assets->findReusable($track->inputHash(), $track->channel, $video->exists ? $video : null) !== null;
 
-        try {
-            return $this->estimator->estimate(
-                MusicGenerator::PROVIDER, MusicGenerator::SKU, $track->credits(), expectedBase: MusicGenerator::UNIT_BASE,
-            );
-        } catch (MissingPriceException|InvalidArgumentException) {
-            return null;
-        }
+        return new MusicPlan(
+            lengthMs: $track->settings->lengthMs,
+            credits: $reused ? 0 : $track->credits(),
+            reused: $reused,
+            estimatedCostUsd: $reused ? CostMath::amount('0') : $this->estimateCredits($track->credits()),
+        );
+    }
+
+    /**
+     * Estimate in USD of the video's track: 0 when an earlier video of the channel has it (reuse), null without a
+     * usable `music-credit` price or when the revision has no `music`.
+     */
+    public function estimate(Video $video): ?string
+    {
+        return $this->plan($video)?->estimatedCostUsd;
+    }
+
+    /**
+     * Estimate of generating the step's track again (no reuse); null without a usable price or `music`.
+     */
+    public function redoEstimate(PipelineStep $step): ?string
+    {
+        $credits = MusicGenerator::creditsOfStep($step);
+
+        return $credits === 0 ? null : $this->estimateCredits($credits);
     }
 
     /**
@@ -122,26 +143,55 @@ final readonly class MusicProduction
     }
 
     /**
-     * «Tentar de novo» on a failed `music` step (reuse allowed: a track paid but not recorded records its cost now).
+     * «Tentar de novo» on a failed `music` step (reuse allowed: a track paid but not recorded records its cost now;
+     * after a failed «Refazer trilha», the track is generated again).
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
      *
      * @throws InvalidArgumentException when the step is not a failed music step
      */
-    public function retry(PipelineStep $step): void
+    public function retry(PipelineStep $step): bool
     {
-        $step->refresh();
+        $this->assertMusicStep($step, PipelineStepStatus::Failed);
 
-        if ($step->step !== PipelineStepName::Music || $step->status !== PipelineStepStatus::Failed) {
-            throw new InvalidArgumentException(sprintf(
-                'Only a failed music step can be retried (step %s is %s "%s").',
-                $step->getKey(),
-                $step->step->value,
-                $step->status->value,
-            ));
+        if ($this->isQueued($step)) {
+            return false;
         }
 
         $step->forceFill(['status' => PipelineStepStatus::Pending, 'error' => null, 'finished_at' => null])->save();
 
         GenerateMusic::dispatch((string) $step->getKey());
+
+        return true;
+    }
+
+    /**
+     * «Refazer trilha»: generates the track again (never reused, also on a later «Tentar de novo», until a new
+     * track is stored); the video's old music asset is replaced (its file stays while another asset uses it).
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
+     *
+     * @throws InvalidArgumentException when the step is not a finished music step
+     */
+    public function redo(PipelineStep $step): bool
+    {
+        $this->assertMusicStep($step, PipelineStepStatus::Done);
+
+        if ($this->isQueued($step)) {
+            return false;
+        }
+
+        MusicGenerator::markRedo($step);
+        $step->forceFill([
+            'status' => PipelineStepStatus::Pending,
+            'error' => null,
+            'finished_at' => null,
+            'estimated_cost_usd' => $this->redoEstimate($step),
+        ])->save();
+
+        GenerateMusic::dispatch((string) $step->getKey(), true);
+
+        return true;
     }
 
     /**
@@ -155,5 +205,45 @@ final readonly class MusicProduction
             ->orderBy('created_at')
             ->orderBy('id')
             ->first();
+    }
+
+    /**
+     * Whether a {@see GenerateMusic} of the step holds its unique lock (queued, waiting a retry or running).
+     */
+    private function isQueued(PipelineStep $step): bool
+    {
+        $lock = Cache::lock(UniqueLock::getKey(new GenerateMusic((string) $step->getKey())), 1);
+
+        if (! $lock->get()) {
+            return true;
+        }
+
+        $lock->release();
+
+        return false;
+    }
+
+    private function estimateCredits(int $credits): ?string
+    {
+        try {
+            return $this->estimator->estimate(MusicGenerator::PROVIDER, MusicGenerator::SKU, $credits, expectedBase: MusicGenerator::UNIT_BASE);
+        } catch (MissingPriceException|InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    private function assertMusicStep(PipelineStep $step, PipelineStepStatus $status): void
+    {
+        $step->refresh();
+
+        if ($step->step !== PipelineStepName::Music || $step->status !== $status) {
+            throw new InvalidArgumentException(sprintf(
+                'Only a music step with status "%s" can do that (step %s is %s "%s").',
+                $status->value,
+                $step->getKey(),
+                $step->step->value,
+                $step->status->value,
+            ));
+        }
     }
 }

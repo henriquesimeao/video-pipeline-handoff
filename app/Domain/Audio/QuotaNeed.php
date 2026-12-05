@@ -9,9 +9,9 @@ use App\Domain\Costs\ProviderQuota;
 use App\Domain\Costs\QuotaCheck;
 
 /**
- * ElevenLabs credits a paused video needs to resume (decision 60): the credits of its scenes paused for the quota
- * plus the credits of the audio calls running now. `quota` is null when the account could not be read or did not
- * say when the cycle resets (no approval possible then); `check` is null with it.
+ * ElevenLabs credits a paused video needs to resume (decisions 60 and 80): the credits of its audio and music steps
+ * paused for the quota plus the credits of the speech and music calls running now. `quota` is null when the account
+ * could not be read or did not say when the cycle resets (no approval possible then); `check` is null with it.
  */
 final readonly class QuotaNeed
 {

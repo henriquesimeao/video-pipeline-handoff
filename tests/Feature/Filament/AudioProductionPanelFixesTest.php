@@ -6,6 +6,7 @@ use App\Domain\Audio\AudioProduction;
 use App\Domain\Audio\AudioStepMarkers;
 use App\Domain\Audio\ElevenLabs\ElevenLabsAccount;
 use App\Domain\Audio\NarrationAssembler;
+use App\Domain\Production\VideoProduction;
 use App\Enums\PipelineStepStatus;
 use App\Enums\VideoStatus;
 use App\Events\VideoAudioCompleted;
@@ -34,6 +35,8 @@ beforeEach(function (): void {
     Storage::fake('local');
     Event::fake([VideoAudioCompleted::class]);
     config()->set('services.elevenlabs.key', 'sk_test_panel_fixes');
+    // «Produzir» also needs the Gemini key: the example has an image scene (s005, stock).
+    config()->set('services.gemini.key', 'AIza-test-panel-fixes');
     AudioFakes::price();
     AudioFakes::fakeApi();
     $this->actingAs(User::factory()->create());
@@ -74,7 +77,7 @@ describe('«Retomar» (M3)', function (): void {
 describe('approvals (M4)', function (): void {
     it('writes one approval when the form is submitted from two open pages', function (): void {
         $video = app(AudioProduction::class)->start(AudioFakes::revision(channel: ['budget_long_usd' => '0.05']))->refresh();
-        $limit = app(AudioProduction::class)->suggestedLimit($video);
+        $limit = app(VideoProduction::class)->suggestedLimit($video);
 
         $second = Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
             ->mountAction('approveBudget')
@@ -98,7 +101,7 @@ describe('approvals (M4)', function (): void {
         $second = app(AudioProduction::class)->start(AudioFakes::revision())->refresh();
         expect($second->status)->toBe(VideoStatus::PausedBudget);
 
-        app(AudioProduction::class)->approveQuota($first, 1_000_000, User::factory()->create());
+        app(VideoProduction::class)->approveQuota($first, 1_000_000, User::factory()->create());
         newRequest();
 
         Livewire::test(ViewVideo::class, ['record' => $second->getKey()])

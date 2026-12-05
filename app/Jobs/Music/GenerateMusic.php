@@ -4,8 +4,10 @@ declare(strict_types=1);
 
 namespace App\Jobs\Music;
 
+use App\Domain\Audio\ElevenLabs\ElevenLabsAccount;
 use App\Domain\Audio\ElevenLabs\ElevenLabsException;
 use App\Domain\Audio\ElevenLabs\ElevenLabsRateLimited;
+use App\Domain\Audio\SceneAudioGenerator;
 use App\Domain\Music\MusicErrorMessage;
 use App\Domain\Music\MusicGenerator;
 use App\Enums\PipelineStepStatus;
@@ -22,8 +24,10 @@ use Throwable;
  * Background track of a video (its `music` step), on queue `music` of the `redis-long` connection (supervisor
  * `supervisor-music`, one process). The work is done by {@see MusicGenerator}.
  *
- * Time budget: up to {@see self::QUOTA_LOCK_WAIT_SECONDS} waiting for the quota lock, the subscription read inside
- * it, then the compose call (`pipeline.music.timeout`, 300 s) and the writes — all below {@see self::TIMEOUT_SECONDS}
+ * Time budget (aligned with the audio, T09b M2): up to {@see self::QUOTA_LOCK_WAIT_SECONDS} (20 s) waiting for the
+ * quota lock (`quota:elevenlabs`, lifetime {@see SceneAudioGenerator::QUOTA_LOCK_SECONDS}, 30 s), the subscription
+ * read inside it (≤ {@see ElevenLabsAccount::JOB_TIMEOUT_SECONDS}, 10 s), then the compose call
+ * (`pipeline.music.timeout`, 300 s) and the writes (a few s) ≈ 335 s — below {@see self::TIMEOUT_SECONDS}
  * (600 s, the supervisor's timeout). A `running` step older than {@see self::STALE_RUNNING_SECONDS} (timeout + 30 s)
  * is a dead attempt; the connection's `retry_after` (660 s) is above it, so a job redelivered after a crash finds its
  * step stale and takes over.
@@ -52,8 +56,8 @@ final class GenerateMusic implements ShouldBeUnique, ShouldQueue
     /** A `running` music step older than this is a dead attempt (below the `redis-long` `retry_after`). */
     public const int STALE_RUNNING_SECONDS = self::TIMEOUT_SECONDS + 30;
 
-    /** Longest wait for the shared quota lock (`quota:elevenlabs`). */
-    public const int QUOTA_LOCK_WAIT_SECONDS = 30;
+    /** Longest wait for the shared quota lock (`quota:elevenlabs`), as the audio. */
+    public const int QUOTA_LOCK_WAIT_SECONDS = SceneAudioGenerator::QUOTA_LOCK_WAIT_SECONDS;
 
     /** Delay before attempt n + 1, in seconds (index n − 1). */
     public const array BACKOFF_SECONDS = [10, 30, 60, 120];
@@ -71,7 +75,11 @@ final class GenerateMusic implements ShouldBeUnique, ShouldQueue
     /** A stale unique lock (crashed worker) expires after one hour. */
     public int $uniqueFor = 3_600;
 
-    public function __construct(public string $stepId)
+    /**
+     * @param  bool  $force  «Refazer trilha»: never reuse, always generate a new track (also when the step's redo
+     *                       marker is set, {@see MusicGenerator::markRedo()})
+     */
+    public function __construct(public string $stepId, public bool $force = false)
     {
         $this->onQueue(self::QUEUE);
 
@@ -102,7 +110,7 @@ final class GenerateMusic implements ShouldBeUnique, ShouldQueue
         }
 
         try {
-            $generator->generate($step);
+            $generator->generate($step, $this->force);
         } catch (ElevenLabsException $exception) {
             if ($exception->isRetryable() && $this->attempts() < $this->tries) {
                 $delay = $this->retryDelay($exception);

@@ -18,4 +18,13 @@ final class ProductionBlocked extends RuntimeException
     {
         parent::__construct(implode(' ', $reasons));
     }
+
+    /**
+     * Another «Produzir» of the same revision holds its lock (double click).
+     */
+    public static function alreadyStarting(): self
+    {
+        return new self(['Esta revisão já está sendo enviada para produção agora (clique duplo?): '
+            .'nenhum vídeo novo foi criado. Confira a lista de vídeos.']);
+    }
 }

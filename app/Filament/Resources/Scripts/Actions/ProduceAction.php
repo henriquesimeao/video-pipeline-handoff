@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\Scripts\Actions;
 
-use App\Domain\Audio\AudioProduction;
 use App\Domain\Audio\ProductionBlocked;
-use App\Domain\Audio\ProductionPlan;
 use App\Domain\Costs\UsdFormat;
+use App\Domain\Production\ProductionSummary;
+use App\Domain\Production\VideoProduction;
+use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\VideoResource;
 use App\Models\ScriptRevision;
 use Closure;
@@ -18,9 +19,11 @@ use Illuminate\Support\HtmlString;
 use Livewire\Component;
 
 /**
- * «Produzir» (decision 49): starts the long video (or the Short of a short script) of the selected revision.
- * Disabled, with the reasons as tooltip, while {@see AudioProduction::blockers()} is not empty. The confirmation
- * shows what will be sent and spent before anything is paid for.
+ * «Produzir» (decision 49, T14b): starts the long video (or the Short of a short script) of the selected revision —
+ * its audio, captions, SEO, background track and scene images. Disabled, with the reasons as tooltip, while
+ * {@see VideoProduction::blockers()} is not empty (voice, ElevenLabs, `GEMINI_API_KEY`, a Short missing from the
+ * revision). The confirmation shows, per part, what will be sent and spent, and the total against the channel budget,
+ * before anything is paid for.
  */
 final class ProduceAction
 {
@@ -29,10 +32,16 @@ final class ProduceAction
      */
     public static function make(Closure $revision): Action
     {
-        $blockers = static function () use ($revision): array {
+        /** @var array<string, list<string>> $memo blockers per revision id, for the request */
+        $memo = [];
+        $blockers = static function () use ($revision, &$memo): array {
             $selected = $revision();
 
-            return $selected === null ? [] : app(AudioProduction::class)->blockers($selected);
+            if ($selected === null) {
+                return [];
+            }
+
+            return $memo[(string) $selected->getKey()] ??= app(VideoProduction::class)->blockers($selected);
         };
 
         return Action::make('produce')
@@ -45,53 +54,83 @@ final class ProduceAction
             ->requiresConfirmation()
             ->modalIcon(Heroicon::OutlinedPlay)
             ->modalHeading(fn (): string => sprintf('Produzir a revisão %d', $revision()->revision ?? 0))
-            ->modalDescription('Gera o áudio de cada cena na ElevenLabs (com custo) e depois as legendas.')
+            ->modalDescription('Gera o áudio de cada cena e a trilha na ElevenLabs e as imagens das cenas no Gemini (com custo); '
+                .'depois as legendas e o SEO.')
             ->modalWidth('2xl')
             ->modalContent(function () use ($revision): ?HtmlString {
                 $selected = $revision();
 
-                return $selected === null ? null : self::summary(app(AudioProduction::class)->plan($selected));
+                return $selected === null ? null : self::summary(app(VideoProduction::class)->plan($selected));
             })
             ->modalSubmitActionLabel('Produzir')
-            ->action(function (Component $livewire) use ($revision): void {
+            ->action(function (Component $livewire) use ($revision, &$memo): void {
                 $selected = $revision();
                 if ($selected === null) {
                     return;
                 }
 
                 try {
-                    $video = app(AudioProduction::class)->start($selected);
+                    $video = app(VideoProduction::class)->start($selected);
                 } catch (ProductionBlocked $blocked) {
                     Notification::make()->danger()->title('Não foi possível produzir')->body(e($blocked->getMessage()))->send();
 
                     return;
+                } finally {
+                    $memo = [];
                 }
 
-                Notification::make()->success()->title('Produção iniciada')->body('O áudio das cenas está na fila.')->send();
+                Notification::make()->success()->title('Produção iniciada')
+                    ->body('O áudio das cenas, as imagens e a trilha estão na fila.')
+                    ->send();
                 $livewire->redirect(VideoResource::getUrl('view', ['record' => $video]));
             });
     }
 
     /**
-     * The numbers of the confirmation, every value escaped.
+     * The numbers of the confirmation, per part, every value escaped.
      */
-    public static function summary(ProductionPlan $plan): HtmlString
+    public static function summary(ProductionSummary $summary): HtmlString
     {
-        $rows = [
+        $plan = $summary->audio;
+
+        $html = self::section('Áudio', [
             'Cenas' => sprintf('%d (%d com áudio reaproveitado, sem custo)', count($plan->scenes), $plan->reusedScenes),
             'Caracteres a enviar (com audio tags)' => UsdFormat::credits($plan->characters),
             'Créditos a gastar' => UsdFormat::credits($plan->credits),
             'Custo estimado' => $plan->estimatedCostUsd !== null ? UsdFormat::usd($plan->estimatedCostUsd, 4) : (string) $plan->priceProblem,
-            sprintf('Orçamento do canal (%s)', $plan->kind->label()) => UsdFormat::usd($plan->channelBudgetUsd),
-            'Créditos da ElevenLabs' => self::credits($plan),
-            'Renderizador' => $plan->renderer->label(),
-        ];
+        ]);
 
-        $html = '<dl style="display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem">';
-        foreach ($rows as $label => $value) {
-            $html .= sprintf('<dt style="font-weight: 600">%s</dt><dd>%s</dd>', e($label), e($value));
-        }
-        $html .= '</dl>';
+        $html .= self::section('Imagens', $summary->images === null
+            ? ['Imagens' => (string) $summary->imagesProblem]
+            : [
+                'Imagens' => $summary->imageCount() === 0
+                    ? 'nenhuma cena com imagem gerada'
+                    : sprintf('%d (%d reaproveitada(s), sem custo)', $summary->imageCount(), $summary->reusedImages()),
+                'Custo estimado das imagens' => self::usdOr($summary->imagesEstimateUsd(), 'sem preço vigente para as imagens: cadastre-o em Preços'),
+            ]);
+
+        $music = $summary->music;
+        $html .= self::section('Trilha', $music === null
+            ? ['Trilha' => 'sem trilha (o roteiro não tem «music»)']
+            : [
+                'Trilha' => $music->reused
+                    ? sprintf('%s, reaproveitada de outro vídeo do canal (sem custo)', VideoFigures::duration($music->lengthMs))
+                    : sprintf('%s, %s créditos', VideoFigures::duration($music->lengthMs), UsdFormat::credits($music->credits)),
+                'Custo estimado da trilha' => self::usdOr($music->estimatedCostUsd, 'sem preço vigente elevenlabs/music-credit: cadastre-o em Preços'),
+            ]);
+
+        $html .= self::section('Total', [
+            'Custo estimado total' => self::usdOr($summary->totalEstimateUsd(), 'incompleto (falta preço de alguma parte)'),
+            sprintf('Orçamento do canal (%s)', $plan->kind->label()) => UsdFormat::usd($plan->channelBudgetUsd),
+            'Créditos ElevenLabs a gastar (voz + trilha)' => sprintf(
+                '%s (voz %s + trilha %s)',
+                UsdFormat::credits($summary->credits()),
+                UsdFormat::credits($plan->credits),
+                UsdFormat::credits($summary->musicCredits()),
+            ),
+            'Créditos da ElevenLabs' => self::credits($summary),
+            'Renderizador' => $plan->renderer->label(),
+        ]);
 
         $warnings = [];
         if ($plan->concurrentVideos > 0) {
@@ -106,6 +145,9 @@ final class ProduceAction
         if ($plan->priceProblem !== null) {
             $warnings[] = $plan->priceProblem;
         }
+        if ($summary->overBudget()) {
+            $warnings[] = 'O total estimado passa do orçamento do canal: a primeira etapa acima dele pausa e pede «Aprovar novo teto» na tela do vídeo.';
+        }
 
         foreach ($warnings as $warning) {
             $html .= sprintf('<p style="margin-top: 0.75rem; color: rgb(180 83 9)">%s</p>', e($warning));
@@ -114,9 +156,29 @@ final class ProduceAction
         return new HtmlString($html);
     }
 
-    private static function credits(ProductionPlan $plan): string
+    /**
+     * @param  array<string, string>  $rows
+     */
+    private static function section(string $title, array $rows): string
     {
-        $subscription = $plan->subscription;
+        $html = sprintf('<h4 style="font-weight: 700; margin-top: 0.75rem">%s</h4>', e($title));
+        $html .= '<dl style="display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem">';
+
+        foreach ($rows as $label => $value) {
+            $html .= sprintf('<dt style="font-weight: 600">%s</dt><dd>%s</dd>', e($label), e($value));
+        }
+
+        return $html.'</dl>';
+    }
+
+    private static function usdOr(?string $amount, string $fallback): string
+    {
+        return $amount === null ? $fallback : UsdFormat::usd($amount, 4);
+    }
+
+    private static function credits(ProductionSummary $summary): string
+    {
+        $subscription = $summary->audio->subscription;
 
         if ($subscription === null) {
             return 'indisponível';

@@ -60,14 +60,6 @@ final class VoiceSpikeCommand extends Command
     /** Decision 64: ElevenLabs is priced per credit. */
     private const string PRICE_BASE = 'credits';
 
-    /**
-     * Subscription tiers that can generate `pcm_44100` (Pro and above; decision 66). Any other tier, or none,
-     * gets a warning before the confirmation when the spike runs at 44 100 Hz.
-     *
-     * @var list<string>
-     */
-    private const array PCM_44100_TIERS = ['pro', 'scale', 'business', 'growing_business', 'enterprise'];
-
     public const string CONFIRMATION = 'Gerar os áudios agora? Isso gasta créditos reais da ElevenLabs.';
 
     /** @var string */
@@ -339,9 +331,13 @@ final class VoiceSpikeCommand extends Command
         ));
     }
 
+    /**
+     * Tiers below Pro (or unknown) get a warning before the confirmation when the spike runs at 44 100 Hz
+     * (decision 66); same tier list as «Produzir» ({@see Subscription::PCM_44100_TIERS}).
+     */
     private function allowsPcm44100(Subscription $subscription): bool
     {
-        return in_array(strtolower((string) $subscription->tier), self::PCM_44100_TIERS, true);
+        return $subscription->canProducePcm44100();
     }
 
     private function isFreeTier(Subscription $subscription): bool

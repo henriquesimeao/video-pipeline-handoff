@@ -14,7 +14,7 @@ final readonly class Subscription
 {
     /**
      * Tiers that can generate `pcm_44100` (Pro and above; decision 66), lower case. Any other tier, or none, cannot.
-     * Same list as the voice spike (`VoiceSpikeCommand::PCM_44100_TIERS`).
+     * Same list as the voice spike (`VoiceSpikeCommand` uses {@see canProducePcm44100()}).
      *
      * @var list<string>
      */

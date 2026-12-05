@@ -14,6 +14,7 @@ use App\Domain\Costs\CostRecorder;
 use App\Domain\Costs\QuotaGate;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
+use App\Domain\Production\ElevenLabsInFlight;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\VideoStatus;
@@ -34,12 +35,14 @@ use InvalidArgumentException;
  * Same gates and bookkeeping as the scene audio ({@see SceneAudioGenerator}):
  *
  * 1. a `done` step is left alone;
- * 2. reuse: a music asset of a video of the same channel with the track's input hash and an intact file on disk
- *    (sha256 = `assets.checksum`) → this video gets an asset pointing to the same file, no call, no cost, step `done`;
+ * 2. reuse (skipped by «Refazer trilha», {@see markRedo()}): a music asset of a video of the same channel with the
+ *    track's input hash and an intact file on disk (sha256 = `assets.checksum`) → this video gets an asset pointing
+ *    to the same file, no call, no cost, step `done`;
  * 3. budget gate ({@see VideoBudget::checkStep()}, the step counted once) → not allowed: step `paused`, video
  *    `paused_budget`, reason in `error` (prefix {@see PauseReason::Budget});
- * 4. quota gate under the same lock as the audio (`quota:elevenlabs`): the account's credits (cached 30 s) must cover
- *    the track plus the credits of the audio and music steps running now (decisions 60 and 80); not allowed → same
+ * 4. quota gate under the same lock as the audio (`quota:elevenlabs`, same lifetime and wait, subscription read with
+ *    the same 10 s timeout inside it): the account's credits (cached 30 s) must cover the track plus the credits of
+ *    the audio and music steps running now ({@see ElevenLabsInFlight}, decisions 60 and 80); not allowed → same
  *    pause with the {@see PauseReason::Quota} reason;
  * 5. the ElevenLabs call, then the file first, and `cost_ledger` row (credits at the `music-credit` price) + asset
  *    (with `meta.ledger_id`) + step `done` in one transaction. If recording the cost fails after the paid call, the
@@ -67,10 +70,8 @@ final readonly class MusicGenerator
 
     public const string OPERATION = 'music';
 
-    /**
-     * Above the worst critical section: the subscription read (speech client timeout, 120 s) plus the DB writes.
-     */
-    private const int QUOTA_LOCK_SECONDS = 180;
+    /** Lifetime of a «Refazer trilha» intent ({@see markRedo()}). */
+    public const int REDO_MARKER_SECONDS = 7 * 24 * 3_600;
 
     public function __construct(
         private ElevenLabsMusicClient $client,
@@ -80,14 +81,17 @@ final readonly class MusicGenerator
         private VideoBudget $budget,
         private QuotaGate $quotaGate,
         private MusicAssets $assets,
-        private SceneAudioGenerator $audio,
+        private ElevenLabsInFlight $inFlight,
     ) {}
 
     /**
+     * @param  bool  $force  «Refazer trilha»: skip the reuse and generate a new track (also when the step's redo
+     *                       marker is set: the intent survives a failed attempt until a new track is stored)
+     *
      * @throws ElevenLabsException from the subscription or compose call (the job decides about retries)
      * @throws LockTimeoutException when the quota lock is busy for too long
      */
-    public function generate(PipelineStep $step): void
+    public function generate(PipelineStep $step, bool $force = false): void
     {
         $step->refresh();
 
@@ -95,6 +99,7 @@ final readonly class MusicGenerator
             return;
         }
 
+        $force = $force || self::hasRedo($step);
         $video = Video::query()->findOrFail($step->video_id);
         $track = MusicTrack::for($video);
 
@@ -106,7 +111,7 @@ final readonly class MusicGenerator
 
         $inputHash = $track->inputHash();
 
-        if ($this->reuse($video, $step, $track, $inputHash)) {
+        if (! $force && $this->reuse($video, $step, $track, $inputHash)) {
             return;
         }
 
@@ -197,29 +202,17 @@ final readonly class MusicGenerator
      */
     public function creditsFor(PipelineStep $step): int
     {
-        $video = Video::query()->find($step->video_id);
-
-        return $video === null ? 0 : (MusicTrack::for($video)?->credits() ?? 0);
+        return ElevenLabsInFlight::musicCredits($step);
     }
 
     /**
      * Credits of the music steps running now (calls in flight), except `$except`: the credits each was checked with
-     * when it started, or its current track's credits when that reading is gone from the cache.
+     * when it started, or its current track's credits when that reading is gone from the cache. The quota gate
+     * counts the audio in flight too ({@see ElevenLabsInFlight::total()}).
      */
     public function runningCredits(?PipelineStep $except = null): int
     {
-        $steps = PipelineStep::query()
-            ->where('step', PipelineStepName::Music)
-            ->where('status', PipelineStepStatus::Running)
-            ->where('started_at', '>=', now()->subSeconds(GenerateMusic::STALE_RUNNING_SECONDS))
-            ->when($except !== null, fn ($query) => $query->whereKeyNot($except?->getKey()))
-            ->get();
-
-        return (int) $steps->sum(function (PipelineStep $step): int {
-            $stored = Cache::get(self::runningCreditsKey($step));
-
-            return is_int($stored) && $stored >= 0 ? $stored : $this->creditsFor($step);
-        });
+        return $this->inFlight->music($except);
     }
 
     /**
@@ -228,6 +221,37 @@ final readonly class MusicGenerator
     public static function runningCreditsKey(PipelineStep $step): string
     {
         return 'music:running-credits:'.$step->getKey();
+    }
+
+    /**
+     * Credits of a music step's track (0 when its revision has no `music`), without an instance.
+     */
+    public static function creditsOfStep(PipelineStep $step): int
+    {
+        return ElevenLabsInFlight::musicCredits($step);
+    }
+
+    /**
+     * Records the «Refazer trilha» intent of the step: until a new track is stored, attempts never reuse.
+     */
+    public static function markRedo(PipelineStep $step): void
+    {
+        Cache::put(self::redoKey($step), true, self::REDO_MARKER_SECONDS);
+    }
+
+    public static function hasRedo(PipelineStep $step): bool
+    {
+        return Cache::get(self::redoKey($step)) === true;
+    }
+
+    private static function clearRedo(PipelineStep $step): void
+    {
+        Cache::forget(self::redoKey($step));
+    }
+
+    private static function redoKey(PipelineStep $step): string
+    {
+        return 'music:redo:'.$step->getKey();
     }
 
     /**
@@ -373,7 +397,7 @@ final readonly class MusicGenerator
      */
     private function passQuotaAndStart(PipelineStep $step, Video $video, int $credits, string $estimate): bool
     {
-        return Cache::lock(SceneAudioGenerator::QUOTA_LOCK, self::QUOTA_LOCK_SECONDS)->block(
+        return Cache::lock(SceneAudioGenerator::QUOTA_LOCK, SceneAudioGenerator::QUOTA_LOCK_SECONDS)->block(
             GenerateMusic::QUOTA_LOCK_WAIT_SECONDS,
             function () use ($step, $video, $credits, $estimate): bool {
                 $step->refresh();
@@ -383,8 +407,9 @@ final readonly class MusicGenerator
                     return false;
                 }
 
-                $subscription = $this->account->subscription(ElevenLabsAccount::JOB_MAX_AGE_SECONDS);
-                $others = $this->audio->runningCredits() + $this->runningCredits($step);
+                $subscription = $this->account->subscription(ElevenLabsAccount::JOB_MAX_AGE_SECONDS, ElevenLabsAccount::JOB_TIMEOUT_SECONDS);
+                // Audio and music calls in flight spend the same account credits (decision 80).
+                $others = $this->inFlight->total($step);
                 $reason = $this->quotaReason($subscription, $credits, $others);
 
                 if ($reason !== null) {
@@ -465,6 +490,8 @@ final readonly class MusicGenerator
             });
         }
 
+        // A new track is stored either way: a pending «Refazer trilha» is done.
+        self::clearRedo($step);
         $this->assets->deleteUnreferencedFiles($removed);
     }
 

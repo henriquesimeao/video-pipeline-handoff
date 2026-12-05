@@ -214,8 +214,10 @@ return [
             'timeout' => 60,
             'nice' => 0,
         ],
-        // Text-to-speech per scene (T09, decision 61): few parallel calls (ElevenLabs concurrency limits),
-        // 180 s per job (the HTTP timeout is 120 s). Retries are decided by the job (5 attempts, retryable errors only).
+        // Text-to-speech per scene (T09/T09b, decision 61): few parallel calls (ElevenLabs concurrency limits),
+        // 200 s per job (`GenerateSceneAudio::$timeout`: quota lock wait 20 s + subscription read 10 s + synthesis
+        // 120 s + writes and completion), below the Redis `retry_after` (240 s). Retries are decided by the job
+        // (5 attempts, retryable errors only).
         'supervisor-audio' => [
             'connection' => 'redis',
             'queue' => ['audio'],
@@ -225,7 +227,7 @@ return [
             'maxJobs' => 0,
             'memory' => 256,
             'tries' => 5,
-            'timeout' => 180,
+            'timeout' => 200,
             'nice' => 0,
         ],
         // Scene images with Gemini (T12, decision 72): two parallel calls, 180 s per job (the HTTP timeout is 120 s).
