@@ -14,6 +14,7 @@ use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
+use Illuminate\Auth\Access\Response;
 use Illuminate\Database\Eloquent\Model;
 use UnitEnum;
 
@@ -23,6 +24,8 @@ use UnitEnum;
  */
 final class ProviderPriceResource extends Resource
 {
+    public const string PRICE_IN_USE_MESSAGE = 'Este preço já é usado por custos registrados e não pode ser excluído. Para mudar o preço, crie um novo registro com nova data de vigência.';
+
     protected static ?string $model = ProviderPrice::class;
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedCurrencyDollar;
@@ -50,6 +53,31 @@ final class ProviderPriceResource extends Resource
     public static function canEdit(Model $record): bool
     {
         return false;
+    }
+
+    /**
+     * A price referenced by recorded costs can never be deleted (decision 40). Filament 5 authorizes the delete
+     * action through this method (not `canDelete()`), so the action is hidden and a call is refused. The model
+     * enforces the same rule ({@see ProviderPrice::booted()}).
+     */
+    public static function getDeleteAuthorizationResponse(Model $record): Response
+    {
+        $response = parent::getDeleteAuthorizationResponse($record);
+
+        if ($response->denied()) {
+            return $response;
+        }
+
+        if (! $record instanceof ProviderPrice || $record->isInUse()) {
+            return Response::deny(self::PRICE_IN_USE_MESSAGE);
+        }
+
+        return $response;
+    }
+
+    public static function canDelete(Model $record): bool
+    {
+        return self::getDeleteAuthorizationResponse($record)->allowed();
     }
 
     public static function getPages(): array

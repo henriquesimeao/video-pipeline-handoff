@@ -6,24 +6,32 @@ namespace App\Filament\Resources\Channels\Tables;
 
 use App\Enums\Renderer;
 use App\Filament\Actions\SafeForceDeleteAction;
+use App\Filament\Actions\SafeForceDeleteBulkAction;
+use App\Filament\Support\TrashedLabel;
+use App\Models\Channel;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
-use Filament\Actions\ForceDeleteBulkAction;
 use Filament\Actions\RestoreAction;
 use Filament\Actions\RestoreBulkAction;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\TrashedFilter;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Relations\Relation;
+use Illuminate\Database\Eloquent\SoftDeletingScope;
 
 final class ChannelsTable
 {
     public static function configure(Table $table): Table
     {
         return $table
-            ->modifyQueryUsing(fn (Builder $query): Builder => $query->with(['voice', 'character']))
+            // Show the voice and character even when they are soft-deleted (decision 44): the channel still points to them.
+            ->modifyQueryUsing(fn (Builder $query): Builder => $query->with([
+                'voice' => fn (Relation $voice): Relation => $voice->withoutGlobalScope(SoftDeletingScope::class),
+                'character' => fn (Relation $character): Relation => $character->withoutGlobalScope(SoftDeletingScope::class),
+            ]))
             ->columns([
                 // The Claude skill needs this UUID as `channel_id` (decision 24).
                 TextColumn::make('id')
@@ -43,11 +51,13 @@ final class ChannelsTable
                     ->searchable(),
                 TextColumn::make('language')
                     ->label('Idioma'),
-                TextColumn::make('voice.name')
+                TextColumn::make('voice_name')
                     ->label('Voz')
+                    ->state(fn (Channel $record): ?string => TrashedLabel::for($record->voice, 'name'))
                     ->placeholder('—'),
-                TextColumn::make('character.name')
+                TextColumn::make('character_name')
                     ->label('Personagem')
+                    ->state(fn (Channel $record): ?string => TrashedLabel::for($record->character, 'name'))
                     ->placeholder('—'),
                 TextColumn::make('default_renderer')
                     ->label('Renderizador')
@@ -79,7 +89,7 @@ final class ChannelsTable
                 BulkActionGroup::make([
                     DeleteBulkAction::make(),
                     RestoreBulkAction::make(),
-                    ForceDeleteBulkAction::make(),
+                    SafeForceDeleteBulkAction::make(),
                 ]),
             ]);
     }

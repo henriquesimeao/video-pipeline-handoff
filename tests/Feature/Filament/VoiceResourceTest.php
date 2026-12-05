@@ -189,3 +189,34 @@ it('keeps a voice used by a channel when force deleting it from the edit page', 
 
     expect(Voice::withTrashed()->find($voice->getKey()))->not->toBeNull();
 });
+
+it('bulk force deletes unused voices and keeps those used by channels, deleted ones included', function (): void {
+    $usedByActive = Channel::factory()->create()->voice;
+    $trashedChannel = Channel::factory()->create();
+    $trashedChannel->delete();
+    $usedByTrashed = $trashedChannel->voice;
+    $unused = Voice::factory()->create();
+    collect([$usedByActive, $usedByTrashed, $unused])->each->delete();
+
+    Livewire::test(ListVoices::class)
+        ->filterTable('trashed', false)
+        ->selectTableRecords([$usedByActive->getKey(), $usedByTrashed->getKey(), $unused->getKey()])
+        ->callAction(TestAction::make('forceDelete')->table()->bulk())
+        ->assertNotified('1 excluído permanentemente; 2 mantidos porque ainda estão em uso (inclusive por registros excluídos).');
+
+    expect(Voice::withTrashed()->find($unused->getKey()))->toBeNull()
+        ->and(Voice::withTrashed()->whereKey([$usedByActive->getKey(), $usedByTrashed->getKey()])->count())->toBe(2);
+});
+
+it('bulk force deletes when every selected voice is unused', function (): void {
+    $voices = Voice::factory()->count(2)->create();
+    $voices->each->delete();
+
+    Livewire::test(ListVoices::class)
+        ->filterTable('trashed', false)
+        ->selectTableRecords($voices->modelKeys())
+        ->callAction(TestAction::make('forceDelete')->table()->bulk())
+        ->assertNotified('Excluído');
+
+    expect(Voice::withTrashed()->count())->toBe(0);
+});

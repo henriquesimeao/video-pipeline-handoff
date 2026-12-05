@@ -7,9 +7,11 @@ namespace App\Filament\Resources\Channels\Schemas;
 use App\Enums\Renderer;
 use App\Filament\Forms\JsonEditor;
 use App\Filament\Support\Language;
+use App\Filament\Support\TrashedSelection;
 use App\Models\Channel;
 use App\Models\Character;
 use App\Models\Voice;
+use App\Rules\NotTrashed;
 use App\Rules\UniqueIncludingTrashed;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
@@ -18,12 +20,22 @@ use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
 use Filament\Schemas\Schema;
+use Filament\Support\Icons\Heroicon;
 use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Str;
 
 final class ChannelForm
 {
+    public const string TRASHED_VOICE_MESSAGE = 'A voz deste canal foi excluída — restaure-a em Vozes ou escolha outra voz.';
+
+    public const string TRASHED_VOICE_HINT = 'Voz excluída: restaure-a em Vozes ou escolha outra.';
+
+    public const string TRASHED_CHARACTER_MESSAGE = 'O personagem deste canal foi excluído — restaure-o em Personagens, escolha outro ou selecione «Sem personagem».';
+
+    public const string TRASHED_CHARACTER_HINT = 'Personagem excluído: restaure-o em Personagens, escolha outro ou «Sem personagem».';
+
     public static function configure(Schema $schema): Schema
     {
         return $schema
@@ -70,8 +82,20 @@ final class ChannelForm
                             ->label('Voz')
                             ->helperText('Cada voz pertence a um único canal. Só aparecem vozes livres.')
                             ->options(fn (?Channel $record): array => self::availableVoiceOptions($record))
+                            // Any active voice passes `in`, so a voice taken by another channel gets the specific
+                            // message below instead of the generic one (review L4).
+                            ->in(fn (?Channel $record): array => self::selectableKeys(Voice::query(), $record?->voice_id))
                             ->searchable()
                             ->required()
+                            ->live()
+                            ->hint(fn (mixed $state): ?string => TrashedSelection::isTrashed(Voice::withTrashed(), $state)
+                                ? self::TRASHED_VOICE_HINT
+                                : null)
+                            ->hintIcon(fn (mixed $state): ?Heroicon => TrashedSelection::isTrashed(Voice::withTrashed(), $state)
+                                ? Heroicon::ExclamationTriangle
+                                : null)
+                            ->hintColor('danger')
+                            ->rule(new NotTrashed(Voice::withTrashed(), self::TRASHED_VOICE_MESSAGE))
                             ->rule(fn (?Channel $record): UniqueIncludingTrashed => new UniqueIncludingTrashed(
                                 scope: Channel::withTrashed(),
                                 column: 'voice_id',
@@ -82,8 +106,17 @@ final class ChannelForm
                         Select::make('character_id')
                             ->label('Personagem')
                             ->placeholder('Sem personagem')
-                            ->options(fn (): array => Character::query()->orderBy('name')->pluck('name', 'id')->all())
-                            ->searchable(),
+                            ->options(fn (?Channel $record): array => self::characterOptions($record))
+                            ->searchable()
+                            ->live()
+                            ->hint(fn (mixed $state): ?string => TrashedSelection::isTrashed(Character::withTrashed(), $state)
+                                ? self::TRASHED_CHARACTER_HINT
+                                : null)
+                            ->hintIcon(fn (mixed $state): ?Heroicon => TrashedSelection::isTrashed(Character::withTrashed(), $state)
+                                ? Heroicon::ExclamationTriangle
+                                : null)
+                            ->hintColor('danger')
+                            ->rule(new NotTrashed(Character::withTrashed(), self::TRASHED_CHARACTER_MESSAGE)),
                     ]),
                 Section::make('Produção')
                     ->columns(3)
@@ -118,13 +151,14 @@ final class ChannelForm
     }
 
     /**
-     * Voices not used by any other channel, soft-deleted channels included (decisions 28 and 39).
+     * Voices not used by any other channel, soft-deleted channels included (decisions 28 and 39), plus the edited
+     * channel's own voice when it is soft-deleted, labelled "(excluído)" (decision 44).
      *
      * @return array<string, string>
      */
     public static function availableVoiceOptions(?Channel $record): array
     {
-        return Voice::query()
+        $options = Voice::query()
             ->whereDoesntHave('channel', function (Builder $channel) use ($record): void {
                 $channel->withoutGlobalScope(SoftDeletingScope::class);
 
@@ -134,8 +168,50 @@ final class ChannelForm
             })
             ->orderBy('name')
             ->get()
-            ->mapWithKeys(fn (Voice $voice): array => [$voice->getKey() => "{$voice->name} ({$voice->language})"])
+            ->mapWithKeys(fn (Voice $voice): array => [$voice->getKey() => self::voiceLabel($voice)])
             ->all();
+
+        return TrashedSelection::withCurrent($options, Voice::withTrashed(), $record?->voice_id, self::voiceLabel(...));
+    }
+
+    /**
+     * Active characters, plus the edited channel's own character when it is soft-deleted (decision 44).
+     *
+     * @return array<string, string>
+     */
+    public static function characterOptions(?Channel $record): array
+    {
+        $options = Character::query()->orderBy('name')->pluck('name', 'id')->all();
+
+        return TrashedSelection::withCurrent(
+            $options,
+            Character::withTrashed(),
+            $record?->character_id,
+            fn (Character $character): string => $character->name,
+        );
+    }
+
+    /**
+     * Keys accepted by a select's `in` rule: every active record plus the one the edited record points to
+     * (which may be trashed; {@see NotTrashed} then gives the clear message).
+     *
+     * @param  Builder<covariant Model>  $active
+     * @return list<string>
+     */
+    private static function selectableKeys(Builder $active, ?string $currentKey): array
+    {
+        $keys = $active->pluck($active->getModel()->getKeyName())->map(fn (mixed $key): string => (string) $key)->all();
+
+        if ($currentKey !== null && $currentKey !== '') {
+            $keys[] = $currentKey;
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    private static function voiceLabel(Voice $voice): string
+    {
+        return "{$voice->name} ({$voice->language})";
     }
 
     /**
