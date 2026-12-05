@@ -1,6 +1,7 @@
 # Modelo de dados (aprovado em 05/12/2026)
 
 Todas as tabelas: chave primária `id` UUID v7 (`CHAR(36)`, `HasUuids`) e `timestamps`.
+Soft deletes (`deleted_at`) em channels, voices, characters e templates.
 Arquivos sempre referenciados por `disk` + `path` (local agora, S3 depois).
 
 ```mermaid
@@ -14,6 +15,7 @@ erDiagram
   VIDEOS ||--o{ PIPELINE_STEPS : executa
   VIDEOS ||--o{ ASSETS : produz
   PIPELINE_STEPS ||--o{ COST_LEDGER : custa
+  VIDEOS ||--o{ BUDGET_APPROVALS : libera
   PROVIDER_PRICES ||--o{ COST_LEDGER : precifica
 ```
 
@@ -37,8 +39,11 @@ erDiagram
 | Coluna | Tipo | Nota |
 |---|---|---|
 | id | uuid | PK |
+| name | string | nome exibido no painel |
 | provider | string | elevenlabs |
 | provider_voice_id | string | voice_id da ElevenLabs |
+| model_id | string | modelo da ElevenLabs (ex.: v3, multilingual v2) |
+| language | string | BCP 47, ex.: en-US |
 | settings | json | stability, similarity, style… (fixos) |
 | pronunciation_dict | string, nullable | referência do dicionário de pronúncia |
 
@@ -99,10 +104,11 @@ Implementações por renderizador ficam no código (adaptadores), indexadas por 
 |---|---|---|
 | id | uuid | PK |
 | video_id | uuid FK | |
-| step | enum | audio, alignment, lipsync, visual, captions, thumbnail, seo, music, render, upload |
+| step | enum | import, audio, alignment, lipsync, visual, captions, thumbnail, seo, music, render, shorts, review, upload |
 | scene_key | string, nullable | ex.: s007 (job de uma cena) |
 | status | enum | pending, running, done, failed, paused |
 | attempts | int | |
+| estimated_cost_usd | decimal(10,4), nullable | estimativa antes da etapa (painel estimado × real) |
 | error | text, nullable | |
 | started_at, finished_at | datetime, nullable | |
 
@@ -117,6 +123,19 @@ Implementações por renderizador ficam no código (adaptadores), indexadas por 
 | disk, path | string | |
 | meta | json | duração, dimensões etc. |
 | checksum | string | |
+
+### budget_approvals
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| video_id | uuid FK | |
+| pipeline_step_id | uuid FK, nullable | etapa que pausou |
+| budget_usd | decimal(8,2) | orçamento do canal no momento |
+| estimated_total_usd | decimal(10,4) | total estimado que estourou o orçamento |
+| approved_limit_usd | decimal(10,4) | novo limite liberado |
+| approved_by | FK → users | usuário do painel |
+| approved_at | datetime | |
+| note | text, nullable | |
 
 ### cost_ledger
 | Coluna | Tipo | Nota |

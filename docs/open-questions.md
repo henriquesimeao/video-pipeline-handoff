@@ -1,5 +1,7 @@
 # Questões em aberto antes de iniciar o código (05/12/2026)
 
+> Seção A decidida em 05/12/2026 (registrada em `docs/decisions.md`). Seção B fica para cada fase.
+
 Levantamento feito a partir de `CLAUDE.md`, `docs/` e do whiteboard do planejamento.
 Cada item traz uma **recomendação**. Responda em **Decisão** ("ok" = aceita a recomendação).
 Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se mudar tabela).
@@ -20,118 +22,118 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 
 ### Docker e infraestrutura
 
-- [ ] **1. MySQL 9.7 em container novo**
+- [x] **1. MySQL 9.7 em container novo**
   Recomendação: porta **3307** no host, volume nomeado, rede própria do projeto. Não tocar no `container_mysql`.
-  Decisão:
+  Decisão: ok — MySQL 9.7 novo na porta 3307, volume nomeado, rede própria.
 
-- [ ] **2. Portas**
+- [x] **2. Portas**
   Recomendação: app **8090**; Redis sem porta no host (ou 6380 se quiser acessar de fora); Vite 5173.
-  Decisão:
+  Decisão: ok — app 8090, Redis sem porta no host.
 
-- [ ] **3. Imagem PHP**
+- [x] **3. Imagem PHP**
   Opções: (a) `php:8.5-fpm` + nginx próprios; (b) Laravel Sail; (c) FrankenPHP.
   Recomendação: (a). O Sail cria containers e portas próprios e pode conflitar com o que já roda.
-  Decisão:
+  Decisão: ok — `php:8.5-fpm` + nginx próprios.
 
-- [ ] **4. Containers do compose e comunicação com o render**
+- [x] **4. Containers do compose e comunicação com o render**
   Recomendação: `app`, `nginx`, `horizon` (worker), `scheduler`, `mysql`, `redis`. Na Fase 3, um container
   `renderer` (Node + Chromium + FFmpeg) como **serviço separado, acionado por job** (em vez de CLI num container compartilhado).
-  Decisão:
+  Decisão: ok — `renderer` como serviço separado, acionado por job.
 
-- [ ] **5. Onde ficam os arquivos e limpeza**
+- [x] **5. Onde ficam os arquivos e limpeza**
   Recomendação: volume Docker para `storage/app` (bind mount no macOS é lento para vídeo) e regra de limpeza
   de intermediários (87 GB livres).
-  Decisão:
+  Decisão: ok — volume Docker para `storage/app`.
 
 ### Orquestração Claude → Kiro
 
-- [ ] **6. Forma de chamada**
+- [x] **6. Forma de chamada**
   Recomendação: `kiro-cli chat --no-interactive --model claude-opus-5.5 --effort high --agent <agente> "<tarefa>"`,
   uma tarefa por vez. Claude escreve a especificação, o Kiro implementa, Claude revisa o diff e roda o Pest antes de reportar.
-  Decisão:
+  Decisão: ok — `kiro-cli chat --no-interactive --model claude-opus-5.5 --effort high --agent <agente> "<tarefa>"`, uma tarefa por vez; Claude revisa e roda o Pest.
 
-- [ ] **7. Permissões do Kiro**
+- [x] **7. Permissões do Kiro**
   No modo não interativo ele só executa o que for liberado (`--trust-all-tools` ou lista restrita).
   Recomendação: liberar leitura, escrita e comandos, mas só via `docker compose exec` (inclui `composer require`
   de libs já aprovadas); nunca `docker run` nem comandos em outros containers.
-  Decisão:
+  Decisão: ok — restrito ao `docker compose exec` deste projeto; nada de `docker run`, outros containers ou push.
 
-- [ ] **8. Steering e agentes do Kiro**
+- [x] **8. Steering e agentes do Kiro**
   Recomendação: `.kiro/steering/` espelhando o `CLAUDE.md`; agentes em `.kiro/agents/`: dev Laravel/Filament
   e, opcional, revisor/testes. Execução sequencial no início (sem paralelismo).
-  Decisão:
+  Decisão: ok — agente dev + agente revisor/testes, sequencial; steering espelhando o CLAUDE.md.
 
-- [ ] **9. Git**
+- [x] **9. Git**
   Recomendação: `git init`; definir remote (GitHub?); uma branch por fase; commits feitos pelo Claude após revisão.
-  Decisão:
+  Decisão: commits direto na `main` (sem PR), feitos pelo Claude após revisão. Remote: github.com/henriquesimeao/video-pipeline-handoff.
 
 ### Bibliotecas novas (exigem aprovação)
 
-- [ ] **10. Validador de JSON Schema draft 2020-12**
+- [x] **10. Validador de JSON Schema draft 2020-12**
   Recomendação: `opis/json-schema` v2 (o `justinrainbow/json-schema` não suporta bem a 2020-12).
-  Decisão:
+  Decisão: ok — `opis/json-schema` v2.
 
-- [ ] **11. Ferramentas de desenvolvimento**
+- [x] **11. Ferramentas de desenvolvimento**
   Recomendação: Pint (formatação), Larastan (nível a definir), Laravel Boost (MCP com docs do Laravel 13 / Filament 5, útil para o Kiro).
-  Decisão:
+  Decisão: Pint, Larastan (nível 6) e Laravel Boost. Rector fica de fora.
 
-- [ ] **12. Banco dos testes**
+- [x] **12. Banco dos testes**
   Recomendação: MySQL real (banco `_testing` no container novo) em vez de SQLite, por causa de JSON e enums.
-  Decisão:
+  Decisão: ok — MySQL, banco `_testing` no container 9.7.
 
 ### Contrato e modelo de dados
 
-- [ ] **13. Entrada do JSON**
+- [x] **13. Entrada do JSON**
   Opções: upload no Filament; colar no Filament; endpoint de API para a skill; pasta monitorada.
   Recomendação: upload + colar no Filament agora; API depois.
-  Decisão:
+  Decisão: ok — upload de arquivo + campo para colar no Filament. API fica para depois.
 
-- [ ] **14. Como a skill obtém o `channel_id` (UUID)**
+- [x] **14. Como a skill obtém o `channel_id` (UUID)**
   Recomendação: tela/export com a lista de canais e IDs para colar na skill.
-  Decisão:
+  Decisão: ok — UUID visível na lista de canais com botão de copiar.
 
-- [ ] **15. Regras de revisão no import**
+- [x] **15. Regras de revisão no import**
   Casos: JSON sem `script_id` com `revision > 1`; `revision` igual ou menor que a atual; checksum igual a uma revisão já importada.
   Recomendação: rejeitar os três; o `revision` do banco é a fonte da verdade.
-  Decisão:
+  Decisão: ok — rejeitar os três casos; o banco é a fonte da verdade da revisão.
 
-- [ ] **16. Avisos × erros**
+- [x] **16. Avisos × erros**
   Casos: duração fora de ±20%; idioma do roteiro diferente do canal; `visual.type: character` em canal sem personagem;
   `pose` inexistente no personagem.
   Recomendação: definir quais bloqueiam o import e quais viram aviso exibido no painel.
-  Decisão:
+  Decisão: **Bloqueia:** idioma do roteiro diferente do canal; template inexistente ou `params` inválidos. **Aviso:** cena `character` em canal sem personagem; `pose` inexistente; duração fora de ±20%.
 
-- [ ] **17. Catálogo inicial de templates**
+- [x] **17. Catálogo inicial de templates**
   O schema valida `params` contra `params_schema`, mas nenhum template está definido. O exemplo usa `timeline`
   e `labeled_diagram`. Quais templates e com que parâmetros?
-  Decisão:
+  Decisão: seed de `timeline` e `labeled_diagram` globais com `params_schema` mínimo (campos do `elevator.v1.json`). Demais templates no painel; implementação na Fase 3.
 
-- [ ] **18. `channels.voice_id` único**
+- [x] **18. `channels.voice_id` único**
   Do jeito atual, uma voz não pode ser usada por dois canais. É intencional?
-  Decisão:
+  Decisão: sim — uma voz por canal (índice único mantido).
 
-- [ ] **19. Colunas e enums que parecem faltar**
+- [x] **19. Colunas e enums que parecem faltar**
   - `voices`: `name`, `model_id` (modelo da ElevenLabs), `language`.
   - `pipeline_steps`: `estimated_cost_usd` (painel "estimado × real").
   - Registro de **aprovação de orçamento** (quem, quando, valor).
   - Enum `step` sem `import`, `shorts`, `review`.
-  Decisão:
+  Decisão: aprovados os quatro: `voices.name/model_id/language`; `pipeline_steps.estimated_cost_usd`; tabela `budget_approvals`; steps `import`, `shorts`, `review`.
 
-- [ ] **20. Soft deletes** em canais, vozes e personagens
+- [x] **20. Soft deletes** em canais, vozes e personagens
   Recomendação: sim.
-  Decisão:
+  Decisão: sim — canais, vozes, personagens e templates.
 
-- [ ] **21. Idioma e fuso do painel**
+- [x] **21. Idioma e fuso do painel**
   Recomendação: Filament em pt_BR, `America/Sao_Paulo`; código em inglês.
-  Decisão:
+  Decisão: ok — pt_BR, `America/Sao_Paulo` (banco em UTC).
 
-- [ ] **22. Critério de "Fase 1 pronta"**
+- [x] **22. Critério de "Fase 1 pronta"**
   Proposta:
   - `elevator.v1.json` importa;
   - casos inválidos são rejeitados com mensagens claras;
   - CRUD de canais, vozes, personagens, templates e preços funciona;
   - Pest cobre todas as regras do importador.
-  Decisão:
+  Decisão: aprovado. Inclui: Docker sobe com um comando; login Filament; CRUD de canais, vozes, personagens, templates e preços; import do exemplo por upload e por colar; erros por campo/cena e avisos; Pest cobrindo o importador; Pint e Larastan limpos.
 
 ---
 

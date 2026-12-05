@@ -15,3 +15,21 @@
 | 11 | Créditos de API: construção do sistema (Claude Code) e tarefas automáticas (SEO, Shorts em lote, correção de JSON) | Assinatura fica para o trabalho criativo |
 | 12 | Opus 5.5 como modelo padrão quando houver chamada de API de roteiro; Sonnet 5.5 para tarefas menores; Batch API onde não houver pressa | Fable 5.2 custa o dobro do Opus 5.5 |
 | 13 | Evitar temas de saúde, finanças e jurídico em canais com personagem | Política de conteúdo inautêntico do YouTube (julho de 2026) |
+| 14 | MySQL 9.7 em container próprio na porta 3307 (host); app em 8090; Redis sem porta no host | O `container_mysql` existente é 8.0.32 e atende outro projeto; não deve ser tocado |
+| 15 | Imagem `php:8.5-fpm` + nginx próprios; serviços: app, nginx, horizon, scheduler, mysql, redis | Controle total de extensões e ferramentas; sem conflito de nomes/portas do Sail |
+| 16 | Render em serviço separado (`renderer`: Node + Chromium + FFmpeg), acionado por job | Imagem PHP leve; escala sozinho na nuvem |
+| 17 | Arquivos de mídia em volume Docker (`storage/app`) | Bind mount no macOS é lento para vídeo |
+| 18 | Kiro orquestrado pelo Claude: `kiro-cli chat --no-interactive --model claude-opus-5.5 --effort high`, uma tarefa por vez, agentes dev + revisor, steering espelhando o CLAUDE.md | Claude especifica e revisa; Kiro implementa |
+| 19 | Kiro só executa comandos via `docker compose exec` deste projeto; nunca `docker run`, outros containers ou `git push` | Proteger os containers existentes (pmovel) |
+| 20 | Commits direto na `main`, feitos pelo Claude após revisão; remote github.com/henriquesimeao/video-pipeline-handoff | Usuário único, sem fluxo de PR |
+| 21 | Bibliotecas aprovadas: `opis/json-schema` v2, Pint, Larastan (nível 6), Laravel Boost | Suporte a draft 2020-12; qualidade; docs atualizadas para os agentes |
+| 22 | Testes em MySQL (banco `_testing` no container 9.7) | JSON e enums se comportam como em produção |
+| 23 | Import pelo Filament: upload de arquivo ou colar JSON. API fica para depois | Menor esforço na Fase 1 |
+| 24 | `channel_id` copiado da lista de canais no painel (UUID com botão de copiar) | Contrato v1 inalterado |
+| 25 | Import rejeita: JSON sem `script_id` com `revision > 1`; `revision` ≤ atual; checksum igual a revisão existente | O banco é a fonte da verdade da revisão |
+| 26 | Import **bloqueia**: idioma ≠ canal; template inexistente; `params` inválidos. **Avisa**: cena `character` sem personagem no canal; `pose` inexistente; duração fora de ±20% | A voz é do canal; cena sem template não monta |
+| 27 | Seed de templates globais `timeline` e `labeled_diagram` com `params_schema` mínimo | Permite importar o exemplo; catálogo cresce na Fase 3 |
+| 28 | Uma voz por canal (`channels.voice_id` único) | Identidade do canal; evita canais soando igual |
+| 29 | Soft deletes em channels, voices, characters, templates | Histórico de roteiros e vídeos continua íntegro |
+| 30 | Painel em pt_BR, fuso `America/Sao_Paulo`, banco em UTC | Uso pelo dono; código segue em inglês |
+| 31 | Fase 1 pronta = Docker sobe com um comando; login Filament; CRUD de canais, vozes, personagens, templates e preços; import do exemplo por upload e colar; erros por campo/cena e avisos; Pest cobrindo o importador; Pint e Larastan limpos | Critério de aceite |
