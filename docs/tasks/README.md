@@ -81,9 +81,11 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 - Tela do vídeo: «Refazer imagem» e «Tentar de novo» por etapa `visual`; prévia de imagem (a rota de mídia hoje só serve áudio).
 - SEO: `BuildSeo` depois de `VideoAudioCompleted`; formulário para editar `videos.seo`.
 - Remover a opção «Queimar legendas no vídeo longo» e `burnCaptionsLong` (decisão 82).
-- Reiniciar o Horizon (supervisores `audio` e `visual`).
-- Conflito esperado: `ProviderPriceSeeder`/`SeederTest` entre T12 e T13 (7 preços).
+- ~~Reiniciar o Horizon~~ (feito: supervisores `audio`, `visual`, `music`). ~~Conflito do seeder~~ (resolvido no merge da T13).
 - Cota compartilhada: `SceneAudioGenerator::runningCredits()` deve somar também `MusicGenerator::runningCredits()`; `quotaNeed()`/`isPausedFor()` considerar a etapa `music`.
 - Listener de `VideoAudioCompleted` também despacha `BuildSeo`; ação «Tentar de novo» da música.
 - Do review da T12 (M3) para o áudio: `SceneAudioGenerator::completeOwnPair` deve checar o custo pela geração (asset), não por qualquer linha da etapa.
 - Aprovação de orçamento/«Retomar» considerando qualquer etapa pausada (audio, visual, music) — review T12 M4.
+- Lock `quota:elevenlabs`: música segura 180 s com leitura de assinatura de 120 s; o áudio (T09b) segura 30 s e espera 20 s com leitura de 10 s. Alinhar a música ao áudio (timeout curto na leitura, lock 30 s).
+- `config/horizon.php`: comentário do `supervisor-audio` diz 180 s; o job da T09b usa 200 s. `VoiceSpikeCommand` deve usar `Subscription::PCM_44100_TIERS`.
+- Painel: mostrar `seo.warnings` (`SeoWarning::message()`); aviso «já na fila» quando `redo()`/`retry()` de imagem devolvem `false`; chamar `VisualProduction::start()` antes do áudio (ou tratar `VisualScriptException`).
