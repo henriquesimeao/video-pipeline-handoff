@@ -73,7 +73,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T12 | concluída, revisada e integrada (com T12b); 1380 testes na main; `pipeline:image-spike` disponível |
 | T12c | concluída e integrada (custo pelos tokens reais, decisão 88); 1637 testes |
 | T14a | implementada (4 templates, `/assemblies`: −14 LUFS, GOP 15 fechado, faststart; ~2 s de render por s de vídeo); em revisão |
-| T14b | implementada (1684 testes após merge da main); em revisão |
+| T14b | implementada e revisada; correções na T14d (em execução) |
 | T14c | orquestração do render + modo teste (decisão 93) — aguardando T12c, T14a, T14b |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
 | T15 | a especificar |
