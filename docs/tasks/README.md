@@ -74,7 +74,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T12c | custo das imagens pelos tokens reais (decisão 88) — em execução |
 | T14a | templates + `/assemblies` (decisões 89–92) — em execução |
 | T14b | integração da Fase 3 — em execução |
-| T14c | orquestração do render — aguardando T12c, T14a, T14b |
+| T14c | orquestração do render + modo teste (decisão 93) — aguardando T12c, T14a, T14b |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
 | T15 | a especificar |
 | T16 | a especificar |

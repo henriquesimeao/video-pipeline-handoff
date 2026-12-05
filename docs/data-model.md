@@ -100,6 +100,7 @@ Coluna gerada `global_key` (= `key` quando `channel_id` é nulo) com índice ún
 | renderer | enum(hyperframes, remotion) | resolvido no início |
 | status | enum | draft, producing, review, approved, published, failed, paused_budget |
 | duration_ms | int, nullable | do áudio |
+| test_mode | bool, default false | vídeo de teste (decisão 93): áudio 24 kHz, sem upload |
 | seo | json, nullable | título, descrição (com capítulos), tags; editável antes do upload (decisão 81) |
 | youtube_video_id | string, nullable | |
 | published_at | datetime, nullable | |
