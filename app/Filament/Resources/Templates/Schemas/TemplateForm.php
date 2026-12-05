@@ -10,6 +10,7 @@ use App\Models\Channel;
 use App\Models\Template;
 use App\Rules\NotTrashed;
 use App\Rules\UniqueIncludingTrashed;
+use App\Rules\ValidTemplateParamsSchema;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\TextInput;
 use Filament\Schemas\Components\Section;
@@ -72,7 +73,8 @@ final class TemplateForm
                             )),
                         JsonEditor::make('params_schema', self::DEFAULT_PARAMS_SCHEMA)
                             ->label('Schema dos parâmetros (JSON Schema)')
-                            ->helperText('JSON Schema (draft 2020-12) que valida visual.params das cenas que usam este template.')
+                            ->helperText('JSON Schema (draft 2020-12) que valida visual.params das cenas que usam este template. Só referências internas (#, #/… ou #âncora), sem ciclos.')
+                            ->rule(new ValidTemplateParamsSchema)
                             ->columnSpanFull(),
                     ]),
             ]);

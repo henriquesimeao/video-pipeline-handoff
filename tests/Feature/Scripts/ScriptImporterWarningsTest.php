@@ -133,4 +133,15 @@ describe('character (decision 26)', function (): void {
             )
             ->and($result->revision?->fresh()?->warnings[1]['code'] ?? null)->toBe('character_deleted');
     });
+
+    it('does not also warn about character scenes when the character was soft-deleted', function (): void {
+        $channel = ScriptFixtures::exampleChannel(poses: ['pointing']);
+        $channel->character?->delete();
+
+        // Scenes s001 and s006 of the example have `visual.type: character`.
+        $result = importScript(ScriptFixtures::exampleJson());
+
+        expect($result->ok)->toBeTrue()
+            ->and(issueCodes($result, 'warnings'))->toBe(['duration_mismatch', 'character_deleted']);
+    });
 });
