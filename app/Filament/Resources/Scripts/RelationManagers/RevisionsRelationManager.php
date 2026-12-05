@@ -12,6 +12,7 @@ use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Builder;
 
 /**
  * Revisions of a script. Read-only (revisions are immutable); "Ver" shows that revision's details on the page.
@@ -27,6 +28,8 @@ final class RevisionsRelationManager extends RelationManager
     public function table(Table $table): Table
     {
         return $table
+            // Only the columns shown here, never the payload.
+            ->modifyQueryUsing(fn (Builder $query): Builder => $query->select(RevisionAttributes::listColumns()))
             ->recordTitleAttribute('revision')
             ->modelLabel('revisão')
             ->pluralModelLabel('revisões')

@@ -14,6 +14,23 @@ use Carbon\CarbonInterface;
 final class RevisionAttributes
 {
     /**
+     * Columns the scripts list and the revisions table read: never `payload`, which can be large.
+     */
+    public const array LIST_COLUMNS = ['id', 'script_id', 'revision', 'schema_version', 'imported_at', 'warnings', 'checksum'];
+
+    /**
+     * {@see LIST_COLUMNS} qualified with the table name (the `latestOfMany` query joins the table with itself).
+     *
+     * @return list<string>
+     */
+    public static function listColumns(): array
+    {
+        $table = (new ScriptRevision)->getTable();
+
+        return array_map(static fn (string $column): string => "{$table}.{$column}", self::LIST_COLUMNS);
+    }
+
+    /**
      * @return array<array-key, mixed>
      */
     public static function payload(ScriptRevision $revision): array

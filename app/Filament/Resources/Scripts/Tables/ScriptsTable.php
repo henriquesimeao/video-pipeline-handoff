@@ -28,7 +28,7 @@ final class ScriptsTable
             ->modifyQueryUsing(fn (Builder $query): Builder => $query->with([
                 // Scripts of a soft-deleted channel stay listed, with the channel labelled "(excluído)".
                 'channel' => fn (Relation $relation): Builder => $relation->getQuery()->withoutGlobalScope(SoftDeletingScope::class),
-                'latestRevision',
+                'latestRevision' => fn (Relation $relation): Builder => $relation->getQuery()->select(RevisionAttributes::listColumns()),
             ]))
             ->columns([
                 TextColumn::make('title')

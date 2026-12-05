@@ -24,8 +24,10 @@ final readonly class RevisionSummary
 
     /**
      * @param  array<array-key, mixed>  $payload  the revision payload (decoded JSON)
+     * @param  bool  $channelHasCharacter  false when the script's channel has no character (or it was soft-deleted):
+     *                                     `character` objects are then ignored, as the importer does, so no pose is shown
      */
-    public function __construct(private array $payload) {}
+    public function __construct(private array $payload, private bool $channelHasCharacter = true) {}
 
     /**
      * @return list<SceneRow>
@@ -46,7 +48,7 @@ final readonly class RevisionSummary
                 'words' => $words,
                 'estimated' => NarrationDuration::format(NarrationDuration::estimatedSeconds($words)),
                 'visual' => $visualType === 'template' && $template !== null ? "template · {$template}" : $visualType,
-                'pose' => self::string($scene, 'character.pose'),
+                'pose' => $this->channelHasCharacter ? self::string($scene, 'character.pose') : null,
             ];
         }
 

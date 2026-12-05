@@ -27,6 +27,13 @@ it('summarizes each scene of the example at 150 words per minute', function (): 
         ->and($scenes[0]['section'])->toBe('Intro');
 });
 
+it('shows no pose when the channel has no character', function (): void {
+    $scenes = (new RevisionSummary(elevatorPayload(), channelHasCharacter: false))->scenes();
+
+    expect(array_column($scenes, 'pose'))->toBe([null, null, null, null, null, null])
+        ->and(array_column($scenes, 'visual'))->toContain('character');
+});
+
 it('totals the example: 6 scenes, 130 words, 0:52 against 25:00', function (): void {
     expect((new RevisionSummary(elevatorPayload()))->totals())->toBe([
         'scenes' => 6,

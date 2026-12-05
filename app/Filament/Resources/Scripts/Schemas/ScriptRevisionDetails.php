@@ -8,6 +8,7 @@ use App\Domain\Scripts\NarrationDuration;
 use App\Filament\Resources\Scripts\Support\ImportIssueGroups;
 use App\Filament\Resources\Scripts\Support\RevisionAttributes;
 use App\Filament\Resources\Scripts\Support\RevisionSummary;
+use App\Models\Channel;
 use App\Models\ScriptRevision;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\RepeatableEntry\TableColumn;
@@ -34,7 +35,8 @@ final class ScriptRevisionDetails
             ]);
         }
 
-        $summary = new RevisionSummary(RevisionAttributes::payload($revision));
+        $channelHasCharacter = self::channelHasCharacter($revision);
+        $summary = new RevisionSummary(RevisionAttributes::payload($revision), $channelHasCharacter);
         $isCurrent = $revision->revision === $revision->script?->current_revision;
         $warnings = RevisionAttributes::warnings($revision);
 
@@ -51,7 +53,7 @@ final class ScriptRevisionDetails
                     ->schema([
                         self::warningsSection($warnings),
                         self::totalsSection($summary),
-                        self::scenesSection($summary),
+                        self::scenesSection($summary, $channelHasCharacter),
                         self::shortsSection($summary),
                         self::sourcesSection($summary),
                     ]),
@@ -115,9 +117,27 @@ final class ScriptRevisionDetails
             ]);
     }
 
-    private static function scenesSection(RevisionSummary $summary): Section
+    /**
+     * Whether the script's channel (soft-deleted or not) has a character that is not soft-deleted.
+     */
+    private static function channelHasCharacter(ScriptRevision $revision): bool
+    {
+        $channelId = $revision->script?->channel_id;
+
+        if ($channelId === null) {
+            return false;
+        }
+
+        // `Channel::character()` hides soft-deleted characters.
+        return Channel::withTrashed()->find($channelId)?->character !== null;
+    }
+
+    private static function scenesSection(RevisionSummary $summary, bool $channelHasCharacter): Section
     {
         return Section::make('Cenas')
+            ->description($channelHasCharacter
+                ? null
+                : 'O canal não tem personagem (ou ele foi excluído): as poses do roteiro são ignoradas.')
             ->compact()
             ->secondary()
             ->schema([
