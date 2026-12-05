@@ -44,7 +44,7 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 | T04d | concluída, revisada e integrada (com T04e; tema encerrado, decisão 65) |
 | T07 | concluída, revisada e integrada (com T07b) |
 | T08 | concluída, revisada e integrada (com T08b) |
-| T09 | em execução |
+| T09 | implementada; em revisão (main já mesclada no branch, 1205 testes) |
 | T08c | concluída e integrada (teste de modelos em 24 kHz, decisão 66) |
 | T10 | concluída, revisada e integrada (com T10b); falta ligar ao evento da T09 |
 
@@ -53,3 +53,23 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 Clone limpo do GitHub (`df4b160`) subido como projeto Docker separado: `cp .env.example .env` + senhas + `docker compose up -d --build`.
 O bootstrap rodou `composer install`, gerou `APP_KEY`, migrou e semeou; `/admin/login` 200; Horizon rodando; o exemplo
 `elevator.v1.json` importou (revisão 1, 1 aviso de duração); 426 testes verdes. Critério "Docker sobe com um comando" (decisão 31) atendido.
+
+## Fase 3 — visuais e render (decisões 67–81)
+
+```
+T11 Serviço renderer (HyperFrames) + cliente Laravel     ┐
+T12 Imagens de cena com Gemini                            ├ paralelo (T12/T13 partem do branch da T09)
+T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
+ └─ T14 Composição + render + mix (depois de T09, T11–T13)
+     ├─ T15 Thumbnail
+     └─ T16 Teste lado a lado HyperFrames × Remotion
+```
+
+| Tarefa | Status |
+|---|---|
+| T11 | em execução |
+| T12 | em execução |
+| T13 | em execução |
+| T14 | a especificar |
+| T15 | a especificar |
+| T16 | a especificar |
