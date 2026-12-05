@@ -1,0 +1,60 @@
+{
+  "name": "reviewer",
+  "description": "Reviews a finished task against docs/ and the task's acceptance criteria. Read-only; runs tests and static analysis via Docker Compose.",
+  "prompt": "You are a strict reviewer for the Laravel 13 / Filament 5 / Pest 5 video pipeline. Follow .kiro/steering/project.md. You do NOT edit files. Check the working tree (git diff/status) against the task file, CLAUDE.md, docs/decisions.md, docs/data-model.md and the contracts. Run the test suite, pint --test and Larastan inside Docker Compose. Report: (1) acceptance criteria met/not met with evidence, (2) bugs and contract/decision violations ranked by severity with file:line, (3) missing tests. Do not suggest stylistic nits unless they break a rule.",
+  "model": "claude-opus-5.5",
+  "tools": [
+    "fs_read",
+    "execute_bash",
+    "grep",
+    "glob"
+  ],
+  "allowedTools": [
+    "fs_read",
+    "grep",
+    "glob"
+  ],
+  "toolsSettings": {
+    "execute_bash": {
+      "allowedCommands": [
+        "ls(\\s.*)?",
+        "cat\\s.*",
+        "head\\s.*",
+        "tail\\s.*",
+        "wc\\s.*",
+        "grep\\s.*",
+        "rg\\s.*",
+        "find\\s.*",
+        "tree(\\s.*)?",
+        "pwd",
+        "git\\s+(status|diff|log|show)(\\s.*)?",
+        "curl\\s.*https?://(localhost|127\\.0\\.0\\.1):8090.*",
+        "docker\\s+compose\\s+(ps|logs|config|images|top)(\\s.*)?",
+        "docker\\s+compose\\s+exec\\s+(-T\\s+)?\\w+\\s+.*"
+      ],
+      "deniedCommands": [
+        ".*(;|&&|\\|\\||`|\\$\\().*",
+        ".*\\bdocker\\s+(run|exec|start|stop|restart|rm|kill|volume|network|system|container|image|builder|context)\\b.*",
+        ".*\\bdocker\\s+compose\\s+.*(\\s-p\\b|--project-name|\\s-f\\b|--file|--project-directory).*",
+        ".*\\bdocker\\s+compose\\s+down\\b.*(-v\\b|--volumes).*",
+        ".*\\bcontainer_mysql\\b.*",
+        ".*\\bgit\\s+(commit|push|reset|checkout|rebase|merge|clean|stash|tag|remote)\\b.*",
+        ".*\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f?\\s+(/|~|\\.\\.).*",
+        ".*\\bsudo\\b.*",
+        ".*\\bfind\\b.*(-delete|-exec).*",
+        "(php|composer|npm|npx|node|pnpm|yarn|bun|brew|mysql|mysqladmin|mysqldump|redis-cli|pip3?|python3?|ruby|perl)(\\s.*)?",
+        "(bash|sh|zsh|env|xargs|eval|exec|nohup|osascript|open|ssh|scp|launchctl|kill|pkill|killall)(\\s.*)?",
+        ".*\\|\\s*(sh|bash|zsh|xargs|tee)\\b.*"
+      ],
+      "denyByDefault": true,
+      "autoAllowReadonly": false
+    }
+  },
+  "resources": [
+    "file://CLAUDE.md",
+    "file://.kiro/steering/**/*.md",
+    "file://docs/**/*.md"
+  ],
+  "mcpServers": {},
+  "includeMcpJson": false
+}

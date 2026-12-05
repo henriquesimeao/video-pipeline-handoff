@@ -21,7 +21,7 @@ a partir de um roteiro aprovado em JSON. Planejamento feito em 05/12/2026.
 | Filas | Laravel Horizon + Redis |
 | Painel | Filament 5 (Livewire 4), sem React |
 | Autenticação | Login do próprio Filament (usuário único) |
-| Testes | Pest 4 |
+| Testes | Pest 5 (PHPUnit 13) |
 | IDs | UUID v7 (`HasUuids` nativo), coluna `CHAR(36)` |
 | Nomes | Inglês em código, tabelas e JSON |
 | Arquivos | Disco `local` agora; S3 depois (sempre via `disk` + `path`) |

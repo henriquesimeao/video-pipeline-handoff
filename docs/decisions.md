@@ -9,7 +9,7 @@
 | 5 | Voz fixa por canal, fora do roteiro | Identidade do canal; um roteiro nunca troca a voz por engano |
 | 6 | Personagem opcional por canal (sprites + Rhubarb) | Consistência total e custo zero por vídeo; canais sem personagem também são suportados |
 | 7 | Renderizador selecionável: HyperFrames ou Remotion, via interface | Testar os dois com o mesmo roteiro; HyperFrames é Apache 2.0 e HTML; Remotion é mais maduro (grátis até 3 pessoas) |
-| 8 | Laravel 13 + PHP 8.5 + MySQL 9.7 LTS + Horizon + Filament 5 + Pest 4 | Definição do dono; PHP 8.5 é a maior versão suportada pelo Laravel 13 |
+| 8 | Laravel 13 + PHP 8.5 + MySQL 9.7 LTS + Horizon + Filament 5 + Pest 4 (trocado para Pest 5 na decisão 32) | Definição do dono; PHP 8.5 é a maior versão suportada pelo Laravel 13 |
 | 9 | UUID v7 com `HasUuids` nativo, `CHAR(36)` | Padrão RFC 9562, nativo no Laravel; `BINARY(16)` só se o volume exigir |
 | 10 | Storage local agora, S3 depois, sempre via `disk` + `path` | Migração sem mudar tabelas |
 | 11 | Créditos de API: construção do sistema (Claude Code) e tarefas automáticas (SEO, Shorts em lote, correção de JSON) | Assinatura fica para o trabalho criativo |
@@ -33,3 +33,4 @@
 | 29 | Soft deletes em channels, voices, characters, templates | Histórico de roteiros e vídeos continua íntegro |
 | 30 | Painel em pt_BR, fuso `America/Sao_Paulo`, banco em UTC | Uso pelo dono; código segue em inglês |
 | 31 | Fase 1 pronta = Docker sobe com um comando; login Filament; CRUD de canais, vozes, personagens, templates e preços; import do exemplo por upload e colar; erros por campo/cena e avisos; Pest cobrindo o importador; Pint e Larastan limpos | Critério de aceite |
+| 32 | Pest 5 em vez de Pest 4 | Pest 5 é a versão atual (5.3.7); Pest 4 parou em ago/2026. Exige Laravel ≥ 13.23 e PHP ≥ 8.4 |

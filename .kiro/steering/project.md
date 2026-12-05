@@ -1,0 +1,50 @@
+---
+inclusion: always
+---
+
+# Video Pipeline — steering
+
+You are implementing a Laravel system that turns an approved script (JSON) into YouTube videos.
+The full context lives in the repository; read it before working:
+
+- `CLAUDE.md` — product, stack, business rules, MVP phases (source of truth).
+- `docs/decisions.md` — every decision and why. Never contradict a decision.
+- `docs/data-model.md` — approved tables and columns.
+- `docs/contracts/script.schema.v1.json` + `docs/contracts/examples/elevator.v1.json` — the script contract.
+- `docs/tasks/` — the task you were given. Do exactly that task, nothing beyond it.
+
+## Hard rules
+
+1. **Scope.** Implement only the task you were given. If something is missing or ambiguous, stop and
+   write the question in your final report instead of guessing. Do not start the next phase.
+2. **No new libraries** beyond those approved in `docs/decisions.md` (and those the task names).
+   If you think one is needed, list it in your report; do not install it.
+3. **Never edit** `CLAUDE.md`, `docs/**` or `.kiro/**`. Contracts change only through a new schema version,
+   decided by the project owner.
+4. **Commands run only through this project's Docker Compose**, from the repository root:
+   `docker compose exec app …`, `docker compose run --rm app …`, `docker compose up -d --build`, `ps`, `logs`, etc.
+   Never `docker run`, `docker exec`, `docker stop/rm/kill`, `docker volume/network/system …`, never `-p`/`-f`
+   to target another project, never `down -v`. Another project's MySQL (`container_mysql`, port 3306) is running on
+   this machine and must never be touched. Do not run PHP, Composer or Node directly on the host.
+5. **No git commits or pushes.** The orchestrator reviews and commits.
+6. **Secrets** only in `.env` (never committed). Keep `.env.example` up to date with safe placeholders.
+
+## Stack and conventions
+
+- Laravel 13, PHP 8.5, MySQL 9.7 (host port 3307), Redis, Horizon, Filament 5 (Livewire 4), Pest 5.
+- Every table: `id` UUID v7 via native `HasUuids`, `CHAR(36)` (`$table->uuid('id')->primary()`), `timestamps`.
+  This includes `users`. Foreign keys with `foreignUuid()`.
+- English for code, tables, columns, JSON and enum values. Filament UI labels in pt_BR.
+- Files always as `disk` + `path` columns; never absolute paths in the database.
+- Enums as PHP backed enums in `app/Enums`, stored as strings.
+- Prices and costs as `decimal` columns, handled as strings/BCMath, never floats.
+- Strict types (`declare(strict_types=1);`) in new PHP files. Final classes by default.
+- Tests with Pest 5 against the MySQL `video_pipeline_testing` database (`RefreshDatabase`).
+  Every rule you implement has a test. Code must pass `pint --test` and Larastan (level in `phpstan.neon`).
+
+## Final report (always)
+
+End every run with a report containing:
+1. What you changed (files, grouped).
+2. Commands you ran to verify, with their real result (tests, pint, larastan, HTTP checks).
+3. Anything not done, deviations from the task, and open questions.
