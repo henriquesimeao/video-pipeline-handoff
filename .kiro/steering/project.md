@@ -48,3 +48,16 @@ End every run with a report containing:
 1. What you changed (files, grouped).
 2. Commands you ran to verify, with their real result (tests, pint, larastan, HTTP checks).
 3. Anything not done, deviations from the task, and open questions.
+
+## Parallel mode (agent `laravel-dev-worktree`)
+
+You are in a git worktree, not the main checkout. Other agents work in other worktrees at the same time.
+
+- Never run `docker compose up/down/build/exec/stop/restart`: those act on the shared stack, which runs the **main** checkout.
+- Run every PHP/Composer command as a one-off container that mounts this worktree, without touching dependencies:
+  `docker compose run --rm --no-deps app <command>` (MySQL and Redis are already running and reachable as `mysql` and `redis`).
+- First run `docker compose run --rm --no-deps app composer install` (vendor/ is not shared between worktrees).
+- Use **only your own test database**, given in the task prompt, e.g.:
+  `docker compose run --rm --no-deps -e DB_DATABASE=video_pipeline_testing_t03 app ./vendor/bin/pest`.
+  Never use `video_pipeline_testing` or `video_pipeline` from a worktree.
+- New migrations: keep timestamps in your own task's order; the orchestrator resolves ordering when merging.

@@ -19,7 +19,7 @@
 | 15 | Imagem `php:8.5-fpm` + nginx próprios; serviços: app, nginx, horizon, scheduler, mysql, redis | Controle total de extensões e ferramentas; sem conflito de nomes/portas do Sail |
 | 16 | Render em serviço separado (`renderer`: Node + Chromium + FFmpeg), acionado por job | Imagem PHP leve; escala sozinho na nuvem |
 | 17 | Arquivos de mídia em volume Docker (`storage/app`) | Bind mount no macOS é lento para vídeo |
-| 18 | Kiro orquestrado pelo Claude: `kiro-cli chat --no-interactive --model claude-opus-5.5 --effort high`, uma tarefa por vez, agentes dev + revisor, steering espelhando o CLAUDE.md | Claude especifica e revisa; Kiro implementa |
+| 18 | Kiro orquestrado pelo Claude: `kiro-cli chat --no-interactive --model claude-opus-5.5 --effort high`, agentes dev + revisor (paralelismo: decisão 33), steering espelhando o CLAUDE.md | Claude especifica e revisa; Kiro implementa |
 | 19 | Kiro só executa comandos via `docker compose exec` deste projeto; nunca `docker run`, outros containers ou `git push` | Proteger os containers existentes (pmovel) |
 | 20 | Commits direto na `main`, feitos pelo Claude após revisão; remote github.com/henriquesimeao/video-pipeline-handoff | Usuário único, sem fluxo de PR |
 | 21 | Bibliotecas aprovadas: `opis/json-schema` v2, Pint, Larastan (nível 6), Laravel Boost | Suporte a draft 2020-12; qualidade; docs atualizadas para os agentes |
@@ -34,3 +34,6 @@
 | 30 | Painel em pt_BR, fuso `America/Sao_Paulo`, banco em UTC | Uso pelo dono; código segue em inglês |
 | 31 | Fase 1 pronta = Docker sobe com um comando; login Filament; CRUD de canais, vozes, personagens, templates e preços; import do exemplo por upload e colar; erros por campo/cena e avisos; Pest cobrindo o importador; Pint e Larastan limpos | Critério de aceite |
 | 32 | Pest 5 em vez de Pest 4 | Pest 5 é a versão atual (5.3.7); Pest 4 parou em ago/2026. Exige Laravel ≥ 13.23 e PHP ≥ 8.4 |
+| 33 | Vários agentes Kiro em paralelo quando as tarefas forem independentes: um git worktree por tarefa, testes via `docker compose run --rm` com banco de teste próprio (`video_pipeline_testing_<tarefa>`); o agente paralelo não usa `up`/`down`/`exec`. Claude faz o merge após o revisor | Pedido do dono; acelera sem um agente pisar no outro |
+| 34 | Template do canal com a mesma `key` de um global substitui o global para aquele canal. `key` única por canal e única entre os globais | Canal customiza sem mudar o roteiro |
+| 35 | Avisos do import gravados em `script_revisions.warnings` (json) | Avisos visíveis depois do import, na tela do roteiro |

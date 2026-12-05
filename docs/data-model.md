@@ -65,6 +65,7 @@ erDiagram
 | params_schema | json | JSON Schema dos parâmetros |
 
 Implementações por renderizador ficam no código (adaptadores), indexadas por `key`.
+`key` única por canal e única entre os globais; o template do canal substitui o global de mesma `key` (decisão 34).
 
 ### scripts
 | Coluna | Tipo | Nota |
@@ -85,6 +86,7 @@ Implementações por renderizador ficam no código (adaptadores), indexadas por 
 | payload | json | JSON importado, imutável |
 | checksum | string | sha256 do payload |
 | imported_at | datetime | |
+| warnings | json, nullable | avisos do import (decisão 35) |
 
 ### videos
 | Coluna | Tipo | Nota |

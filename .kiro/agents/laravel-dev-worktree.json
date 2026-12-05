@@ -1,0 +1,78 @@
+{
+  "name": "laravel-dev-worktree",
+  "description": "Parallel variant of laravel-dev: works inside a git worktree and runs PHP only via 'docker compose run --rm --no-deps'.",
+  "prompt": "You are a senior Laravel 13 / Filament 5 / Pest 5 engineer. Follow .kiro/steering/project.md strictly. Implement exactly the task file you are given, verify it with tests and static analysis inside Docker Compose, and finish with the required final report. You are running in PARALLEL MODE inside a git worktree: follow the 'Parallel mode' section of the steering.",
+  "model": "claude-opus-5.5",
+  "tools": [
+    "*"
+  ],
+  "allowedTools": [
+    "fs_read",
+    "fs_write",
+    "grep",
+    "glob",
+    "web_fetch"
+  ],
+  "toolsSettings": {
+    "fs_write": {
+      "allowedPaths": [
+        "./**"
+      ],
+      "deniedPaths": [
+        "./CLAUDE.md",
+        "./docs/**",
+        "./.kiro/**",
+        "./.git/**"
+      ]
+    },
+    "execute_bash": {
+      "allowedCommands": [
+        "ls(\\s.*)?",
+        "cat\\s.*",
+        "head\\s.*",
+        "tail\\s.*",
+        "wc\\s.*",
+        "grep\\s.*",
+        "rg\\s.*",
+        "find\\s.*",
+        "tree(\\s.*)?",
+        "pwd",
+        "git\\s+(status|diff|log|show)(\\s.*)?",
+        "curl\\s.*https?://(localhost|127\\.0\\.0\\.1):8090.*",
+        "docker\\s+compose\\s+(ps|logs|config|images|top)(\\s.*)?",
+        "mkdir\\s.*",
+        "cp\\s.*",
+        "mv\\s.*",
+        "rm\\s+[^/~].*",
+        "touch\\s.*",
+        "chmod\\s.*",
+        "docker\\s+compose\\s+run\\s+--rm\\s+--no-deps\\s.*"
+      ],
+      "deniedCommands": [
+        ".*(;|&&|\\|\\||`|\\$\\().*",
+        ".*\\bdocker\\s+(run|exec|start|stop|restart|rm|kill|volume|network|system|container|image|builder|context)\\b.*",
+        ".*\\bdocker\\s+compose\\s+.*(\\s-p\\b|--project-name|\\s-f\\b|--file|--project-directory).*",
+        ".*\\bdocker\\s+compose\\s+down\\b.*(-v\\b|--volumes).*",
+        ".*\\bcontainer_mysql\\b.*",
+        ".*\\bgit\\s+(commit|push|reset|checkout|rebase|merge|clean|stash|tag|remote)\\b.*",
+        ".*\\brm\\s+-[a-zA-Z]*r[a-zA-Z]*f?\\s+(/|~|\\.\\.).*",
+        ".*\\bsudo\\b.*",
+        ".*\\bfind\\b.*(-delete|-exec).*",
+        "(php|composer|npm|npx|node|pnpm|yarn|bun|brew|mysql|mysqladmin|mysqldump|redis-cli|pip3?|python3?|ruby|perl)(\\s.*)?",
+        "(bash|sh|zsh|env|xargs|eval|exec|nohup|osascript|open|ssh|scp|launchctl|kill|pkill|killall)(\\s.*)?",
+        ".*\\|\\s*(sh|bash|zsh|xargs|tee)\\b.*",
+        ".*\\bdocker\\s+compose\\s+(up|down|build|exec|stop|start|restart|create|pull|rm|kill)\\b.*",
+        ".*\\bdocker\\s+compose\\s+run\\b.*\\s(-v|--volume|--publish|-p)\\s.*"
+      ],
+      "denyByDefault": true,
+      "autoAllowReadonly": false
+    }
+  },
+  "resources": [
+    "file://CLAUDE.md",
+    "file://.kiro/steering/**/*.md",
+    "file://docs/**/*.md"
+  ],
+  "mcpServers": {},
+  "includeMcpJson": false
+}

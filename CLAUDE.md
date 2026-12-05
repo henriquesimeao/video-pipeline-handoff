@@ -82,10 +82,27 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
 4. Personagem (sprites + Rhubarb).
 5. Shorts, revisão final e upload.
 
+## Fluxo de trabalho (Claude → Kiro)
+
+- O Claude especifica cada tarefa em `docs/tasks/Txx-*.md`, executa com o Kiro e integra.
+  Chamada: `kiro-cli chat --no-interactive --agent <agente> --model claude-opus-5.5 --effort high --trust-workspace "<tarefa>"`.
+- Agentes em `.kiro/agents/`: `laravel-dev` (implementa), `laravel-dev-worktree` (implementa em paralelo, num git worktree),
+  `reviewer` (só lê e roda testes). Regras para os agentes em `.kiro/steering/project.md`.
+- Shell dos agentes restrito ao `docker compose` deste projeto; o `container_mysql` (outro projeto, porta 3306) nunca é tocado.
+- Tarefas independentes rodam em paralelo (decisão 33). Fluxo: dev → reviewer → Claude revisa, roda testes, commita na `main`.
+- Toda decisão nova vai para `docs/decisions.md` (e `docs/data-model.md` se mudar tabela); o status das tarefas fica em
+  `docs/tasks/README.md`; as pendências, em `docs/open-questions.md`.
+
+## Ambiente local (Docker)
+
+App em http://localhost:8090 · MySQL 9.7 na porta 3307 · Redis sem porta no host · `docker compose up -d --build`.
+
 ## Referências
 
 - Modelo de dados: `docs/data-model.md`
 - Decisões e motivos: `docs/decisions.md`
 - Contrato do roteiro: `docs/contracts/script.schema.v1.json`
 - Exemplo: `docs/contracts/examples/elevator.v1.json`
+- Tarefas e status: `docs/tasks/README.md`
+- Questões em aberto: `docs/open-questions.md`
 - Whiteboard do planejamento: https://claude.ai/artifact/SDptj3Jx2CBmNQ764scrCf
