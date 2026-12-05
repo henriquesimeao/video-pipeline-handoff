@@ -55,7 +55,8 @@
         "rm\\s+[^/~].*",
         "touch\\s.*",
         "chmod\\s.*",
-        "docker\\s+compose\\s+run\\s+--rm\\s+--no-deps\\s.*"
+        "docker\\s+compose\\s+run\\s+--rm\\s+--no-deps\\s.*",
+        "docker\\s+compose\\s+build\\s+(--no-cache\\s+)?renderer"
       ],
       "deniedCommands": [
         ".*(;|&&|\\|\\||`|\\$\\().*",
@@ -70,8 +71,9 @@
         "(php|composer|npm|npx|node|pnpm|yarn|bun|brew|mysql|mysqladmin|mysqldump|redis-cli|pip3?|python3?|ruby|perl)(\\s.*)?",
         "(bash|sh|zsh|env|xargs|eval|exec|nohup|osascript|open|ssh|scp|launchctl|kill|pkill|killall)(\\s.*)?",
         ".*\\|\\s*(sh|bash|zsh|xargs|tee)\\b.*",
-        ".*\\bdocker\\s+compose\\s+(up|down|build|exec|stop|start|restart|create|pull|rm|kill)\\b.*",
-        ".*\\bdocker\\s+compose\\s+run\\b.*\\s(-v|--volume|--publish|-p)\\s.*"
+        ".*\\bdocker\\s+compose\\s+(up|down|exec|stop|start|restart|create|pull|rm|kill)\\b.*",
+        ".*\\bdocker\\s+compose\\s+run\\b.*\\s(-v|--volume|--publish|-p)\\s.*",
+        ".*\\bdocker\\s+compose\\s+build\\b.*\\b(app|nginx|horizon|scheduler|mysql|redis)\\b.*"
       ],
       "denyByDefault": true,
       "autoAllowReadonly": false
