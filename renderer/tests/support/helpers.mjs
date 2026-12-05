@@ -6,6 +6,7 @@ import { createService } from '../../lib/service.mjs';
 
 export const RENDERER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const FAKE_TOOLS = path.join(RENDERER_ROOT, 'tests', 'support', 'fake-tools.mjs');
+export const SPAWN_GRANDCHILD = path.join(RENDERER_ROOT, 'tests', 'support', 'spawn-grandchild.mjs');
 export const TOKEN = 'test-token-0123456789abcdef';
 
 export function fakeCommand(tool) {
@@ -32,9 +33,13 @@ export function testConfig(media, overrides = {}) {
     token: TOKEN,
     port: 0,
     concurrency: 1,
-    workers: 2,
+    workers: 1,
+    minFreeGb: 0,
+    snapshotConcurrency: 1,
+    tempDir: tmpdir(),
     renderTimeoutMs: 20_000,
     snapshotTimeoutMs: 20_000,
+    requestTimeoutMs: 60_000,
     gsapFile: media.gsapFile,
     commands: {
       hyperframes: fakeCommand('hyperframes'),
@@ -55,7 +60,7 @@ export async function startService(media, overrides = {}) {
   const { port } = service.server.address();
   const url = `http://127.0.0.1:${port}`;
 
-  async function request(method, pathname, { body, token = TOKEN, raw } = {}) {
+  async function request(method, pathname, { body, token = TOKEN, raw, signal } = {}) {
     const headers = {};
     if (token !== null) {
       headers['x-renderer-token'] = token;
@@ -63,13 +68,13 @@ export async function startService(media, overrides = {}) {
     if (body !== undefined || raw !== undefined) {
       headers['content-type'] = 'application/json';
     }
-    const response = await fetch(url + pathname, { method, headers, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) });
+    const response = await fetch(url + pathname, { method, headers, signal, body: raw ?? (body === undefined ? undefined : JSON.stringify(body)) });
     const text = await response.text();
 
-    return { status: response.status, body: text ? JSON.parse(text) : null };
+    return { status: response.status, headers: response.headers, body: text ? JSON.parse(text) : null };
   }
 
-  return { service, url, request, close: () => service.close() };
+  return { service, url, port, request, close: () => service.close() };
 }
 
 export async function waitFor(check, timeoutMs = 10_000) {
@@ -92,4 +97,36 @@ export async function readCalls(file) {
   } catch {
     return [];
   }
+}
+
+/** Value of a `--name=value` argument in a recorded call. */
+export function argValue(args, name) {
+  return args.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+}
+
+/**
+ * Whether a process still runs (a zombie counts as gone: it only waits to be reaped).
+ */
+export async function isAlive(pid) {
+  const hasProc = await readFile('/proc/self/stat', 'utf8').then(() => true, () => false);
+  if (hasProc) {
+    try {
+      const stat = await readFile(`/proc/${pid}/stat`, 'utf8');
+      const state = stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3);
+      return state !== 'Z' && state !== 'X';
+    } catch {
+      return false;
+    }
+  }
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Path of a job's status file below MEDIA_ROOT. */
+export function statusFile(media, id) {
+  return path.join(media.mediaRoot, 'renders', '.service', id, 'status.json');
 }

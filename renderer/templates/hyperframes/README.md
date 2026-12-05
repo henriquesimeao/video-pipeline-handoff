@@ -45,15 +45,28 @@ All paths are relative to `MEDIA_ROOT` (`storage/app/private` on the `media` vol
 (and the scene media) into a composition folder such as `renders/<video_id>/composition/`, then:
 
 - `POST /renders {id, composition_dir, composition?, output, fps?, quality?, workers?, video_bitrate?, variables?}`
-  → 202; poll `GET /renders/{id}`. `variables` are passed to `hyperframes render --variables-file`.
+  → 202 (200 with the current status when the id is known); poll `GET /renders/{id}`. `variables` are passed to
+  `hyperframes render --variables-file`. `workers` defaults to 1 (decision 86); more than 1 is refused (422
+  `workers_not_allowed`) unless the composition root has a `data-duration` of at most 120 s.
 - `POST /snapshots {composition_dir, at: [seconds…], output_dir, variables?}` → PNG paths (`<output_dir>/at-<s>s.png`).
   The snapshot CLI has no `--variables`, so the service mirrors the folder (hard links) into `renders/.staging/<uuid>/`,
-  injects `window.__hfVariables` (what `render --variables` sets) at the top of `index.html`, and removes the copy after.
-  Snapshots always open `index.html`.
+  injects `window.__hfVariables` (what `render --variables` sets) at the top of `index.html` (tags inside HTML comments
+  are skipped), and removes the copy after. Snapshots always open `index.html`. At most `SNAPSHOT_CONCURRENCY` (default 1)
+  run at once; more get 503 with `Retry-After`. Closing the connection cancels the snapshot.
+
+Refused by the service (422): a composition folder that contains a symlink anywhere; any path segment starting with
+`-`; any path under `renders/.service/` or `renders/.staging/` (the service's own state: `renders/.service/<id>/` holds
+the job's `status.json`, `variables.json` and the `work/` folder HyperFrames writes into before the MP4 is moved to
+`output`); variables with a `__proto__`, `constructor` or `prototype` key at any depth. Before every render and
+snapshot the service checks that `MEDIA_ROOT` and the temp dir have at least `RENDER_MIN_FREE_GB` (default 10) free:
+a render fails with that reason, a snapshot answers 507.
 
 ## Rendering notes (measured on the arm64 Mac, smoke fixture)
 
-- With `workers = 1` HyperFrames streams frames straight into FFmpeg (`streaming-encode gate … enabled: true`).
-  With 2 or more workers that gate is off (`reason: multi_worker`) and frames go to disk before encoding: watch the free
-  disk space for long videos and prefer 1 worker for 20–40 min renders until T14 measures it.
+- With `workers = 1` (the default) HyperFrames streams frames straight into FFmpeg (`streaming-encode gate … enabled: true`).
+  With 2 or more workers that gate is off (`reason: multi_worker`) and frames go to disk before encoding (~25 GB/min at
+  1080p), which is why the service allows it only for compositions of at most 120 s (decision 86).
 - `quality: draft` encodes H.264 Constrained Baseline; `delivery` (and `high`) encodes H.264 High, as decision 75 asks.
+  `RenderRequest` (Laravel) defaults to `delivery`; the final encode settings of decision 75 are applied by T14.
+- HyperFrames passes `--disable-dev-shm-usage` to Chrome for renders and snapshots, so the container's small default
+  `/dev/shm` is not a problem.

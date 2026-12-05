@@ -90,6 +90,77 @@ it('omits empty variables from the body', function (): void {
     Http::assertSent(fn (Request $request): bool => ! str_contains($request->body(), 'variables'));
 });
 
+it('asks for the delivery quality and leaves workers to the service by default', function (): void {
+    Http::fake(['http://renderer:8080/renders' => Http::response(renderStatusBody(), 202)]);
+
+    app(RendererClient::class)->submit(new RenderRequest('video-1', 'renders/c', 'renders/v.mp4'));
+
+    Http::assertSent(function (Request $request): bool {
+        $body = json_decode($request->body(), true);
+
+        return $body['quality'] === 'delivery' && ! array_key_exists('workers', $body);
+    });
+});
+
+it('tells a new job (202) from a known id (200)', function (): void {
+    Http::fake(['http://renderer:8080/renders' => Http::sequence()
+        ->push(renderStatusBody('queued'), 202)
+        ->push(renderStatusBody('done', ['progress' => 1, 'duration_ms' => 3000]), 200)]);
+    $client = app(RendererClient::class);
+    $request = new RenderRequest('video-1', 'renders/c', 'renders/v.mp4');
+
+    $first = $client->submit($request);
+    $again = $client->submit($request);
+
+    expect($first->created)->toBeTrue()
+        ->and($first->status)->toBe(RenderStatus::QUEUED)
+        ->and($again->created)->toBeFalse()
+        ->and($again->isDone())->toBeTrue();
+});
+
+it('reads a 503 health with ok false as an unhealthy service, not an error', function (): void {
+    Http::fake(['http://renderer:8080/health' => Http::response(['ok' => false, 'hyperframes' => '0.10.15', 'ffmpeg' => 'n8.0.1', 'chromium' => null], 503)]);
+
+    $health = app(RendererClient::class)->health();
+
+    expect($health->ok)->toBeFalse()
+        ->and($health->hyperframes)->toBe('0.10.15')
+        ->and($health->chromium)->toBeNull();
+});
+
+it('treats an HTML 502 from a proxy as a retryable server error without its body', function (): void {
+    Http::fake(['http://renderer:8080/renders/video-1' => Http::response('<html><body><h1>502 Bad Gateway</h1></body></html>', 502, ['Content-Type' => 'text/html'])]);
+
+    try {
+        app(RendererClient::class)->status('video-1');
+        $this->fail('expected an exception');
+    } catch (RendererServerError $exception) {
+        expect($exception->status)->toBe(502)
+            ->and($exception->errorCode)->toBeNull()
+            ->and($exception->isRetryable())->toBeTrue()
+            ->and($exception->getMessage())->toBe('Renderer HTTP 502');
+    }
+});
+
+it('never puts the token in the message or the trace of a 5xx or 422', function (int $status, string $class): void {
+    Http::fake(['http://renderer:8080/renders' => Http::response(['error' => [
+        'code' => 'some_code', 'message' => 'echo '.RENDERER_TEST_TOKEN, 'log_tail' => ['line '.RENDERER_TEST_TOKEN],
+    ]], $status)]);
+
+    try {
+        app(RendererClient::class)->submit(new RenderRequest('video-1', 'renders/c', 'renders/v.mp4'));
+        $this->fail('expected an exception');
+    } catch (RendererException $exception) {
+        expect($exception)->toBeInstanceOf($class)
+            ->and((string) $exception)->not->toContain(RENDERER_TEST_TOKEN)
+            ->and($exception->getTraceAsString())->not->toContain(RENDERER_TEST_TOKEN)
+            ->and(implode("\n", $exception->logTail))->not->toContain(RENDERER_TEST_TOKEN);
+    }
+})->with([
+    'server error' => [500, RendererServerError::class],
+    'invalid request' => [422, RendererInvalidRequest::class],
+]);
+
 it('reads a finished status', function (): void {
     Http::fake(['http://renderer:8080/renders/video-1' => Http::response(renderStatusBody('done', [
         'progress' => 1, 'duration_ms' => 3000, 'size_bytes' => 1_238_748, 'log_tail' => ['Render complete'],

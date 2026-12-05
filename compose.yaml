@@ -106,11 +106,19 @@ services:
         GID: ${HOST_GID:-1000}
     image: video-pipeline-renderer:dev
     restart: unless-stopped
+    # tini as PID 1: reaps orphaned Chrome/FFmpeg processes and forwards SIGTERM to the server.
+    init: true
+    # The server closes its port, kills running renders (SIGTERM, SIGKILL after 10 s) and records them as
+    # interrompido; 30 s covers that before Docker sends SIGKILL.
+    stop_grace_period: 30s
     environment:
       MEDIA_ROOT: /var/www/html/storage/app/private
       RENDERER_TOKEN: ${RENDERER_TOKEN:?set RENDERER_TOKEN in .env}
       RENDER_CONCURRENCY: ${RENDER_CONCURRENCY:-1}
-      RENDER_WORKERS: ${RENDER_WORKERS:-2}
+      # Decision 86: 1 worker streams frames into FFmpeg; 2+ write every frame to disk (~25 GB/min at 1080p).
+      RENDER_WORKERS: ${RENDER_WORKERS:-1}
+      RENDER_MIN_FREE_GB: ${RENDER_MIN_FREE_GB:-10}
+      SNAPSHOT_CONCURRENCY: ${SNAPSHOT_CONCURRENCY:-1}
     volumes:
       - media:/var/www/html/storage/app
       - ./renderer:/srv/renderer:ro

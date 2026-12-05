@@ -12,6 +12,10 @@ use InvalidArgumentException;
  *
  * The id makes the call idempotent: submitting a known id returns that job's current status and starts nothing,
  * so a retry after a failed job needs a new id.
+ *
+ * `quality` defaults to `delivery` (H.264 High, decision 75); the final delivery encode (bitrate, GOP, audio) is
+ * T14's job. `workers` null lets the service use its default (1, decision 86); the service refuses more than 1
+ * worker for compositions longer than 120 s.
  */
 final readonly class RenderRequest
 {
@@ -19,6 +23,8 @@ final readonly class RenderRequest
     public const string ID_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/';
 
     public const array QUALITIES = ['draft', 'looks', 'delivery', 'standard', 'high'];
+
+    public const string DEFAULT_QUALITY = 'delivery';
 
     /**
      * @param  array<string, mixed>  $variables  composition variables (`hyperframes render --variables-file`)
@@ -31,7 +37,7 @@ final readonly class RenderRequest
         public string $output,
         public string $composition = 'index.html',
         public int $fps = 30,
-        public ?string $quality = null,
+        public ?string $quality = self::DEFAULT_QUALITY,
         public ?int $workers = null,
         public ?string $videoBitrate = null,
         public array $variables = [],

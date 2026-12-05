@@ -40,12 +40,42 @@ export function variablesScript(variables) {
 }
 
 /**
+ * Ranges `[start, end)` of HTML comments (`<!-- … -->`; an unterminated one runs to the end).
+ */
+function commentRanges(html) {
+  return [...html.matchAll(/<!--[\s\S]*?(?:-->|$)/g)].map((match) => [match.index, match.index + match[0].length]);
+}
+
+/**
+ * First match of `pattern` (global regex) that does not start inside an HTML comment, or null.
+ */
+function firstOutsideComments(html, pattern) {
+  const comments = commentRanges(html);
+  for (const match of html.matchAll(pattern)) {
+    if (!comments.some(([start, end]) => match.index >= start && match.index < end)) {
+      return match;
+    }
+  }
+
+  return null;
+}
+
+/** Attributes of a start tag; quoted values may contain `>`. */
+const ATTRIBUTES = String.raw`((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>` + '`' + String.raw`]+))?)*)\s*\/?>`;
+
+/** Start tag `<name …>` (global, case-insensitive). */
+function tagPattern(name) {
+  return new RegExp(`<${name}${ATTRIBUTES}`, 'gi');
+}
+
+/**
  * Puts the variables script first: right after `<head …>`, else after `<html …>`, else at the start.
+ * Tags inside HTML comments are skipped (a commented-out `<head>` must not receive the script).
  */
 export function injectVariables(html, variables) {
   const script = variablesScript(variables);
-  for (const tag of [/<head(\s[^>]*)?>/i, /<html(\s[^>]*)?>/i]) {
-    const match = tag.exec(html);
+  for (const tag of [tagPattern('head'), tagPattern('html')]) {
+    const match = firstOutsideComments(html, tag);
     if (match) {
       const end = match.index + match[0].length;
       return html.slice(0, end) + script + html.slice(end);
@@ -53,6 +83,52 @@ export function injectVariables(html, variables) {
   }
 
   return script + html;
+}
+
+/** A start tag with its attributes. */
+const START_TAG = new RegExp(`<([a-zA-Z][\\w:-]*)${ATTRIBUTES}`, 'g');
+
+/** One attribute of an {@link ATTRIBUTES} capture, in order. */
+const ATTRIBUTE = new RegExp(String.raw`\s+([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>` + '`' + String.raw`]+)))?`, 'g');
+
+/**
+ * Attributes of a start tag (names lower-cased; the first occurrence wins, as in HTML).
+ *
+ * @returns {Map<string, string>}
+ */
+function attributesOf(text) {
+  const attributes = new Map();
+  for (const match of text.matchAll(ATTRIBUTE)) {
+    const name = match[1].toLowerCase();
+    if (!attributes.has(name)) {
+      attributes.set(name, match[2] ?? match[3] ?? match[4] ?? '');
+    }
+  }
+
+  return attributes;
+}
+
+/**
+ * `data-duration` (seconds) of the composition root: the first element with `data-composition-id`, outside
+ * comments, `<script>` and `<style>`. Null when there is no root, no `data-duration`, or it is not a positive
+ * finite number.
+ */
+export function compositionDurationSeconds(html) {
+  const visible = html
+    .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
+    .replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
+  for (const match of visible.matchAll(START_TAG)) {
+    const attributes = attributesOf(match[2] ?? '');
+    if (!attributes.has('data-composition-id')) {
+      continue;
+    }
+    const raw = attributes.get('data-duration');
+    const seconds = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
+
+    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+  }
+
+  return null;
 }
 
 async function mirror(source, target) {

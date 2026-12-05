@@ -19,7 +19,8 @@ if (service.interrupted > 0) {
 }
 
 service.server.listen(config.port, '0.0.0.0', () => {
-  console.log(`[renderer] listening on :${config.port} (concurrency ${config.concurrency}, workers ${config.workers})`);
+  console.log(`[renderer] listening on :${config.port} (concurrency ${config.concurrency}, workers ${config.workers}, `
+    + `snapshots ${config.snapshotConcurrency}, min free ${config.minFreeGb} GB)`);
 });
 
 let stopping = false;
@@ -29,7 +30,7 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
       return;
     }
     stopping = true;
-    console.log(`[renderer] ${signal}: stopping running renders`);
+    console.log(`[renderer] ${signal}: closing the server, then stopping running renders`);
     await service.close();
     process.exit(0);
   });

@@ -62,13 +62,13 @@ it('copies the fixture, renders it and prints the result', function (): void {
         ->expectsOutputToContain('docker compose cp app:')
         ->assertSuccessful();
 
-    Storage::disk('local')->assertExists('renders/'.SMOKE_ID.'/index.html');
-    expect(Storage::disk('local')->get('renders/'.SMOKE_ID.'/index.html'))
+    Storage::disk('local')->assertExists('renders/'.SMOKE_ID.'/composition/index.html');
+    expect(Storage::disk('local')->get('renders/'.SMOKE_ID.'/composition/index.html'))
         ->toBe(file_get_contents(base_path('renderer/fixtures/smoke/index.html')));
 
     Http::assertSent(fn (Request $request): bool => $request->url() === 'http://renderer:8080/renders'
         && $request['id'] === SMOKE_ID
-        && $request['composition_dir'] === 'renders/'.SMOKE_ID
+        && $request['composition_dir'] === 'renders/'.SMOKE_ID.'/composition'
         && $request['output'] === 'renders/'.SMOKE_ID.'/smoke.mp4'
         && $request['fps'] === 30
         && $request['quality'] === 'draft'
@@ -115,6 +115,20 @@ it('stops when the renderer is unreachable', function (): void {
         ->assertFailed();
 
     Storage::disk('local')->assertDirectoryEmpty('/');
+});
+
+it('warns and still tries when the health check reports a missing tool (503 with ok false)', function (): void {
+    Http::fake([
+        'http://renderer:8080/health' => Http::response(['ok' => false, 'hyperframes' => '0.10.15', 'ffmpeg' => null, 'chromium' => 'Chromium 149'], 503),
+        'http://renderer:8080/renders' => Http::response(smokeStatus('queued'), 202),
+        'http://renderer:8080/renders/'.SMOKE_ID => Http::response(smokeStatus('done')),
+    ]);
+
+    $this->artisan('pipeline:render-smoke')
+        ->expectsOutputToContain('ffmpeg ?')
+        ->expectsOutputToContain('sem todas as versões')
+        ->expectsOutputToContain('Render concluído')
+        ->assertSuccessful();
 });
 
 it('refuses to run without a token', function (): void {

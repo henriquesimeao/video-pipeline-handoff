@@ -48,23 +48,33 @@ final class RendererClient
     }
 
     /**
-     * `GET /health` (no token needed).
+     * `GET /health` (no token needed). The service answers 503 with the same body and `ok: false` when a tool
+     * is missing; that is returned as a health with `ok` false, not thrown.
      *
      * @throws RendererException
      */
     public function health(): RendererHealth
     {
-        return RendererHealth::fromApi($this->send(static fn (PendingRequest $http): Response => $http->get('/health'), authenticated: false)->json());
+        $response = $this->send(static fn (PendingRequest $http): Response => $http->get('/health'), authenticated: false, alsoAccept: [503]);
+
+        if (! $response->successful() && ! is_bool($response->json('ok'))) {
+            throw RendererException::fromResponse($response, $this->redact(...));
+        }
+
+        return RendererHealth::fromApi($response->json());
     }
 
     /**
-     * `POST /renders`. Returns the job's status: new (`queued`/`running`) or, for a known id, its current one.
+     * `POST /renders`. Returns the job's status: new (`queued`/`running`, `created` true) or, for a known id, its
+     * current one (`created` false).
      *
      * @throws RendererException
      */
     public function submit(RenderRequest $request): RenderStatus
     {
-        return RenderStatus::fromApi($this->send(static fn (PendingRequest $http): Response => $http->post('/renders', $request->toArray()))->json());
+        $response = $this->send(static fn (PendingRequest $http): Response => $http->post('/renders', $request->toArray()));
+
+        return RenderStatus::fromApi($response->json(), created: $response->status() === 202);
     }
 
     /**
@@ -116,10 +126,11 @@ final class RendererClient
 
     /**
      * @param  callable(PendingRequest): Response  $call
+     * @param  list<int>  $alsoAccept  unsuccessful statuses returned to the caller instead of thrown
      *
      * @throws RendererException
      */
-    private function send(#[\SensitiveParameter] callable $call, bool $authenticated = true): Response
+    private function send(#[\SensitiveParameter] callable $call, bool $authenticated = true, array $alsoAccept = []): Response
     {
         $http = $this->http
             ->baseUrl($this->baseUrl)
@@ -140,7 +151,7 @@ final class RendererClient
             throw RendererServerError::withoutStatus('connection_failed', 'could not reach the render service at '.$this->baseUrl.'.');
         }
 
-        if (! $response->successful()) {
+        if (! $response->successful() && ! in_array($response->status(), $alsoAccept, true)) {
             throw RendererException::fromResponse($response, $this->redact(...));
         }
 

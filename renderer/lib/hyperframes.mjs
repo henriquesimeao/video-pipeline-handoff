@@ -1,14 +1,18 @@
-import { rename, rm, stat, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, readFile, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { renderArgs, snapshotArgs, snapshotFileName } from './args.mjs';
-import { installVendor, stageWithVariables } from './composition.mjs';
-import { HttpError } from './errors.mjs';
-import { isInside } from './paths.mjs';
+import { compositionDurationSeconds, installVendor, stageWithVariables } from './composition.mjs';
+import { MULTI_WORKER_MAX_SECONDS } from './config.mjs';
+import { HttpError, invalid } from './errors.mjs';
+import { SERVICE_DIR, STAGING_DIR, assertNoSymlinks, assertNotSymlink, isInside } from './paths.mjs';
 import { runProcess } from './process.mjs';
+import { WORK_DIR } from './queue.mjs';
 
 const PROBE_TIMEOUT_MS = 30_000;
 const VERSION_TIMEOUT_MS = 15_000;
-export const STAGING_DIR = '.staging';
+/** How long a `/health` answer with a missing tool is reused before the tools are asked again. */
+export const MISSING_TOOL_CACHE_MS = 60_000;
+const GB = 1024 ** 3;
 
 /**
  * Error of a child process, carrying its output tail for the job status.
@@ -60,19 +64,60 @@ export function progressFromLine(line) {
   return value >= 0 && value <= 100 ? value / 100 : null;
 }
 
+/**
+ * Free bytes for an unprivileged user on the filesystem holding `dir`.
+ */
+export async function freeBytes(dir) {
+  const info = await statfs(dir);
+
+  return Number(info.bavail) * Number(info.bsize);
+}
+
+/**
+ * Counting semaphore without a wait list: {@link Slots.tryAcquire} answers at once.
+ */
+export class Slots {
+  constructor(capacity) {
+    this.capacity = capacity;
+    this.used = 0;
+  }
+
+  /** @returns {(() => void)|null} a release function (idempotent), or null when every slot is taken */
+  tryAcquire() {
+    if (this.used >= this.capacity) {
+      return null;
+    }
+    this.used += 1;
+    let released = false;
+
+    return () => {
+      if (!released) {
+        released = true;
+        this.used -= 1;
+      }
+    };
+  }
+}
+
 export class HyperFrames {
   /**
-   * @param {{paths: import('./paths.mjs').MediaPaths, rendersDir: string, config: ReturnType<typeof import('./config.mjs').loadConfig>}} options
+   * @param {{paths: import('./paths.mjs').MediaPaths, config: ReturnType<typeof import('./config.mjs').loadConfig>, freeBytes?: (dir: string) => Promise<number>, now?: () => number}} options
    */
-  constructor({ paths, rendersDir, config }) {
+  constructor({ paths, config, freeBytes: measure = freeBytes, now = Date.now }) {
     this.paths = paths;
-    this.rendersDir = rendersDir;
     this.config = config;
+    this.serviceDir = paths.reservedPath(SERVICE_DIR);
+    this.stagingDir = paths.reservedPath(STAGING_DIR);
+    this.measureFree = measure;
+    this.now = now;
     this.versionsCache = null;
   }
 
   /**
-   * Composition folder and file, both existing and inside MEDIA_ROOT; the file also inside the folder.
+   * Composition folder and file, both existing and inside MEDIA_ROOT; the file also inside the folder, and no
+   * symlink anywhere in the folder.
+   *
+   * @returns {Promise<{dir: string, file: string}>}
    */
   async composition(compositionDir, composition) {
     const dir = await this.paths.existing(compositionDir, 'composition_dir', 'directory');
@@ -80,71 +125,127 @@ export class HyperFrames {
     if (!isInside(dir, file)) {
       throw new HttpError(422, 'path_escape', 'composition must be inside composition_dir');
     }
+    await assertNoSymlinks(dir, 'composition_dir');
 
-    return dir;
+    return { dir, file };
   }
 
   /**
-   * Checks before queueing: the composition exists inside MEDIA_ROOT and the output path is writable there
-   * (missing parent folders are created). The job checks again when it starts.
+   * Decision 86: more than one worker only for a composition whose root `data-duration` is known and at most
+   * {@link MULTI_WORKER_MAX_SECONDS} s (with 2+ workers HyperFrames writes every frame to disk).
+   */
+  async assertWorkers(request, compositionFile) {
+    if (request.workers <= 1) {
+      return;
+    }
+    const seconds = compositionDurationSeconds(await readFile(compositionFile, 'utf8'));
+    if (seconds === null || seconds > MULTI_WORKER_MAX_SECONDS) {
+      throw invalid(
+        'workers_not_allowed',
+        `workers > 1 needs a composition root data-duration of at most ${MULTI_WORKER_MAX_SECONDS} s `
+          + `(found ${seconds === null ? 'none' : `${seconds} s`}); use workers 1`,
+      );
+    }
+  }
+
+  /**
+   * Refuses to start when MEDIA_ROOT or the temp dir has less than RENDER_MIN_FREE_GB free (HTTP 507).
+   */
+  async assertFreeSpace() {
+    const required = this.config.minFreeGb * GB;
+    if (!(required > 0)) {
+      return;
+    }
+    for (const [label, dir] of [['MEDIA_ROOT', this.paths.root], ['the temp dir', this.config.tempDir]]) {
+      const free = await this.measureFree(dir);
+      if (free < required) {
+        throw new HttpError(
+          507,
+          'insufficient_storage',
+          `not enough free disk space on ${label}: ${(free / GB).toFixed(1)} GB free, at least ${this.config.minFreeGb} GB required (RENDER_MIN_FREE_GB)`,
+        );
+      }
+    }
+  }
+
+  /**
+   * Checks before queueing: the composition exists inside MEDIA_ROOT without symlinks, the worker count is
+   * allowed for it, and the output path is writable there (missing parent folders are created). The job checks
+   * again when it starts.
    */
   async validateRender(request) {
-    await this.composition(request.compositionDir, request.composition);
+    const { file } = await this.composition(request.compositionDir, request.composition);
+    await this.assertWorkers(request, file);
     await this.paths.writable(request.output, 'output');
   }
 
   /**
-   * Runs one render job (called by the queue). The MP4 is written to a hidden partial file next to the
-   * output and renamed when HyperFrames succeeds, so `output` never holds a half-written video.
+   * Runs one render job (called by the queue). HyperFrames writes into the job's own work folder
+   * (`renders/.service/<id>/work/`); the MP4 is moved over `output` only when it succeeded, so `output` never
+   * holds a half-written video, and an existing symlink at `output` is refused instead of written through.
    *
    * @param {ReturnType<typeof import('./args.mjs').parseRenderRequest>} request
    * @param {{signal: AbortSignal, progress: (value: number) => void, log: (tail: string[]) => void}} hooks
    */
   async render(request, hooks) {
-    const compositionDir = await this.composition(request.compositionDir, request.composition);
+    const { dir: compositionDir, file } = await this.composition(request.compositionDir, request.composition);
+    await this.assertWorkers(request, file);
     const output = await this.paths.writable(request.output, 'output');
+    await this.assertFreeSpace();
     await installVendor(compositionDir, this.config.gsapFile);
+
+    const jobDir = path.join(this.serviceDir, request.id);
+    const workDir = path.join(jobDir, WORK_DIR);
+    await rm(workDir, { recursive: true, force: true });
+    await mkdir(workDir, { recursive: true });
 
     let variablesFile = null;
     if (request.variables) {
-      variablesFile = path.join(this.rendersDir, request.id, 'variables.json');
+      variablesFile = path.join(jobDir, 'variables.json');
       await writeFile(variablesFile, JSON.stringify(request.variables));
     }
 
-    const partial = path.join(path.dirname(output), `.${path.basename(output, '.mp4')}.${request.id}.partial.mp4`);
-    const lines = [];
-    const result = await runProcess(this.config.commands.hyperframes, renderArgs(request, { compositionDir, output: partial, variablesFile }), {
-      timeoutMs: this.config.renderTimeoutMs,
-      signal: hooks.signal,
-      // RENDER_CONCURRENCY is the only limit; the CLI's own per-account lock would serialise our jobs.
-      env: { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off' },
-      onLine: (line) => {
-        lines.push(line);
-        if (lines.length > 50) {
-          lines.shift();
-        }
-        hooks.log([...lines]);
-        const value = progressFromLine(line);
-        if (value !== null) {
-          hooks.progress(value);
-        }
-      },
-    });
-    hooks.log(result.tail);
+    const partial = path.join(workDir, 'output.mp4');
+    try {
+      const lines = [];
+      const result = await runProcess(this.config.commands.hyperframes, renderArgs(request, { compositionDir, output: partial, variablesFile }), {
+        timeoutMs: this.config.renderTimeoutMs,
+        signal: hooks.signal,
+        // RENDER_CONCURRENCY is the only limit; the CLI's own per-account lock would serialise our jobs.
+        env: { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off' },
+        onLine: (line) => {
+          lines.push(line);
+          if (lines.length > 50) {
+            lines.shift();
+          }
+          hooks.log([...lines]);
+          const value = progressFromLine(line);
+          if (value !== null) {
+            hooks.progress(value);
+          }
+        },
+      });
+      hooks.log(result.tail);
 
-    const size = result.code === 0 ? await stat(partial).then((info) => info.size, () => 0) : 0;
-    if (result.code !== 0 || size === 0) {
-      await rm(partial, { force: true });
-      throw new ProcessFailed(result.code === 0 ? 'hyperframes render: no output written' : describeFailure('hyperframes render', result), result.tail);
+      const size = result.code === 0 ? await stat(partial).then((info) => (info.isFile() ? info.size : 0), () => 0) : 0;
+      if (result.code !== 0 || size === 0) {
+        throw new ProcessFailed(result.code === 0 ? 'hyperframes render: no output written' : describeFailure('hyperframes render', result), result.tail);
+      }
+
+      // The output folder may have changed while rendering: check it again right before the move.
+      const target = await this.paths.writable(request.output, 'output');
+      await assertNotSymlink(target, 'output');
+      await rename(partial, target);
+
+      return {
+        output: this.paths.relative(target),
+        size_bytes: size,
+        duration_ms: await this.durationMs(target),
+        log_tail: result.tail,
+      };
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
     }
-    await rename(partial, output);
-
-    return {
-      output: this.paths.relative(output),
-      size_bytes: size,
-      duration_ms: await this.durationMs(output),
-      log_tail: result.tail,
-    };
   }
 
   /**
@@ -161,17 +262,32 @@ export class HyperFrames {
 
   /**
    * Captures PNG stills synchronously. Returns their paths relative to MEDIA_ROOT, in the order of `at`.
+   * A symlink already sitting at a still's name is removed first (HyperFrames would write through it), and
+   * every still must be a regular file afterwards.
    *
    * @param {ReturnType<typeof import('./args.mjs').parseSnapshotRequest>} request
    * @param {AbortSignal} signal aborted when the client goes away
    */
   async snapshot(request, signal) {
-    const compositionDir = await this.composition(request.compositionDir, 'index.html');
+    const { dir: compositionDir } = await this.composition(request.compositionDir, 'index.html');
     const outputDir = await this.paths.writable(request.outputDir, 'output_dir', { directory: true });
+    await this.assertFreeSpace();
     await installVendor(compositionDir, this.config.gsapFile);
 
+    const names = request.at.map((time) => snapshotFileName(time));
+    for (const name of names) {
+      const target = path.join(outputDir, name);
+      const info = await lstat(target).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+      if (info?.isSymbolicLink()) {
+        // Removes the link itself (never its target); outputDir is already checked to be inside MEDIA_ROOT.
+        await unlink(target);
+      } else if (info && !info.isFile()) {
+        throw invalid('invalid_path', `output_dir/${name} exists and is not a file`);
+      }
+    }
+
     const staged = request.variables && Object.keys(request.variables).length > 0
-      ? await stageWithVariables(compositionDir, path.join(this.rendersDir, STAGING_DIR), request.variables)
+      ? await stageWithVariables(compositionDir, this.stagingDir, request.variables)
       : null;
 
     let result;
@@ -188,9 +304,8 @@ export class HyperFrames {
       throw Object.assign(new HttpError(500, 'snapshot_failed', describeFailure('hyperframes snapshot', result)), { tail: result.tail });
     }
 
-    const names = request.at.map((time) => snapshotFileName(time));
     for (const name of names) {
-      const info = await stat(path.join(outputDir, name)).catch(() => null);
+      const info = await lstat(path.join(outputDir, name)).catch(() => null);
       if (!info?.isFile() || info.size === 0) {
         throw Object.assign(new HttpError(500, 'snapshot_failed', `hyperframes snapshot: ${name} was not written`), { tail: result.tail });
       }
@@ -200,11 +315,12 @@ export class HyperFrames {
   }
 
   /**
-   * Versions for `/health`, cached once all three are known.
+   * Versions for `/health`. Cached for good once all three are known; a result with a missing tool is reused
+   * for {@link MISSING_TOOL_CACHE_MS}, so a broken image is not probed on every healthcheck.
    */
   async versions() {
-    if (this.versionsCache) {
-      return this.versionsCache;
+    if (this.versionsCache && (this.versionsCache.complete || this.now() < this.versionsCache.expiresAt)) {
+      return this.versionsCache.versions;
     }
     const first = async (command, args, pattern) => {
       if (!command) {
@@ -225,9 +341,8 @@ export class HyperFrames {
       first(this.config.commands.chromium, ['--version'], null),
     ]);
     const versions = { hyperframes, ffmpeg, chromium };
-    if (hyperframes && ffmpeg && chromium) {
-      this.versionsCache = versions;
-    }
+    const complete = Boolean(hyperframes && ffmpeg && chromium);
+    this.versionsCache = { versions, complete, expiresAt: this.now() + MISSING_TOOL_CACHE_MS };
 
     return versions;
   }

@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
-import { mkdir, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
-import { MediaPaths, isInside, normaliseRelative } from '../lib/paths.mjs';
+import { MediaPaths, SERVICE_DIR, STAGING_DIR, assertNoSymlinks, isInside, normaliseRelative } from '../lib/paths.mjs';
 import { makeMediaRoot } from './support/helpers.mjs';
 
 describe('normaliseRelative', () => {
@@ -21,6 +21,12 @@ describe('normaliseRelative', () => {
     [42, 'invalid_path'],
     [null, 'invalid_path'],
     ['x'.repeat(1025), 'invalid_path'],
+    ['-rf', 'invalid_path'],
+    ['renders/--output=x.mp4', 'invalid_path'],
+    ['renders/.service', 'path_escape'],
+    ['renders/.service/r1/status.json', 'path_escape'],
+    ['./renders/.staging/x', 'path_escape'],
+    ['renders//.staging', 'path_escape'],
   ]) {
     it(`refuses ${JSON.stringify(value)?.slice(0, 40)}`, () => {
       assert.throws(() => normaliseRelative(value, 'field'), (error) => error.status === 422 && error.code === code);
@@ -30,6 +36,8 @@ describe('normaliseRelative', () => {
   it('normalises harmless forms', () => {
     assert.equal(normaliseRelative('renders//a/./b/', 'f'), 'renders/a/b');
     assert.equal(normaliseRelative('./renders/x.mp4', 'f'), 'renders/x.mp4');
+    assert.equal(normaliseRelative('renders/a-b/x-1.mp4', 'f'), 'renders/a-b/x-1.mp4');
+    assert.equal(normaliseRelative('renders/.services/x', 'f'), 'renders/.services/x');
   });
 });
 
@@ -93,5 +101,38 @@ describe('MediaPaths', () => {
     await mkdir(path.join(media.mediaRoot, 'renders'), { recursive: true });
     await symlink(path.join(outside, 'secret.html'), path.join(media.mediaRoot, 'renders', 'evil.mp4'));
     await assert.rejects(paths.writable('renders/evil.mp4', 'output'), { code: 'path_escape' });
+  });
+
+  it('creates the reserved folders and refuses paths that resolve into them', async () => {
+    assert.ok((await stat(paths.reservedPath(SERVICE_DIR))).isDirectory());
+    assert.ok((await stat(paths.reservedPath(STAGING_DIR))).isDirectory());
+    await symlink(path.join(media.mediaRoot, 'renders'), path.join(media.mediaRoot, 'renders-link'));
+    await assert.rejects(paths.writable('renders-link/.service/x/video.mp4', 'output'), { code: 'path_escape' });
+    await assert.rejects(paths.existing('renders-link/.staging', 'd', 'directory'), { code: 'path_escape' });
+  });
+});
+
+describe('assertNoSymlinks', () => {
+  let media;
+
+  before(async () => {
+    media = await makeMediaRoot();
+  });
+
+  after(() => media.cleanup());
+
+  it('accepts a folder of plain files and folders', async () => {
+    const dir = path.join(media.mediaRoot, 'compositions', 'smoke');
+    await mkdir(path.join(dir, 'assets', 'img'), { recursive: true });
+    await writeFile(path.join(dir, 'assets', 'img', 'a.png'), 'x');
+    await assertNoSymlinks(dir, 'composition_dir');
+  });
+
+  it('finds a symlink at any depth, even one pointing inside the folder', async () => {
+    const dir = path.join(media.mediaRoot, 'compositions', 'deep');
+    await mkdir(path.join(dir, 'a', 'b'), { recursive: true });
+    await writeFile(path.join(dir, 'index.html'), 'x');
+    await symlink(path.join(dir, 'index.html'), path.join(dir, 'a', 'b', 'copy.html'));
+    await assert.rejects(assertNoSymlinks(dir, 'composition_dir'), (error) => error.code === 'path_escape' && /found a\/b\/copy\.html/.test(error.message));
   });
 });

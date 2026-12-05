@@ -6,7 +6,8 @@ namespace App\Domain\Render;
 
 /**
  * Status of a render job (`GET /renders/{id}`). `status` is one of the constants below. `output` is relative to
- * the `local` disk; `durationMs` is the MP4's duration (ffprobe) once done.
+ * the `local` disk; `durationMs` is the MP4's duration (ffprobe) once done. `created` is true only for the answer
+ * to a submit that queued a new job (HTTP 202); a submit of a known id (HTTP 200) and every status read give false.
  */
 final readonly class RenderStatus
 {
@@ -32,12 +33,13 @@ final readonly class RenderStatus
         public ?int $sizeBytes,
         public ?string $error,
         public array $logTail,
+        public bool $created = false,
     ) {}
 
     /**
      * @throws RendererServerError when the answer has no id or an unknown status
      */
-    public static function fromApi(mixed $data): self
+    public static function fromApi(mixed $data, bool $created = false): self
     {
         $id = is_array($data) ? ($data['id'] ?? null) : null;
         $status = is_array($data) ? ($data['status'] ?? null) : null;
@@ -58,6 +60,7 @@ final readonly class RenderStatus
             sizeBytes: is_int($data['size_bytes'] ?? null) ? $data['size_bytes'] : null,
             error: is_string($data['error'] ?? null) ? $data['error'] : null,
             logTail: is_array($tail) ? array_values(array_filter($tail, is_string(...))) : [],
+            created: $created,
         );
     }
 

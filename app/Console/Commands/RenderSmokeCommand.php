@@ -17,9 +17,9 @@ use RuntimeException;
 
 /**
  * End-to-end check of the render service (T11): copies `renderer/fixtures/smoke` to
- * `renders/smoke-<YmdHis>/` on the `local` disk (the service's MEDIA_ROOT), submits a 3 s 1080p30 render,
- * polls until it finishes, and prints the output path, size, duration and a `docker compose cp` line.
- * Costs nothing (local render).
+ * `renders/smoke-<YmdHis>/composition/` on the `local` disk (the service's MEDIA_ROOT), submits a 3 s 1080p30 render
+ * to `renders/smoke-<YmdHis>/smoke.mp4`, polls until it finishes, and prints the output path, size, duration and a
+ * `docker compose cp` line. Costs nothing (local render).
  */
 final class RenderSmokeCommand extends Command
 {
@@ -75,8 +75,9 @@ final class RenderSmokeCommand extends Command
 
         $id = 'smoke-'.CarbonImmutable::now('UTC')->format('YmdHis');
         $directory = "renders/{$id}";
+        $compositionDir = "{$directory}/composition";
         try {
-            $this->copyFixture($directory);
+            $this->copyFixture($compositionDir);
         } catch (RuntimeException $exception) {
             $this->error('Não foi possível copiar a composição de teste: '.$exception->getMessage());
 
@@ -85,7 +86,7 @@ final class RenderSmokeCommand extends Command
 
         $request = new RenderRequest(
             id: $id,
-            compositionDir: $directory,
+            compositionDir: $compositionDir,
             output: "{$directory}/smoke.mp4",
             fps: 30,
             quality: $quality,

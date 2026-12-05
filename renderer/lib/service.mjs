@@ -1,46 +1,55 @@
-import { mkdir } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import path from 'node:path';
 import { createHandler } from './app.mjs';
 import { HyperFrames } from './hyperframes.mjs';
-import { MediaPaths } from './paths.mjs';
+import { MediaPaths, SERVICE_DIR, STAGING_DIR } from './paths.mjs';
 import { RenderQueue } from './queue.mjs';
 
 /**
- * Wires paths, queue, HyperFrames runner and HTTP handler. Recovers persisted jobs before accepting requests.
+ * Wires paths, queue, HyperFrames runner and HTTP handler. Recovers persisted jobs (and cleans the staging and
+ * work folders) before accepting requests.
  *
  * @param {ReturnType<typeof import('./config.mjs').loadConfig>} config
  */
 export async function createService(config) {
   const paths = await MediaPaths.create(config.mediaRoot);
-  const rendersDir = path.join(paths.root, 'renders');
-  await mkdir(rendersDir, { recursive: true });
 
-  const hyperframes = new HyperFrames({ paths, rendersDir, config });
+  const hyperframes = new HyperFrames({ paths, config });
   const queue = new RenderQueue({
-    rendersDir,
+    serviceDir: paths.reservedPath(SERVICE_DIR),
+    stagingDir: paths.reservedPath(STAGING_DIR),
     concurrency: config.concurrency,
     run: (request, hooks) => hyperframes.render(request, hooks),
   });
   const interrupted = await queue.recover();
 
-  const server = createServer(createHandler({
+  const handler = createHandler({
     token: config.token,
     queue,
     hyperframes,
     defaults: { workers: config.workers },
-  }));
-  server.requestTimeout = 0;
-  server.headersTimeout = 30_000;
+    snapshotConcurrency: config.snapshotConcurrency ?? 1,
+  });
+  const server = createServer(handler);
+  // Time to receive a whole request (headers and body); answers may take longer (snapshots are synchronous).
+  server.requestTimeout = config.requestTimeoutMs ?? 60_000;
+  server.headersTimeout = Math.min(30_000, server.requestTimeout);
 
   return {
     server,
     queue,
     hyperframes,
     interrupted,
+    /**
+     * Stops accepting connections first, then cancels snapshots and drains the queue (running renders are
+     * killed and marked interrompido), then closes the remaining connections.
+     */
     async close() {
+      const closed = new Promise((resolve) => server.close(() => resolve()));
+      server.closeIdleConnections();
+      handler.abortSnapshots();
       await queue.shutdown();
-      await new Promise((resolve) => server.close(() => resolve()));
+      server.closeAllConnections();
+      await closed;
     },
   };
 }

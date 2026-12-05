@@ -6,12 +6,24 @@
 #   - browsers go to /opt (the official image uses /root/.cache, unreadable by the non-root user below);
 #   - Debian's `chromium` package is not installed (its arm64 build crashes, issue #2039; the pinned
 #     headless shell is used for both render and snapshot);
+#   - hyperframes comes from renderer/package-lock.json (`npm ci` into /opt/hyperframes, every transitive
+#     dependency pinned by integrity hash) instead of `npm install -g`;
 #   - runs as a non-root user with the same UID/GID as the PHP image, so files in the `media` volume match.
-# Bump HYPERFRAMES_VERSION, PLAYWRIGHT_VERSION, the headless-shell version and the FFmpeg URLs/SHA-256 together.
-FROM node:22.23.5-bookworm-slim
+# Bump together: the hyperframes version in renderer/package.json + package-lock.json
+# (`docker compose run --rm --no-deps renderer node bin/print-lockfile.mjs > renderer/package-lock.json`),
+# HYPERFRAMES_VERSION, PLAYWRIGHT_VERSION, PUPPETEER_BROWSERS_VERSION, the headless-shell version, GSAP_VERSION,
+# the FFmpeg URLs/SHA-256 and the base image digest.
+#
+# Accepted risk: the chrome-headless-shell archive is downloaded by playwright-core (arm64) or
+# @puppeteer/browsers (amd64) over HTTPS from the vendors' CDNs at a pinned version, but its checksum is not
+# verified here (neither tool publishes one we could pin). The installer packages themselves are pinned.
+# Digest resolved by BuildKit for this tag on 05/12/2026 (`docker compose build renderer` log, FROM step).
+FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 
 ARG HYPERFRAMES_VERSION=0.10.15
 ARG PLAYWRIGHT_VERSION=1.61.1
+# Same version as hyperframes' own dependency in renderer/package-lock.json.
+ARG PUPPETEER_BROWSERS_VERSION=3.3.1
 ARG CHROME_HEADLESS_SHELL_VERSION=158.0.8127.88
 # Set by BuildKit from --platform; selects the FFmpeg build and the headless-shell source.
 ARG TARGETARCH
@@ -50,7 +62,7 @@ RUN case "$TARGETARCH" in \
 # The resolved binary path is written to /opt/headless-shell-path; the entrypoint exports it.
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/ms-playwright
 RUN if [ "$TARGETARCH" = "amd64" ]; then \
-        npx --yes @puppeteer/browsers install "chrome-headless-shell@${CHROME_HEADLESS_SHELL_VERSION}" --path /opt/puppeteer; \
+        npx --yes "@puppeteer/browsers@${PUPPETEER_BROWSERS_VERSION}" install "chrome-headless-shell@${CHROME_HEADLESS_SHELL_VERSION}" --path /opt/puppeteer; \
     else \
         npx --yes "playwright-core@${PLAYWRIGHT_VERSION}" install chromium-headless-shell; \
     fi \
@@ -66,15 +78,20 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     && "$SHELL_PATH" --version \
     && rm -rf /root/.npm
 
+# hyperframes and every dependency exactly as in renderer/package-lock.json (integrity-checked by npm ci).
 # GSAP for the compositions comes from the copy vendored inside the pinned hyperframes package (no CDN at
 # render time). The server writes it into each composition folder as `_vendor/gsap.min.js`.
 ARG GSAP_VERSION=3.15.0
-RUN npm install -g "hyperframes@${HYPERFRAMES_VERSION}" \
-    && hyperframes --version \
+COPY renderer/package.json renderer/package-lock.json /opt/hyperframes/
+RUN cd /opt/hyperframes \
+    && npm ci --omit=dev --no-audit --no-fund \
+    && chmod -R a+rX /opt/hyperframes \
+    && test "$(/opt/hyperframes/node_modules/.bin/hyperframes --version)" = "${HYPERFRAMES_VERSION}" \
     && mkdir -p /opt/renderer-vendor \
-    && cp "/usr/local/lib/node_modules/hyperframes/dist/vendor/npm/gsap@${GSAP_VERSION}/dist/gsap.min.js" /opt/renderer-vendor/gsap.min.js \
+    && cp "/opt/hyperframes/node_modules/hyperframes/dist/vendor/npm/gsap@${GSAP_VERSION}/dist/gsap.min.js" /opt/renderer-vendor/gsap.min.js \
     && chmod -R a+rX /opt/renderer-vendor \
     && rm -rf /root/.npm
+ENV PATH=/opt/hyperframes/node_modules/.bin:$PATH
 
 # No telemetry and no update checks: the service has no business calling out (decision 79).
 ENV CONTAINER=true \

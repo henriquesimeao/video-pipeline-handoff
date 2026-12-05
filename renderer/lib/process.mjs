@@ -3,6 +3,10 @@ import { spawn } from 'node:child_process';
 export const TAIL_LINES = 50;
 const MAX_LINE_LENGTH = 500;
 const KILL_GRACE_MS = 10_000;
+/** After the leader exits, how long to wait for the output pipes to close before giving up on them. */
+const PIPE_CLOSE_GRACE_MS = 5_000;
+/** Never handed to a child process (HyperFrames, Chrome, FFmpeg have no use for it). */
+export const HIDDEN_ENV = ['RENDERER_TOKEN'];
 
 /**
  * Keeps the last `limit` lines of a process output (stdout and stderr together, in arrival order).
@@ -44,23 +48,46 @@ export class OutputTail {
   }
 }
 
-function killTree(child, signal) {
+/**
+ * Signals the child's whole process group (negative pid: hyperframes starts Chrome and FFmpeg children).
+ * ESRCH (group already gone) is ignored.
+ */
+export function killGroup(child, signal) {
+  if (!child.pid) {
+    return;
+  }
   try {
-    // Negative pid: the whole process group (hyperframes starts Chrome and FFmpeg children).
     process.kill(-child.pid, signal);
-  } catch {
-    try {
-      child.kill(signal);
-    } catch {
-      // already gone
+  } catch (error) {
+    if (error.code !== 'ESRCH') {
+      try {
+        child.kill(signal);
+      } catch {
+        // already gone
+      }
     }
   }
 }
 
 /**
+ * Environment for a child: the given one (default: this process's) without {@link HIDDEN_ENV}.
+ */
+export function childEnv(env = process.env) {
+  const copy = { ...env };
+  for (const name of HIDDEN_ENV) {
+    delete copy[name];
+  }
+
+  return copy;
+}
+
+/**
  * Runs `command` with `args` as an argument array: never through a shell, so no value of a request can be
- * interpreted as shell syntax. The child gets its own process group; on timeout or abort the whole group
- * receives SIGTERM, then SIGKILL after a grace period.
+ * interpreted as shell syntax. The child gets its own process group and never sees RENDERER_TOKEN.
+ *
+ * - Timeout or abort: the group receives SIGTERM, then SIGKILL after a grace period.
+ * - Whenever the leader exits (normally, on a signal, after a timeout), the whole group gets SIGKILL, so no
+ *   grandchild (a Chrome that ignores SIGTERM, an FFmpeg) outlives the call.
  *
  * @param {string[]} command `[executable, ...leadingArgs]`
  * @param {string[]} args
@@ -77,20 +104,26 @@ export function runProcess(command, args, options = {}) {
     let timedOut = false;
     let aborted = false;
     let settled = false;
+    let stopping = false;
     let killTimer = null;
+    let pipeTimer = null;
+    let exitInfo = null;
 
     const child = spawn(executable, [...leading, ...args], {
       shell: false,
       detached: true,
       cwd,
-      env: env ?? process.env,
+      env: childEnv(env ?? process.env),
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
     const stop = () => {
-      killTree(child, 'SIGTERM');
-      killTimer = setTimeout(() => killTree(child, 'SIGKILL'), KILL_GRACE_MS);
-      killTimer.unref();
+      if (stopping) {
+        return;
+      }
+      stopping = true;
+      killGroup(child, 'SIGTERM');
+      killTimer = setTimeout(() => killGroup(child, 'SIGKILL'), KILL_GRACE_MS);
     };
 
     const timer = timeoutMs ? setTimeout(() => {
@@ -127,17 +160,29 @@ export function runProcess(command, args, options = {}) {
         return;
       }
       settled = true;
-      if (timer) {
-        clearTimeout(timer);
-      }
-      if (killTimer) {
-        clearTimeout(killTimer);
+      // Whatever happened, nothing of the group survives the call.
+      killGroup(child, 'SIGKILL');
+      for (const pending of [timer, killTimer, pipeTimer]) {
+        if (pending) {
+          clearTimeout(pending);
+        }
       }
       signal?.removeEventListener('abort', onAbort);
       resolve({ timedOut, aborted, tail: tail.snapshot(), stdout, ...result });
     };
 
     child.on('error', (error) => finish({ code: null, signal: null, error }));
-    child.on('close', (code, exitSignal) => finish({ code, signal: exitSignal }));
+    child.on('exit', (code, exitSignal) => {
+      exitInfo = { code, signal: exitSignal };
+      // Grandchildren may still hold the pipes open: kill them so 'close' arrives.
+      killGroup(child, 'SIGKILL');
+      // A process that left the group (setsid) could keep a pipe open forever: do not wait for it.
+      pipeTimer = setTimeout(() => {
+        child.stdout.destroy();
+        child.stderr.destroy();
+        finish(exitInfo);
+      }, PIPE_CLOSE_GRACE_MS);
+    });
+    child.on('close', (code, exitSignal) => finish(exitInfo ?? { code, signal: exitSignal }));
   });
 }

@@ -38,6 +38,33 @@ function integer(value, field, min, max, fallback) {
   return value;
 }
 
+/** Keys that would change an object's prototype when the variables are merged (`Object.assign`, a JS literal). */
+export const FORBIDDEN_KEYS = ['__proto__', 'constructor', 'prototype'];
+
+/**
+ * Refuses {@link FORBIDDEN_KEYS} at any depth (iterative walk: the body is at most 1 MB, but may be deeply nested).
+ */
+function assertSafeKeys(value) {
+  const pending = [value];
+  while (pending.length > 0) {
+    const current = pending.pop();
+    if (current === null || typeof current !== 'object') {
+      continue;
+    }
+    if (!Array.isArray(current)) {
+      const forbidden = Object.keys(current).find((key) => FORBIDDEN_KEYS.includes(key));
+      if (forbidden !== undefined) {
+        throw invalid('invalid_value', `variables must not use the key "${forbidden}" (${FORBIDDEN_KEYS.join(', ')} are refused)`);
+      }
+    }
+    for (const child of Object.values(current)) {
+      if (child !== null && typeof child === 'object') {
+        pending.push(child);
+      }
+    }
+  }
+}
+
 function variablesOf(value) {
   if (value === undefined || value === null) {
     return null;
@@ -45,6 +72,7 @@ function variablesOf(value) {
   if (typeof value !== 'object' || Array.isArray(value)) {
     throw invalid('invalid_value', 'variables must be a JSON object');
   }
+  assertSafeKeys(value);
 
   return value;
 }
@@ -99,7 +127,9 @@ export function parseRenderRequest(body, defaults) {
 }
 
 /**
- * `hyperframes render` arguments. Paths are absolute (already checked against MEDIA_ROOT).
+ * `hyperframes render` arguments. Paths are absolute (already checked against MEDIA_ROOT), so the positional
+ * folder never starts with `-`. Values use the `--name=value` form (the CLI's own syntax), so no value can
+ * be read as another option.
  *
  * @param {ReturnType<typeof parseRenderRequest>} request
  * @param {{compositionDir: string, output: string, variablesFile: string|null}} paths
@@ -107,22 +137,22 @@ export function parseRenderRequest(body, defaults) {
 export function renderArgs(request, paths) {
   const args = [
     'render', paths.compositionDir,
-    '--composition', request.composition,
-    '--output', paths.output,
-    '--format', 'mp4',
-    '--fps', String(request.fps),
-    '--workers', String(request.workers),
+    `--composition=${request.composition}`,
+    `--output=${paths.output}`,
+    '--format=mp4',
+    `--fps=${request.fps}`,
+    `--workers=${request.workers}`,
     // Software GL: no GPU probe in the container, same pixels on every run.
     '--no-browser-gpu',
   ];
   if (request.quality) {
-    args.push('--quality', request.quality);
+    args.push(`--quality=${request.quality}`);
   }
   if (request.videoBitrate) {
-    args.push('--video-bitrate', request.videoBitrate);
+    args.push(`--video-bitrate=${request.videoBitrate}`);
   }
   if (paths.variablesFile) {
-    args.push('--variables-file', paths.variablesFile);
+    args.push(`--variables-file=${paths.variablesFile}`);
   }
 
   return args;
@@ -177,8 +207,8 @@ export function parseSnapshotRequest(body) {
 export function snapshotArgs(request, paths) {
   return [
     'snapshot', paths.compositionDir,
-    '--at', request.at.map((time) => String(Number(time.toFixed(3)))).join(','),
-    '--output', paths.outputDir,
+    `--at=${request.at.map((time) => String(Number(time.toFixed(3)))).join(',')}`,
+    `--output=${paths.outputDir}`,
     '--keep',
     '--no-end',
     '--no-browser-gpu',
