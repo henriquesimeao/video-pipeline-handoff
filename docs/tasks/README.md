@@ -68,7 +68,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | Tarefa | Status |
 |---|---|
 | T11 | em execução |
-| T12 | implementada; em revisão |
+| T12 | revisada; correções na T12b (em execução) |
 | T13 | implementada; em revisão |
 | T14 | a especificar |
 | T15 | a especificar |
@@ -85,3 +85,5 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 - Conflito esperado: `ProviderPriceSeeder`/`SeederTest` entre T12 e T13 (7 preços).
 - Cota compartilhada: `SceneAudioGenerator::runningCredits()` deve somar também `MusicGenerator::runningCredits()`; `quotaNeed()`/`isPausedFor()` considerar a etapa `music`.
 - Listener de `VideoAudioCompleted` também despacha `BuildSeo`; ação «Tentar de novo» da música.
+- Do review da T12 (M3) para o áudio: `SceneAudioGenerator::completeOwnPair` deve checar o custo pela geração (asset), não por qualquer linha da etapa.
+- Aprovação de orçamento/«Retomar» considerando qualquer etapa pausada (audio, visual, music) — review T12 M4.
