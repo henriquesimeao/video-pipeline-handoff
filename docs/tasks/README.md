@@ -1,4 +1,4 @@
-# Tarefas — Fase 1
+# Tarefas
 
 Cada tarefa é executada por um agente Kiro (`laravel-dev`), revisada pelo `reviewer` e
 integrada pelo Claude. Tarefas no mesmo nível rodam em paralelo, cada uma no seu git worktree
@@ -27,7 +27,25 @@ T01 Docker + Laravel 13 + pacotes base
 | T05 | concluída e revisada (correções na T05b) |
 | T05b | concluída e integrada |
 | T06 | incorporada à T04c |
-| T04c | concluída; em revisão |
+| T04c | concluída, revisada e integrada (correções na T04d) |
+
+## Fase 2 — áudio e legendas (decisões 49–62)
+
+```
+T04d Orçamento de trabalho por import (revisão da T04c)        ┐
+T07  Tabelas de produção, cost_ledger, orçamento e cota          ├ paralelo
+T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
+ ├─ T09 Jobs de áudio por cena, «Produzir», tela do vídeo, aprovações   ┐ paralelo
+ └─ T10 Legendas SRT/VTT e tempos por palavra                            ┘
+```
+
+| Tarefa | Status |
+|---|---|
+| T04d | em execução |
+| T07 | em execução |
+| T08 | em execução |
+| T09 | a especificar (depois de T07 e T08) |
+| T10 | a especificar (depois de T08) |
 
 ## Verificação de clone do zero (05/12/2026)
 
