@@ -30,7 +30,7 @@ beforeEach(function (): void {
     Http::preventStrayRequests();
     Storage::fake('local');
     config()->set('services.gemini.key', 'AIza-test-visuals');
-    $this->price = VisualFakes::price();
+    $this->prices = VisualFakes::prices();
 });
 
 function visuals(): VisualProduction
@@ -83,7 +83,7 @@ describe('plan and start', function (): void {
 
         expect(array_map(fn (ScenePlan $plan): string => $plan->sceneId(), $plans))->toBe(VisualFakes::IMAGE_SCENES)
             ->and(array_map(fn (ScenePlan $plan): string => $plan->prompt->sourceType, $plans))->toBe(['ai_image', 'ai_video', 'stock'])
-            ->and(array_map(fn (ScenePlan $plan): ?string => $plan->estimatedCostUsd, $plans))->each->toBe('0.0336')
+            ->and(array_map(fn (ScenePlan $plan): ?string => $plan->estimatedCostUsd, $plans))->each->toBe(VisualFakes::ESTIMATE_1K)
             ->and(array_map(fn (ScenePlan $plan): bool => $plan->reused, $plans))->each->toBeFalse()
             ->and($plans[0]->inputHash)->toBe($plans[0]->prompt->inputHash());
     });
@@ -97,7 +97,7 @@ describe('plan and start', function (): void {
         $steps = visualStepsOf($video);
         expect(array_map(fn (PipelineStep $step): ?string => $step->scene_key, $steps))->toBe(VisualFakes::IMAGE_SCENES)
             ->and(array_map(fn (PipelineStep $step): PipelineStepStatus => $step->status, $steps))->each->toBe(PipelineStepStatus::Pending)
-            ->and(array_map(fn (PipelineStep $step): ?string => $step->estimated_cost_usd, $steps))->each->toBe('0.0336');
+            ->and(array_map(fn (PipelineStep $step): ?string => $step->estimated_cost_usd, $steps))->each->toBe(VisualFakes::ESTIMATE_1K);
 
         Bus::assertBatched(fn (PendingBatch $batch): bool => $batch->jobs->count() === 3
             && $batch->queue() === 'visual'
@@ -177,20 +177,34 @@ describe('generation', function (): void {
                 'mime_type' => 'image/png',
                 'source_type' => 'ai_image',
                 'reused_from_asset_id' => null,
-                'cost_ledger_id' => CostLedger::query()->where('pipeline_step_id', $steps[0]->getKey())->sole()->getKey(),
+                'cost_ledger_ids' => CostLedger::query()->where('pipeline_step_id', $steps[0]->getKey())->pluck('id')->all(),
+                'usage' => [
+                    'input_tokens' => 100,
+                    'image_output_tokens' => 1120,
+                    'text_output_tokens' => 900,
+                    'thought_tokens' => 900,
+                    'estimated' => true,
+                    'raw_shape' => [],
+                ],
             ])
             ->and(imageAssetOf($video, 's004')->meta['source_type'])->toBe('ai_video')
             ->and(imageAssetOf($video, 's005')->meta['source_type'])->toBe('stock');
 
+        // The fake answers have no usage: each image is recorded from the estimate, in three rows (decision 88).
         $ledger = CostLedger::query()->where('video_id', $video->getKey())->get();
-        expect($ledger)->toHaveCount(3)
+        $firstStep = $ledger->where('pipeline_step_id', $steps[0]->getKey())->sortBy('cost_usd')->values();
+        expect($ledger)->toHaveCount(9)
             ->and($ledger->pluck('provider')->unique()->all())->toBe(['google'])
             ->and($ledger->pluck('operation')->unique()->all())->toBe(['image'])
-            ->and($ledger->pluck('unit_type')->unique()->all())->toBe(['image'])
-            ->and($ledger->pluck('units')->unique()->all())->toBe(['1.0000'])
-            ->and($ledger->pluck('cost_usd')->unique()->all())->toBe(['0.0336'])
-            ->and($ledger->pluck('provider_price_id')->unique()->all())->toBe([$this->price->getKey()])
-            ->and($ledger->pluck('pipeline_step_id')->sort()->values()->all())->toBe(collect($steps)->map->getKey()->sort()->values()->all());
+            ->and($ledger->pluck('unit_type')->unique()->all())->toBe(['tokens'])
+            ->and($firstStep->pluck('units')->all())->toBe(['100.0000', '900.0000', '1120.0000'])
+            ->and($firstStep->pluck('cost_usd')->all())->toBe(['0.0002', '0.0068', '0.0336'])
+            ->and($firstStep->pluck('provider_price_id')->all())->toBe([
+                $this->prices['input']->getKey(),
+                $this->prices['output_text']->getKey(),
+                $this->prices['output_image']->getKey(),
+            ])
+            ->and($ledger->pluck('pipeline_step_id')->unique()->sort()->values()->all())->toBe(collect($steps)->map->getKey()->sort()->values()->all());
     });
 
     it('reads the full steps response shape too', function (): void {
@@ -247,20 +261,22 @@ describe('generation', function (): void {
 
         expect(VisualFakes::requests())->toHaveCount(4)
             ->and(imageAssetOf($second, 's003')->meta['reused_from_asset_id'])->toBeNull()
-            ->and(CostLedger::query()->where('video_id', $second->getKey())->count())->toBe(1);
+            ->and(CostLedger::query()->where('video_id', $second->getKey())->count())->toBe(3);
     });
 
     it('fails the step without calling when there is no price', function (): void {
         Bus::fake();
         $video = VisualFakes::video();
         visuals()->start($video);
-        $this->price->delete();
+        foreach ($this->prices as $price) {
+            $price->delete();
+        }
         Http::fake();
 
         runImageJob(visualStepOf($video, 's003'));
 
         expect(visualStepOf($video, 's003')->status)->toBe(PipelineStepStatus::Failed)
-            ->and(visualStepOf($video, 's003')->error)->toBe('Sem preço vigente google/gemini-nano-banana-2.1-1k: cadastre-o em Preços e use «Tentar de novo».');
+            ->and(visualStepOf($video, 's003')->error)->toBe('Sem preço vigente google/gemini-nano-banana-2.1-output-image: cadastre-o em Preços e use «Tentar de novo».');
         Http::assertNothingSent();
     });
 });
@@ -287,7 +303,7 @@ describe('retries and refusals', function (): void {
         expect($step->refresh()->status)->toBe(PipelineStepStatus::Done)
             ->and($step->attempts)->toBe(2)
             ->and($step->error)->toBeNull()
-            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(1)
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(3)
             ->and(Asset::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(1);
     });
 
@@ -358,7 +374,7 @@ describe('retries and refusals', function (): void {
         runImageJob($step);
 
         expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
-            ->and($step->error)->toStartWith('A imagem foi gerada e guardada, mas o custo não foi registrado. Sem preço vigente google/gemini-nano-banana-2.1-1k')
+            ->and($step->error)->toStartWith('A imagem foi gerada e guardada, mas o custo não foi registrado. Sem preço vigente google/gemini-nano-banana-2.1-output-image')
             ->and(Asset::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(1)
             ->and(CostLedger::query()->count())->toBe(0);
 
@@ -369,7 +385,7 @@ describe('retries and refusals', function (): void {
         runImageJob($step);
 
         expect($step->refresh()->status)->toBe(PipelineStepStatus::Done)
-            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(1)
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(3)
             ->and(VisualFakes::requests())->toHaveCount(1);
     });
 });
@@ -388,18 +404,18 @@ describe('budget gate (decision 59)', function (): void {
             ->and($steps[0]->error)->toContain('passa do limite (US$ 0,05, orçamento do canal)')
             ->and(VisualFakes::requests())->toBe([]);
 
-        app(VideoBudget::class)->approve($video, '0.11', User::factory()->create(), $steps[0]);
+        app(VideoBudget::class)->approve($video, '0.13', User::factory()->create(), $steps[0]);
 
         expect(visuals()->resume($video))->toBe(3)
             ->and($video->refresh()->status)->toBe(VideoStatus::Producing)
             ->and(collect(visualStepsOf($video))->pluck('status')->unique()->all())->toBe([PipelineStepStatus::Done])
-            ->and(CostLedger::query()->where('video_id', $video->getKey())->count())->toBe(3);
+            ->and(CostLedger::query()->where('video_id', $video->getKey())->count())->toBe(9);
     });
 
     it('counts the step once: the estimate of the step being checked is not added twice', function (): void {
         Bus::fake();
-        // Exactly the three images: 3 × 0.0336 = 0.1008.
-        $video = VisualFakes::video(VisualFakes::revision(['budget_long_usd' => '0.11']));
+        // Exactly the three images: 3 × 0.0406 = 0.1218.
+        $video = VisualFakes::video(VisualFakes::revision(['budget_long_usd' => '0.13']));
         visuals()->start($video);
         VisualFakes::fakeApi();
 
@@ -417,7 +433,7 @@ describe('«Refazer imagem»', function (): void {
         $old = imageAssetOf($video, 's003');
         $step = visualStepOf($video, 's003');
 
-        expect(visuals()->redoEstimate($step))->toBe('0.0336');
+        expect(visuals()->redoEstimate($step))->toBe(VisualFakes::ESTIMATE_1K);
 
         visuals()->redo($step);
 
@@ -431,7 +447,7 @@ describe('«Refazer imagem»', function (): void {
             ->and(Storage::disk('local')->exists($new->path))->toBeTrue()
             ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done)
             ->and($step->attempts)->toBe(2)
-            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(2);
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(6);
     });
 
     it('keeps the old file while another video still uses it', function (): void {

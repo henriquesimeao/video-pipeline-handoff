@@ -37,15 +37,64 @@ final class VisualFakes
     /** Scenes that get an image, in order. */
     public const array IMAGE_SCENES = ['s003', 's004', 's005'];
 
-    public static function price(string $validFrom = '2026-12-01', string $unitPrice = '0.033600'): ProviderPrice
-    {
-        return ProviderPrice::factory()->create([
+    /** Default estimate of one 1K image: 1120 × 30/1M + 900 × 7.5/1M + 100 × 1.5/1M = 0.0336 + 0.0068 + 0.0002. */
+    public const string ESTIMATE_1K = '0.0406';
+
+    /**
+     * The three token prices of the model (decision 88), keyed by part: `output_image`, `output_text`, `input`.
+     *
+     * @return array{output_image: ProviderPrice, output_text: ProviderPrice, input: ProviderPrice}
+     */
+    public static function prices(
+        string $validFrom = '2026-12-01',
+        string $imagePrice = '30.000000',
+        string $textPrice = '7.500000',
+        string $inputPrice = '1.500000',
+        string $model = 'gemini-nano-banana-2.1',
+    ): array {
+        $create = static fn (string $suffix, string $price): ProviderPrice => ProviderPrice::factory()->create([
             'provider' => 'google',
-            'sku' => 'gemini-nano-banana-2.1-1k',
-            'unit_type' => 'image',
-            'unit_price_usd' => $unitPrice,
+            'sku' => "{$model}-{$suffix}",
+            'unit_type' => '1M tokens',
+            'unit_price_usd' => $price,
             'valid_from' => $validFrom,
         ]);
+
+        return [
+            'output_image' => $create('output-image', $imagePrice),
+            'output_text' => $create('output-text', $textPrice),
+            'input' => $create('input', $inputPrice),
+        ];
+    }
+
+    /**
+     * The three token prices; returns the image output price.
+     */
+    public static function price(string $validFrom = '2026-12-01', string $imagePrice = '30.000000'): ProviderPrice
+    {
+        return self::prices($validFrom, $imagePrice)['output_image'];
+    }
+
+    /**
+     * A `usage` object as documented for the interactions API.
+     *
+     * @return array<string, mixed>
+     */
+    public static function usage(int $input = 34, int $image = 1120, int $text = 0, int $thought = 900): array
+    {
+        $modalities = [['modality' => 'image', 'tokens' => $image]];
+        if ($text > 0) {
+            $modalities[] = ['modality' => 'text', 'tokens' => $text];
+        }
+
+        return [
+            'total_input_tokens' => $input,
+            'total_output_tokens' => $image + $text,
+            'output_tokens_by_modality' => $modalities,
+            'total_thought_tokens' => $thought,
+            'total_cached_tokens' => 0,
+            'total_tokens' => $input + $image + $text + $thought,
+        ];
     }
 
     /**
@@ -116,13 +165,16 @@ final class VisualFakes
     }
 
     /**
-     * Response with the convenience `output_image` field.
+     * Response with the convenience `output_image` field (and `usage` when given).
+     *
+     * @param  array<string, mixed>|null  $usage
      */
-    public static function outputImage(?string $bytes = null): mixed
+    public static function outputImage(?string $bytes = null, ?array $usage = null): mixed
     {
         return Http::response([
             'id' => 'interaction-1',
             'output_image' => ['data' => base64_encode($bytes ?? self::png()), 'mime_type' => 'image/png'],
+            ...($usage === null ? [] : ['usage' => $usage]),
         ]);
     }
 
@@ -144,13 +196,16 @@ final class VisualFakes
     }
 
     /**
-     * A 200 answer without an image, only the model's text.
+     * A 200 answer without an image, only the model's text (and `usage` when given).
+     *
+     * @param  array<string, mixed>|null  $usage
      */
-    public static function refusal(string $text = 'I cannot generate images of real people.'): mixed
+    public static function refusal(string $text = 'I cannot generate images of real people.', ?array $usage = null): mixed
     {
         return Http::response([
             'id' => 'interaction-1',
             'steps' => [['type' => 'model_output', 'content' => [['type' => 'text', 'text' => $text]]]],
+            ...($usage === null ? [] : ['usage' => $usage]),
         ]);
     }
 

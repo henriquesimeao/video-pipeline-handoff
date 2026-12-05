@@ -23,6 +23,10 @@ use Illuminate\Support\Facades\Log;
  * No image but some text → {@see GeminiBlocked} with that text as the refusal reason (the response shape is logged,
  * never the key). A 2xx answer that cannot be used → {@see GeminiInvalidResponse}.
  *
+ * The response's `usage` (decision 88) is parsed into a {@see GeminiUsage}: on the image, and on the refusal and
+ * unusable-answer exceptions (`usage`, null when the answer had none). An image without `usage` carries the
+ * estimate of one image of the requested size.
+ *
  * The body cap ({@see MAX_RESPONSE_BYTES}) is checked once the body is read; the HTTP timeout bounds the download.
  */
 final class GeminiImageClient
@@ -31,6 +35,9 @@ final class GeminiImageClient
 
     /** @var list<string> */
     public const array SIZES = ['1K', '2K', '4K'];
+
+    /** Thinking levels accepted by `generation_config.thinking_level` (Nano Banana 2.1: minimal, medium, high; default medium). */
+    public const array THINKING_LEVELS = ['minimal', 'medium', 'high'];
 
     /** Largest response body accepted (a 4K PNG in base64 is well below it). */
     public const int MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
@@ -50,6 +57,9 @@ final class GeminiImageClient
 
     public readonly string $model;
 
+    /** `config('pipeline.visuals.thinking_level')` when valid; null = not sent (model default). */
+    public readonly ?string $thinkingLevel;
+
     public function __construct(private readonly HttpFactory $http)
     {
         $key = config('services.gemini.key');
@@ -57,12 +67,14 @@ final class GeminiImageClient
         $revision = config('services.gemini.api_revision');
         $timeout = config('services.gemini.timeout');
         $model = config('pipeline.visuals.model');
+        $thinking = config('pipeline.visuals.thinking_level');
 
         $this->apiKey = is_string($key) && trim($key) !== '' ? trim($key) : null;
         $this->baseUrl = is_string($baseUrl) && $baseUrl !== '' ? rtrim($baseUrl, '/') : 'https://generativelanguage.googleapis.com';
         $this->apiRevision = is_string($revision) && $revision !== '' ? $revision : '2026-05-20';
         $this->timeoutSeconds = is_int($timeout) && $timeout > 0 ? $timeout : 120;
         $this->model = is_string($model) && $model !== '' ? $model : self::DEFAULT_MODEL;
+        $this->thinkingLevel = is_string($thinking) && in_array($thinking, self::THINKING_LEVELS, true) ? $thinking : null;
     }
 
     public function hasApiKey(): bool
@@ -80,11 +92,18 @@ final class GeminiImageClient
      * @param  string  $aspectRatio  e.g. `16:9`, `9:16`
      * @param  string  $size  `1K`, `2K` or `4K`
      * @param  string|null  $model  model id; null = the configured one ({@see $model})
+     * @param  ?string  $thinkingLevel  `minimal|medium|high`; null = `config('pipeline.visuals.thinking_level')`, and when that is
+     *                                  null too the field is not sent (the model's default applies)
      *
-     * @throws GeminiException (invalid size, aspect ratio, model or empty prompt are refused before calling)
+     * @throws GeminiException (invalid size, aspect ratio, model, thinking level or empty prompt are refused before calling)
      */
-    public function generate(string $prompt, string $aspectRatio, string $size = '1K', ?string $model = null): GeneratedImage
+    public function generate(string $prompt, string $aspectRatio, string $size = '1K', ?string $model = null, ?string $thinkingLevel = null): GeneratedImage
     {
+        $thinkingLevel ??= $this->thinkingLevel;
+        if ($thinkingLevel !== null && ! in_array($thinkingLevel, self::THINKING_LEVELS, true)) {
+            throw GeminiInvalidRequest::withoutStatus('invalid_thinking_level', sprintf('thinking level must be one of %s.', implode(', ', self::THINKING_LEVELS)));
+        }
+
         if (trim($prompt) === '') {
             throw GeminiInvalidRequest::withoutStatus('empty_prompt', 'the prompt is empty.');
         }
@@ -101,7 +120,7 @@ final class GeminiImageClient
             throw GeminiInvalidRequest::withoutStatus('invalid_aspect_ratio', 'aspect ratio must look like 16:9.');
         }
 
-        $response = $this->send([
+        $body = [
             'model' => $model ?? $this->model,
             'input' => $prompt,
             'response_format' => [
@@ -110,17 +129,24 @@ final class GeminiImageClient
                 'aspect_ratio' => $aspectRatio,
                 'image_size' => $size,
             ],
-        ]);
+        ];
+
+        if ($thinkingLevel !== null) {
+            $body['generation_config'] = ['thinking_level' => $thinkingLevel];
+        }
+
+        $response = $this->send($body);
 
         $length = strlen($response->body());
         if ($length > self::MAX_RESPONSE_BYTES) {
             throw GeminiInvalidResponse::because(sprintf('the response has %d bytes; the maximum is %d.', $length, self::MAX_RESPONSE_BYTES));
         }
 
-        $image = $this->parse($response->json());
+        $image = $this->parse($response->json(), $size);
 
         if (! $image->matchesAspectRatio($aspectRatio, self::ASPECT_TOLERANCE)) {
-            throw GeminiInvalidResponse::because(sprintf('the image is %d×%d px, not %s.', $image->width, $image->height, $aspectRatio));
+            throw GeminiInvalidResponse::because(sprintf('the image is %d×%d px, not %s.', $image->width, $image->height, $aspectRatio))
+                ->withUsage($image->usage->isFromResponse() ? $image->usage : null);
         }
 
         return $image;
@@ -157,9 +183,11 @@ final class GeminiImageClient
     }
 
     /**
+     * @param  string  $size  requested size, for the token estimate when the response has no usable `usage`
+     *
      * @throws GeminiException
      */
-    private function parse(mixed $data): GeneratedImage
+    private function parse(mixed $data, string $size): GeneratedImage
     {
         if (! is_array($data)) {
             throw GeminiInvalidResponse::because('the response is not a JSON object.');
@@ -206,25 +234,37 @@ final class GeminiImageClient
             }
         }
 
+        $usage = GeminiUsage::fromResponse($data['usage'] ?? null, $size, count($images), $texts !== []);
+        if ($usage !== null) {
+            $shape[] = 'usage';
+        }
+
         $shape = array_values(array_unique($shape));
 
         if ($images === []) {
             if ($texts !== []) {
-                // Whether Google bills a text-only answer is not documented: no cost is recorded, the shape is logged.
-                Log::warning('Gemini answered without an image (treated as a refusal, no cost recorded).', ['response_shape' => $shape]);
+                // A refusal is recorded only when its usage reports output or thinking tokens (it was billed).
+                Log::warning('Gemini answered without an image (treated as a refusal).', [
+                    'response_shape' => $shape,
+                    'usage_shape' => $usage?->rawShape,
+                ]);
 
-                throw GeminiBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))));
+                throw GeminiBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))))->withUsage($usage);
             }
 
-            throw GeminiInvalidResponse::because('the response has no image and no text.');
+            throw GeminiInvalidResponse::because('the response has no image and no text.')->withUsage($usage);
         }
 
         $bytes = base64_decode($images[0], true);
         if ($bytes === false || $bytes === '') {
-            throw GeminiInvalidResponse::because('the image data is not valid base64.');
+            throw GeminiInvalidResponse::because('the image data is not valid base64.')->withUsage($usage);
         }
 
-        return GeneratedImage::fromBytes($bytes, $shape);
+        try {
+            return GeneratedImage::fromBytes($bytes, $usage ?? GeminiUsage::estimate($size), $shape);
+        } catch (GeminiInvalidResponse $exception) {
+            throw $exception->withUsage($usage);
+        }
     }
 
     /**

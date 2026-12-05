@@ -10,7 +10,8 @@ namespace App\Domain\Visuals\Gemini;
  * decode, larger than {@see GeneratedImage::MAX_DIMENSION} px, or an aspect ratio more than 2 % away from the
  * requested one.
  *
- * Google answered, so the call is treated as paid: the scene step records one image before retrying or failing.
+ * Google answered, so the call is treated as paid: the scene step records its tokens before retrying or failing —
+ * those of `usage` when the answer had one, else the estimate of one image (decision 88).
  * Retryable once; {@see withoutRetry()} marks the second one final (the step then fails).
  */
 final class GeminiInvalidResponse extends GeminiException

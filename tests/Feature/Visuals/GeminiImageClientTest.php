@@ -262,3 +262,26 @@ it('reads the RetryInfo delay of the error body, and takes the larger of it and 
     'other detail type ignored' => [[['@type' => 'type.googleapis.com/google.rpc.ErrorInfo', 'retryDelay' => '20s']], [], null],
     'unreadable delay' => [[['@type' => 'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay' => 'soon']], [], null],
 ]);
+
+it('sends the thinking level only when one is configured or given', function (): void {
+    VisualFakes::fakeApi();
+
+    gemini()->generate('A red elevator', '16:9');
+    Http::assertSent(fn (Request $request): bool => ! array_key_exists('generation_config', $request->data()));
+
+    config()->set('pipeline.visuals.thinking_level', 'minimal');
+    gemini()->generate('A red elevator', '16:9');
+    Http::assertSent(fn (Request $request): bool => ($request->data()['generation_config'] ?? null) === ['thinking_level' => 'minimal']);
+
+    gemini()->generate('A red elevator', '16:9', '1K', null, 'high');
+    Http::assertSent(fn (Request $request): bool => ($request->data()['generation_config'] ?? null) === ['thinking_level' => 'high']);
+});
+
+it('refuses an unknown thinking level before calling', function (): void {
+    VisualFakes::fakeApi();
+
+    $exception = geminiFailure(fn () => gemini()->generate('A red elevator', '16:9', '1K', null, 'none'));
+
+    expect($exception)->toBeInstanceOf(GeminiInvalidRequest::class);
+    Http::assertNothingSent();
+});

@@ -31,6 +31,12 @@ abstract class GeminiException extends RuntimeException
 
     public private(set) ?int $retryAfterSeconds = null;
 
+    /**
+     * Tokens the response reported in its `usage`, for 200 answers that were not usable ({@see GeminiInvalidResponse})
+     * or were a refusal ({@see GeminiBlocked}); null when the answer had no `usage` (decision 88).
+     */
+    public private(set) ?GeminiUsage $usage = null;
+
     final public function __construct(
         string $message,
         public readonly ?int $status = null,
@@ -91,6 +97,16 @@ abstract class GeminiException extends RuntimeException
     public function withRetryAfter(?int $seconds): static
     {
         $this->retryAfterSeconds = $seconds !== null && $seconds >= 0 ? $seconds : null;
+
+        return $this;
+    }
+
+    /**
+     * @internal set by the client for 200 answers (see {@see $usage})
+     */
+    public function withUsage(?GeminiUsage $usage): static
+    {
+        $this->usage = $usage;
 
         return $this;
     }
