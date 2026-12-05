@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\Scripts\Pages;
 
+use App\Filament\Resources\Scripts\Actions\ProduceAction;
 use App\Filament\Resources\Scripts\Schemas\ScriptRevisionDetails;
 use App\Filament\Resources\Scripts\ScriptResource;
 use App\Filament\Resources\Scripts\Support\RevisionDownload;
@@ -72,6 +73,7 @@ final class ViewScript extends ViewRecord
     protected function getHeaderActions(): array
     {
         return [
+            ProduceAction::make(fn (): ?ScriptRevision => $this->getSelectedRevision()),
             Action::make('downloadJson')
                 ->label(fn (): string => sprintf('Baixar JSON (revisão %d)', $this->getSelectedRevision()->revision ?? 0))
                 ->icon(Heroicon::OutlinedArrowDownTray)

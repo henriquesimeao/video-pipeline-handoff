@@ -84,7 +84,11 @@ it('creates a channel', function (): void {
         ->and($channel->character_id)->toBe($character->getKey())
         ->and($channel->default_renderer)->toBe(Renderer::Remotion)
         ->and($channel->budget_short_usd)->toBe('1.50')
-        ->and($channel->style)->toBeJsonEquivalentTo(['colors' => ['primary' => '#1e40af'], 'logo' => null]);
+        ->and($channel->style)->toBeJsonEquivalentTo([
+            'colors' => ['primary' => '#1e40af'],
+            'logo' => null,
+            'audio' => ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 700, 'burn_captions_long' => false],
+        ]);
 });
 
 it('fills the slug from the name on create', function (): void {
@@ -248,7 +252,12 @@ it('edits a channel keeping its voice and empty JSON objects in style', function
     $channel->refresh();
 
     expect($channel->name)->toBe('Renamed')
-        ->and(json_decode($channel->getRawOriginal('style')))->toEqual((object) ['colors' => new stdClass, 'fonts' => new stdClass]);
+        ->and(json_decode($channel->getRawOriginal('style')))->toEqual((object) [
+            'colors' => new stdClass,
+            'fonts' => new stdClass,
+            // The «Áudio» section is always saved into style.audio (T09).
+            'audio' => (object) ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 700, 'burn_captions_long' => false],
+        ]);
 });
 
 it('soft deletes and restores a channel', function (): void {

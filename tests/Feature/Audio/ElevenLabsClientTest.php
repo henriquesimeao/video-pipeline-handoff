@@ -12,6 +12,7 @@ use App\Domain\Audio\ElevenLabs\ElevenLabsRateLimited;
 use App\Domain\Audio\ElevenLabs\ElevenLabsServerError;
 use App\Domain\Audio\ElevenLabs\TtsRequest;
 use App\Models\Voice;
+use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 
@@ -116,6 +117,20 @@ it('treats a response without valid audio as a retryable server error', function
     expect(fn () => elevenLabs()->synthesize(sceneRequest()))
         ->toThrow(fn (ElevenLabsServerError $e) => expect([$e->errorCode, $e->isRetryable()])->toBe(['invalid_response', true]));
 });
+
+it('reads Retry-After of a 429 as seconds or an HTTP date', function (array $headers, ?int $expected): void {
+    $this->travelTo(CarbonImmutable::parse('2026-12-05 12:00:00', 'UTC'));
+    Http::fake(['api.elevenlabs.io/*' => Http::response(['detail' => ['code' => 'rate_limit_exceeded']], 429, $headers)]);
+
+    expect(fn () => elevenLabs()->synthesize(sceneRequest()))
+        ->toThrow(fn (ElevenLabsRateLimited $e) => expect($e->retryAfterSeconds)->toBe($expected));
+})->with([
+    'seconds' => [['Retry-After' => '7'], 7],
+    'HTTP date' => [['Retry-After' => 'Sat, 05 Dec 2026 12:00:45 GMT'], 45],
+    'date in the past' => [['Retry-After' => 'Sat, 05 Dec 2026 11:00:00 GMT'], 0],
+    'unreadable' => [['Retry-After' => 'soon'], null],
+    'absent' => [[], null],
+]);
 
 it('maps API errors to exceptions with status, code, request id and retryability', function (
     int $status, mixed $body, array $headers, string $class, ?string $code, ?string $requestId, bool $retryable,

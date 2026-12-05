@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\Channels\Schemas;
 
+use App\Domain\Channels\ChannelAudioStyle;
 use App\Enums\Renderer;
 use App\Filament\Forms\JsonEditor;
 use App\Filament\Support\Language;
@@ -16,6 +17,7 @@ use App\Rules\UniqueIncludingTrashed;
 use Filament\Forms\Components\Select;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
+use Filament\Forms\Components\Toggle;
 use Filament\Schemas\Components\Section;
 use Filament\Schemas\Components\Utilities\Get;
 use Filament\Schemas\Components\Utilities\Set;
@@ -25,6 +27,7 @@ use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\SoftDeletingScope;
 use Illuminate\Support\Str;
+use stdClass;
 
 final class ChannelForm
 {
@@ -35,6 +38,9 @@ final class ChannelForm
     public const string TRASHED_CHARACTER_MESSAGE = 'O personagem deste canal foi excluído — restaure-o em Personagens, escolha outro ou selecione «Sem personagem».';
 
     public const string TRASHED_CHARACTER_HINT = 'Personagem excluído: restaure-o em Personagens, escolha outro ou «Sem personagem».';
+
+    /** Form state key of the «Áudio» section; saved into `style.audio` by {@see withAudioStyle()}. */
+    public const string AUDIO_STATE = 'audio_style';
 
     public static function configure(Schema $schema): Schema
     {
@@ -131,6 +137,18 @@ final class ChannelForm
                         self::budgetInput('budget_long_usd', 'Orçamento por vídeo longo'),
                         self::budgetInput('budget_short_usd', 'Orçamento por Short'),
                     ]),
+                Section::make('Áudio')
+                    ->description('Pausas da narração completa (decisão 55) e legenda queimada no vídeo longo (decisão 54). Gravadas em «style.audio».')
+                    ->columns(3)
+                    ->columnSpanFull()
+                    ->schema([
+                        self::pauseInput('pause_between_scenes_ms', 'Pausa entre cenas', ChannelAudioStyle::DEFAULT_PAUSE_BETWEEN_SCENES_MS),
+                        self::pauseInput('pause_section_change_ms', 'Pausa na troca de seção', ChannelAudioStyle::DEFAULT_PAUSE_SECTION_CHANGE_MS),
+                        Toggle::make(self::AUDIO_STATE.'.burn_captions_long')
+                            ->label('Queimar legendas no vídeo longo')
+                            ->default(ChannelAudioStyle::DEFAULT_BURN_CAPTIONS_LONG)
+                            ->inline(false),
+                    ]),
                 Section::make('Conteúdo')
                     ->columnSpanFull()
                     ->schema([
@@ -141,7 +159,7 @@ final class ChannelForm
                             ->rows(8),
                         JsonEditor::make('style')
                             ->label('Estilo (JSON)')
-                            ->helperText('Cores, fontes e logo.'),
+                            ->helperText('Cores, fontes e logo. As chaves de «audio» vêm da seção Áudio, que prevalece sobre este JSON.'),
                         TextInput::make('youtube_channel_ref')
                             ->label('Canal do YouTube')
                             ->helperText('Conta ou canal de destino (opcional).')
@@ -240,5 +258,58 @@ final class ChannelForm
             ->maxValue(999999.99)
             ->rule('decimal:0,2')
             ->required();
+    }
+
+    private static function pauseInput(string $key, string $label, int $default): TextInput
+    {
+        return TextInput::make(self::AUDIO_STATE.'.'.$key)
+            ->label($label)
+            ->suffix('ms')
+            ->integer()
+            ->minValue(0)
+            ->maxValue(ChannelAudioStyle::MAX_PAUSE_MS)
+            ->default($default)
+            ->required();
+    }
+
+    /**
+     * State of the «Áudio» section for an existing channel (defaults for missing or invalid values).
+     *
+     * @return array{pause_between_scenes_ms: int, pause_section_change_ms: int, burn_captions_long: bool}
+     */
+    public static function audioState(Channel $channel): array
+    {
+        $style = $channel->audioStyle();
+
+        return [
+            'pause_between_scenes_ms' => $style->pauseBetweenScenesMs,
+            'pause_section_change_ms' => $style->pauseSectionChangeMs,
+            'burn_captions_long' => $style->burnCaptionsLong,
+        ];
+    }
+
+    /**
+     * Moves the «Áudio» fields into `style.audio`, keeping every other key of `style` and of `style.audio`.
+     * `style` arrives decoded with objects ({@see JsonEditor::toValue()}), so `{}` values survive.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<string, mixed>
+     */
+    public static function withAudioStyle(array $data): array
+    {
+        $fields = is_array($data[self::AUDIO_STATE] ?? null) ? $data[self::AUDIO_STATE] : [];
+        unset($data[self::AUDIO_STATE]);
+
+        $style = ($data['style'] ?? null) instanceof stdClass ? $data['style'] : new stdClass;
+        $audio = ($style->audio ?? null) instanceof stdClass ? $style->audio : new stdClass;
+
+        $audio->pause_between_scenes_ms = (int) ($fields['pause_between_scenes_ms'] ?? ChannelAudioStyle::DEFAULT_PAUSE_BETWEEN_SCENES_MS);
+        $audio->pause_section_change_ms = (int) ($fields['pause_section_change_ms'] ?? ChannelAudioStyle::DEFAULT_PAUSE_SECTION_CHANGE_MS);
+        $audio->burn_captions_long = (bool) ($fields['burn_captions_long'] ?? ChannelAudioStyle::DEFAULT_BURN_CAPTIONS_LONG);
+
+        $style->audio = $audio;
+        $data['style'] = $style;
+
+        return $data;
     }
 }
