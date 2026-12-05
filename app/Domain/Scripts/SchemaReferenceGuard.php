@@ -7,62 +7,102 @@ namespace App\Domain\Scripts;
 use stdClass;
 
 /**
- * Finds `$ref` cycles that would make Opis recurse forever before a template `params_schema` is used.
+ * Finds what would make Opis recurse forever, or explode, before a template `params_schema` is used.
  *
- * Opis follows `{"$ref": "#"}` without limit and exhausts memory, a fatal error that cannot be caught. A cycle is
- * only dangerous when it applies a schema to the **same** value again (through `$ref`, `allOf`, `anyOf`, `oneOf`,
- * `not`, `if`/`then`/`else`, `dependentSchemas`). Cycles that descend into the data first (`properties`, `items`…)
- * end with the data and stay allowed, e.g. a tree `{"properties": {"children": {"items": {"$ref": "#"}}}}`.
+ * Opis 2 follows `{"$ref": "#"}` without limit and exhausts memory, a fatal error that cannot be caught, so
+ * nothing may reach Opis unless this guard accepts it. A cycle is only dangerous when it applies a schema to
+ * the **same** value again (through `$ref`, `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`,
+ * `dependentSchemas`). Cycles that descend into the data first (`properties`, `items`…) end with the data and
+ * stay allowed, e.g. a tree `{"properties": {"children": {"items": {"$ref": "#"}}}}`; the work they cause on
+ * the actual data is bounded separately by {@see SchemaWorkBudget}.
+ *
+ * Keywords and references are read like Opis reads them (see {@see SchemaDocument}): draft-06/07 objects with
+ * `$ref` apply only `$ref`, `dependencies` is ignored from 2019-09 on, and `#/…` pointers are decoded exactly
+ * like `JsonPointer::parse()`.
  *
  * Only internal references can be checked, so they are the only ones accepted: `#`, `#/json/pointer` and
  * `#anchor`. Other URIs, `$dynamicRef` and `$recursiveRef` are reported as unsupported (decision 43 already
- * forbids external references). The analysis over-approximates: when a reference could resolve to more than one
- * place (nested `$id`), every candidate is followed.
+ * forbids external references), and so is an `$id` with a fragment. The analysis over-approximates: when a
+ * reference could resolve to more than one place (nested `$id`), every candidate is followed.
+ *
+ * Subschemas under `$defs`/`definitions` are checked even when no `$ref` uses them: a cycle in an unused
+ * definition is rejected on purpose, since the next edit of the template could start using it.
  */
 final class SchemaReferenceGuard
 {
-    /** Keywords with one subschema applied to the same value. */
-    private const array SAME_VALUE_SCHEMA = ['not', 'if', 'then', 'else'];
-
-    /** Keywords with a list of subschemas applied to the same value. */
-    private const array SAME_VALUE_LIST = ['allOf', 'anyOf', 'oneOf'];
-
-    /** Keywords with a map of subschemas applied to the same value (`dependencies` is the pre-2019 form). */
-    private const array SAME_VALUE_MAP = ['dependentSchemas', 'dependencies'];
-
-    /** Keywords with one subschema applied to a part of the value. */
-    private const array CHILD_SCHEMA = [
-        'items', 'additionalItems', 'additionalProperties', 'unevaluatedItems', 'unevaluatedProperties',
-        'contains', 'propertyNames', 'contentSchema',
-    ];
-
-    /** Keywords with a list of subschemas applied to parts of the value (`items` as a list before 2020-12). */
-    private const array CHILD_LIST = ['prefixItems', 'items'];
-
-    /** Keywords with a map of subschemas applied to parts of the value, or only reachable through `$ref`. */
-    private const array CHILD_MAP = ['properties', 'patternProperties', '$defs', 'definitions'];
-
-    private const array UNSUPPORTED_KEYWORDS = ['$dynamicRef', '$recursiveRef'];
-
     /**
      * Subschemas a template may have. Real templates have dozens; a very long `$ref` chain (tens of thousands)
      * also exhausts Opis' memory without any cycle.
      */
-    private const int MAX_SUBSCHEMAS = 2000;
+    public const int MAX_SUBSCHEMAS = 2000;
 
     /**
      * Schemas applied to one value, counting repetitions. `{"allOf": [{"$ref": "#/$defs/b"}, {"$ref": "#/$defs/b"}]}`
      * repeated over a few levels has no cycle, but doubles the work at each level.
      */
-    private const int MAX_EXPANSION = 10000;
+    public const int MAX_EXPANSION = 10000;
 
     /**
      * pt_BR reason why the schema cannot be used safely, or null when it is safe to validate with it.
      */
     public function problem(object|bool $schema): ?string
     {
+        return $this->analyse($schema)['problem'];
+    }
+
+    /**
+     * Every subschema of a schema the guard accepts (pointer → subschema), root included, in discovery order.
+     * Empty when {@see self::problem()} is not null.
+     *
+     * @return array<string, stdClass|bool>
+     */
+    public function subschemas(object|bool $schema): array
+    {
+        $analysis = $this->analyse($schema);
+        if ($analysis['problem'] !== null) {
+            return [];
+        }
+
+        $document = new SchemaDocument($schema);
+        $subschemas = [];
+
+        foreach (array_keys($analysis['edges']) as $pointer) {
+            $value = $document->valueAt($pointer);
+            if ($value instanceof stdClass || is_bool($value)) {
+                $subschemas[$pointer] = $value;
+            }
+        }
+
+        return $subschemas;
+    }
+
+    /**
+     * pt_BR reason when a `$ref` of a schema the guard accepts points to nothing (Opis would fail when it
+     * reaches it), or null. Not used by the importer, which reports that only when the reference is evaluated.
+     */
+    public function unresolvedReference(object|bool $schema): ?string
+    {
+        $analysis = $this->analyse($schema);
+
+        return $analysis['problem'] === null ? $analysis['unresolved'] : null;
+    }
+
+    /**
+     * @return array{problem: ?string, unresolved: ?string, edges: array<string, list<string>>}
+     */
+    private function analyse(object|bool $schema): array
+    {
+        $document = new SchemaDocument($schema);
+        $failed = static fn (string $problem): array => ['problem' => $problem, 'unresolved' => null, 'edges' => []];
+
+        $treeProblem = $document->treeProblem();
+        if ($treeProblem !== null) {
+            return $failed($treeProblem);
+        }
+
         /** @var array<string, list<string>> $sameValueEdges pointer → pointers applied to the same value */
         $sameValueEdges = [];
+        $unresolved = null;
         $queue = [''];
 
         for ($next = 0; $next < count($queue); $next++) {
@@ -72,50 +112,53 @@ final class SchemaReferenceGuard
             }
 
             if (count($sameValueEdges) >= self::MAX_SUBSCHEMAS) {
-                return sprintf('o schema é grande demais (mais de %d subschemas)', self::MAX_SUBSCHEMAS);
+                return $failed(sprintf('o schema é grande demais (mais de %d subschemas)', self::MAX_SUBSCHEMAS));
             }
 
-            $node = $this->valueAt($schema, $pointer);
-            if (! $node instanceof stdClass) {
+            $node = $document->node($pointer);
+            if ($node === null) {
                 $sameValueEdges[$pointer] = [];
 
                 continue;
             }
 
-            foreach (self::UNSUPPORTED_KEYWORDS as $keyword) {
-                if (property_exists($node, $keyword)) {
-                    return sprintf('«%s» não é suportado em params_schema', $keyword);
-                }
+            if ($node->unsupportedKeyword !== null) {
+                return $failed(sprintf('«%s» não é suportado em params_schema', $node->unsupportedKeyword));
             }
 
-            $sameValue = $this->subschemas($node, $pointer, self::SAME_VALUE_SCHEMA, self::SAME_VALUE_LIST, self::SAME_VALUE_MAP);
+            $sameValue = $node->sameValueSubschemas();
 
-            if (property_exists($node, '$ref')) {
-                $targets = $this->refTargets($schema, $pointer, $node->{'$ref'});
+            if ($node->hasRef) {
+                $targets = $document->refTargets($pointer, $node->ref);
                 if (is_string($targets)) {
-                    return $targets;
+                    return $failed($targets);
                 }
+
+                if ($targets === [] && $unresolved === null) {
+                    $unresolved = sprintf('a referência «%s» em «#%s» não aponta para nenhum subschema', (string) $node->ref, $pointer);
+                }
+
                 array_push($sameValue, ...$targets);
             }
 
             $sameValueEdges[$pointer] = $sameValue;
-            array_push($queue, ...$sameValue, ...$this->subschemas($node, $pointer, self::CHILD_SCHEMA, self::CHILD_LIST, self::CHILD_MAP));
+            array_push($queue, ...$sameValue, ...$node->otherSubschemas());
         }
 
         $cycle = $this->findCycle($sameValueEdges);
         if ($cycle !== null) {
-            return sprintf('referência circular: «#%s» volta a ser aplicado ao mesmo valor sem fim', $cycle);
+            return $failed(sprintf('referência circular: «#%s» volta a ser aplicado ao mesmo valor sem fim', $cycle));
         }
 
         /** @var array<string, int> $expansion */
         $expansion = [];
         foreach (array_keys($sameValueEdges) as $pointer) {
             if ($this->expansion($pointer, $sameValueEdges, $expansion) > self::MAX_EXPANSION) {
-                return sprintf('as referências de «#%s» se multiplicam demais (mais de %d aplicações ao mesmo valor)', $pointer, self::MAX_EXPANSION);
+                return $failed(sprintf('as referências de «#%s» se multiplicam demais (mais de %d aplicações ao mesmo valor)', $pointer, self::MAX_EXPANSION));
             }
         }
 
-        return null;
+        return ['problem' => null, 'unresolved' => $unresolved, 'edges' => $sameValueEdges];
     }
 
     /**
@@ -137,122 +180,6 @@ final class SchemaReferenceGuard
         }
 
         return $memo[$pointer] = $total;
-    }
-
-    /**
-     * Pointers of the subschemas of `$node` under the given keywords.
-     *
-     * @param  list<string>  $single
-     * @param  list<string>  $lists
-     * @param  list<string>  $maps
-     * @return list<string>
-     */
-    private function subschemas(stdClass $node, string $pointer, array $single, array $lists, array $maps): array
-    {
-        $pointers = [];
-
-        foreach ($single as $keyword) {
-            if (isset($node->{$keyword}) && ($node->{$keyword} instanceof stdClass || is_bool($node->{$keyword}))) {
-                $pointers[] = $this->child($pointer, $keyword);
-            }
-        }
-
-        foreach ($lists as $keyword) {
-            if (isset($node->{$keyword}) && is_array($node->{$keyword})) {
-                foreach (array_keys($node->{$keyword}) as $index) {
-                    $pointers[] = $this->child($this->child($pointer, $keyword), (string) $index);
-                }
-            }
-        }
-
-        foreach ($maps as $keyword) {
-            if (isset($node->{$keyword}) && $node->{$keyword} instanceof stdClass) {
-                foreach (get_object_vars($node->{$keyword}) as $name => $value) {
-                    if ($value instanceof stdClass || is_bool($value)) {
-                        $pointers[] = $this->child($this->child($pointer, $keyword), (string) $name);
-                    }
-                }
-            }
-        }
-
-        return $pointers;
-    }
-
-    /**
-     * Pointers a `$ref` at `$pointer` may resolve to, or a pt_BR reason when it is not an internal reference.
-     *
-     * @return list<string>|string
-     */
-    private function refTargets(object|bool $schema, string $pointer, mixed $ref): array|string
-    {
-        if (! is_string($ref) || ! str_starts_with($ref, '#')) {
-            return sprintf(
-                'a referência %s não é suportada; use apenas referências internas (#, #/… ou #âncora)',
-                is_string($ref) ? "«{$ref}»" : '$ref não textual',
-            );
-        }
-
-        $fragment = rawurldecode(substr($ref, 1));
-
-        if ($fragment === '' || str_starts_with($fragment, '/')) {
-            return array_values(array_filter(
-                array_map(fn (string $base): string => $base.$fragment, $this->resourceRoots($schema, $pointer)),
-                fn (string $target): bool => $this->exists($schema, $target),
-            ));
-        }
-
-        return $this->anchors($schema, $fragment);
-    }
-
-    /**
-     * Pointers of the document root and of every ancestor of `$pointer` (itself included) that declares an `$id`:
-     * the places a `#/…` reference could be relative to.
-     *
-     * @return list<string>
-     */
-    private function resourceRoots(object|bool $schema, string $pointer): array
-    {
-        $roots = [''];
-        $current = '';
-
-        foreach ($this->segments($pointer) as $segment) {
-            $current = $this->child($current, $segment);
-            $node = $this->valueAt($schema, $current);
-
-            if ($node instanceof stdClass && isset($node->{'$id'}) && is_string($node->{'$id'}) && ! str_starts_with($node->{'$id'}, '#')) {
-                $roots[] = $current;
-            }
-        }
-
-        return $roots;
-    }
-
-    /**
-     * Pointers of every object declaring the anchor `$name` (`$anchor`, `$dynamicAnchor`, or an `$id` ending in `#name`).
-     *
-     * @return list<string>
-     */
-    private function anchors(mixed $value, string $name, string $pointer = ''): array
-    {
-        $found = [];
-
-        if ($value instanceof stdClass) {
-            if (($value->{'$anchor'} ?? null) === $name
-                || ($value->{'$dynamicAnchor'} ?? null) === $name
-                || (is_string($value->{'$id'} ?? null) && str_ends_with($value->{'$id'}, '#'.$name))) {
-                $found[] = $pointer;
-            }
-
-            foreach (get_object_vars($value) as $key => $child) {
-                array_push($found, ...$this->anchors($child, $name, $this->child($pointer, (string) $key)));
-            }
-        } elseif (is_array($value)) {
-            foreach ($value as $index => $child) {
-                array_push($found, ...$this->anchors($child, $name, $this->child($pointer, (string) $index)));
-            }
-        }
-
-        return $found;
     }
 
     /**
@@ -302,58 +229,5 @@ final class SchemaReferenceGuard
         }
 
         return null;
-    }
-
-    private function exists(object|bool $schema, string $pointer): bool
-    {
-        return $this->lookup($schema, $pointer)[0];
-    }
-
-    /**
-     * Value at a JSON Pointer (RFC 6901); null when it does not exist.
-     */
-    private function valueAt(object|bool $schema, string $pointer): mixed
-    {
-        return $this->lookup($schema, $pointer)[1];
-    }
-
-    /**
-     * @return array{bool, mixed} whether the pointer exists, and its value
-     */
-    private function lookup(object|bool $schema, string $pointer): array
-    {
-        $value = $schema;
-
-        foreach ($this->segments($pointer) as $segment) {
-            if ($value instanceof stdClass && property_exists($value, $segment)) {
-                $value = $value->{$segment};
-            } elseif (is_array($value) && preg_match('/^(0|[1-9][0-9]*)$/', $segment) === 1 && array_key_exists((int) $segment, $value)) {
-                $value = $value[(int) $segment];
-            } else {
-                return [false, null];
-            }
-        }
-
-        return [true, $value];
-    }
-
-    /**
-     * @return list<string>
-     */
-    private function segments(string $pointer): array
-    {
-        if ($pointer === '') {
-            return [];
-        }
-
-        return array_map(
-            static fn (string $segment): string => str_replace(['~1', '~0'], ['/', '~'], $segment),
-            explode('/', substr($pointer, 1)),
-        );
-    }
-
-    private function child(string $pointer, string $segment): string
-    {
-        return $pointer.'/'.str_replace(['~', '/'], ['~0', '~1'], $segment);
     }
 }

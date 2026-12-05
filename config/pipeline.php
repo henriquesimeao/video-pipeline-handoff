@@ -22,4 +22,19 @@ return [
         ],
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Template schemas
+    |--------------------------------------------------------------------------
+    |
+    | Before validating visual.params against a template's params_schema, the
+    | importer counts the schema applications the validation needs on the
+    | actual params and rejects the scene above this limit (decision 47).
+    |
+    */
+
+    'template_schema' => [
+        'max_applications' => 100_000,
+    ],
+
 ];

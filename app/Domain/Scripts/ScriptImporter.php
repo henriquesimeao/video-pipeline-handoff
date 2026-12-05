@@ -64,9 +64,13 @@ final class ScriptImporter
         'maxItems' => 'schema_max_items',
     ];
 
+    /** Default of `pipeline.template_schema.max_applications` (decision 47). */
+    private const int DEFAULT_MAX_SCHEMA_APPLICATIONS = 100_000;
+
     public function __construct(
         private readonly JsonSchemaValidator $validator,
         private readonly SchemaReferenceGuard $referenceGuard,
+        private readonly SchemaWorkBudget $workBudget,
     ) {}
 
     public function import(string $json): ImportResult
@@ -92,6 +96,12 @@ final class ScriptImporter
 
         /** @var array<string, mixed> $data */
         $data = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+
+        // `1e400` decodes to INF, which the checksum cannot encode and the schema cannot compare.
+        $errors = $this->nonFiniteNumbers($document, [], $data);
+        if ($errors !== []) {
+            return ImportResult::failed($errors);
+        }
 
         $schema = $this->contractSchemaFor($data);
         if ($schema instanceof ImportIssue) {
@@ -130,6 +140,39 @@ final class ScriptImporter
 
             return ImportResult::failed([$this->importConflict($data)]);
         }
+    }
+
+    /**
+     * One `invalid_number` error per number outside the float range (decoded as ±INF).
+     *
+     * @param  list<string|int>  $path
+     * @param  array<string, mixed>  $data
+     * @return list<ImportIssue>
+     */
+    private function nonFiniteNumbers(mixed $value, array $path, array $data): array
+    {
+        if (is_float($value)) {
+            if (is_finite($value)) {
+                return [];
+            }
+
+            $pointer = SchemaViolation::pointerFor($path);
+
+            return [$this->issue('invalid_number', sprintf('Número fora do intervalo suportado em %s.', $pointer), $path, $data)];
+        }
+
+        $children = match (true) {
+            $value instanceof stdClass => get_object_vars($value),
+            is_array($value) => $value,
+            default => [],
+        };
+
+        $errors = [];
+        foreach ($children as $key => $child) {
+            array_push($errors, ...$this->nonFiniteNumbers($child, [...$path, is_array($value) ? (int) $key : (string) $key], $data));
+        }
+
+        return $errors;
     }
 
     /**
@@ -443,6 +486,19 @@ final class ScriptImporter
             return [$this->invalidTemplateSchema($template, $referenceProblem)];
         }
 
+        // Without cycles, a schema can still apply itself several times per level of the data (decision 47).
+        $limit = $this->maxSchemaApplications();
+        if ($this->workBudget->applications($schema, $params, $limit) > $limit) {
+            return [new ImportIssue(
+                'invalid_template_params',
+                sprintf(
+                    'Os parâmetros do template «%s» exigem validação cara demais para este schema (limite de %s aplicações); simplifique o template ou os parâmetros.',
+                    $template->key,
+                    number_format($limit, 0, ',', '.'),
+                ),
+            )];
+        }
+
         try {
             return $this->validator->validate($params, $schema);
         } catch (SchemaException $exception) {
@@ -453,6 +509,13 @@ final class ScriptImporter
 
             return [$this->invalidTemplateSchema($template, 'o schema não pôde ser aplicado')];
         }
+    }
+
+    private function maxSchemaApplications(): int
+    {
+        $limit = config('pipeline.template_schema.max_applications', self::DEFAULT_MAX_SCHEMA_APPLICATIONS);
+
+        return is_numeric($limit) ? max(1, (int) $limit) : self::DEFAULT_MAX_SCHEMA_APPLICATIONS;
     }
 
     private function invalidTemplateSchema(Template $template, string $reason): ImportIssue

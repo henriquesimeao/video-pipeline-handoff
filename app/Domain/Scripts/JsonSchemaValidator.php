@@ -10,6 +10,8 @@ use Opis\JsonSchema\Errors\ValidationError;
 use Opis\JsonSchema\Exceptions\SchemaException;
 use Opis\JsonSchema\Parsers\SchemaParser;
 use Opis\JsonSchema\SchemaLoader;
+use Opis\JsonSchema\Schemas\ExceptionSchema;
+use Throwable;
 
 /**
  * Validates decoded JSON (objects as stdClass, never associative arrays) against a JSON Schema with
@@ -69,12 +71,7 @@ final class JsonSchemaValidator
      */
     public function validate(mixed $data, object|bool $schema): array
     {
-        $parser = new SchemaParser;
-        $validator = new CompliantValidator(new SchemaLoader($parser, null, true), self::MAX_ERRORS, false);
-        $parser->setOption('allowFormats', true);
-        $parser->setOption('defaultDraft', '2020-12');
-
-        $error = $validator->validate($data, $schema)->error();
+        $error = $this->newValidator()->validate($data, $schema)->error();
 
         if ($error === null) {
             return [];
@@ -84,6 +81,59 @@ final class JsonSchemaValidator
         $this->collect($error, false, $violations);
 
         return $violations;
+    }
+
+    /**
+     * pt_BR reason when Opis cannot parse one of `$subschemas` (pointer → subschema of `$schema`, e.g. from
+     * {@see SchemaReferenceGuard::subschemas()}), or null. Only parses with the same setup as {@see self::validate()}:
+     * nothing is validated, so no data is needed and no reference is followed.
+     *
+     * @param  array<string, object|bool>  $subschemas
+     */
+    public function compileProblem(object|bool $schema, array $subschemas): ?string
+    {
+        if (! is_object($schema)) {
+            return null;
+        }
+
+        $validator = $this->newValidator();
+        $loader = $validator->loader();
+        $pointer = '';
+
+        try {
+            // Loading the root registers every object of the document (ids, anchors), each parsed on demand.
+            $loader->loadObjectSchema($schema);
+
+            foreach ($subschemas as $pointer => $subschema) {
+                if (! is_object($subschema)) {
+                    continue;
+                }
+
+                // SchemaParser::parseSchema() keeps a parse error in an ExceptionSchema, which throws it when used.
+                $compiled = $loader->loadObjectSchema($subschema);
+                if ($compiled instanceof ExceptionSchema) {
+                    $compiled->validate($validator->createContext(null));
+                }
+            }
+        } catch (SchemaException $exception) {
+            return sprintf('erro em «#%s»: %s', $pointer, rtrim($exception->getMessage(), '.'));
+        } catch (Throwable $exception) {
+            report($exception);
+
+            return sprintf('o schema não pôde ser compilado (erro em «#%s»)', $pointer);
+        }
+
+        return null;
+    }
+
+    private function newValidator(): CompliantValidator
+    {
+        $parser = new SchemaParser;
+        $validator = new CompliantValidator(new SchemaLoader($parser, null, true), self::MAX_ERRORS, false);
+        $parser->setOption('allowFormats', true);
+        $parser->setOption('defaultDraft', '2020-12');
+
+        return $validator;
     }
 
     /**

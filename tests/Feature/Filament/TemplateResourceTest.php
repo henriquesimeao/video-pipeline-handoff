@@ -9,9 +9,11 @@ use App\Filament\Resources\Templates\Schemas\TemplateForm;
 use App\Models\Channel;
 use App\Models\Template;
 use App\Models\User;
+use Database\Seeders\TemplateSeeder;
 use Filament\Actions\Testing\TestAction;
 use Filament\Forms\Components\Select;
 use Livewire\Livewire;
+use Tests\Support\ScriptFixtures;
 
 beforeEach(function (): void {
     $this->actingAs(User::factory()->create());
@@ -363,4 +365,118 @@ it('soft deletes and restores a template', function (): void {
         ->callAction(TestAction::make('restore')->table($template));
 
     expect($template->refresh()->trashed())->toBeFalse();
+});
+
+describe('params_schema the importer cannot use (decision 46)', function (): void {
+    dataset('unusable params schemas', [
+        '$ref to the root' => [
+            '{"$ref": "#"}',
+            'O schema dos parâmetros não pode ser usado: referência circular: «#» volta a ser aplicado ao mesmo valor sem fim.',
+        ],
+        'cycle written with %2F' => [
+            '{"$defs": {"a/b": {"$ref": "#/$defs/a%2Fb"}}, "$ref": "#/$defs/a%2Fb"}',
+            'O schema dos parâmetros não pode ser usado: referência circular: «#/$defs/a~1b» volta a ser aplicado ao mesmo valor sem fim.',
+        ],
+        'anchor cycle' => [
+            '{"$defs": {"n": {"$anchor": "n", "anyOf": [{"type": "string"}, {"$ref": "#n"}]}}, "$ref": "#n"}',
+            'O schema dos parâmetros não pode ser usado: referência circular: «#/$defs/n» volta a ser aplicado ao mesmo valor sem fim.',
+        ],
+        'external $ref' => [
+            '{"properties": {"year": {"$ref": "https://example.com/year.json"}}}',
+            'O schema dos parâmetros não pode ser usado: a referência «https://example.com/year.json» não é suportada; use apenas referências internas (#, #/… ou #âncora).',
+        ],
+        '$dynamicRef' => [
+            '{"$dynamicAnchor": "node", "properties": {"year": {"$dynamicRef": "#node"}}}',
+            'O schema dos parâmetros não pode ser usado: «$dynamicRef» não é suportado em params_schema.',
+        ],
+        'oversized schema' => [
+            (string) json_encode([
+                '$defs' => array_combine(
+                    array_map(fn (int $i): string => "a{$i}", range(0, 2499)),
+                    array_map(fn (int $i): array => ['$ref' => '#/$defs/a'.($i + 1)], range(0, 2499)),
+                ),
+                '$ref' => '#/$defs/a0',
+            ]),
+            'O schema dos parâmetros não pode ser usado: o schema é grande demais (mais de 2000 subschemas).',
+        ],
+        'reference to nothing' => [
+            '{"properties": {"year": {"$ref": "#/$defs/missing"}}}',
+            'O schema dos parâmetros não pode ser usado: a referência «#/$defs/missing» em «#/properties/year» não aponta para nenhum subschema.',
+        ],
+        'invalid keyword value at the root' => [
+            '{"type": 5}',
+            'O schema dos parâmetros não pode ser usado: erro em «#»: ',
+        ],
+        'invalid keyword value in a subschema' => [
+            '{"type": "object", "properties": {"year": {"minLength": -1}}}',
+            'O schema dos parâmetros não pode ser usado: erro em «#/properties/year»: ',
+        ],
+    ]);
+
+    it('refuses to create the template', function (string $schema, string $message): void {
+        $error = templateCreateError(['params_schema' => $schema], 'params_schema');
+
+        expect($error)->toStartWith($message)
+            ->and(Template::query()->count())->toBe(0);
+    })->with('unusable params schemas');
+
+    it('refuses to save it on edit', function (string $schema, string $message): void {
+        $template = Template::factory()->create(['key' => 'timeline'])->refresh();
+        $before = $template->getRawOriginal('params_schema');
+
+        $errors = Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->fillForm(['params_schema' => $schema])
+            ->call('save')
+            ->assertHasFormErrors(['params_schema'])
+            ->errors();
+
+        expect($errors->first('data.params_schema'))->toStartWith($message)
+            ->and($template->refresh()->getRawOriginal('params_schema'))->toBe($before);
+    })->with('unusable params schemas');
+
+    it('shows only the JSON error for text that is not a JSON object', function (): void {
+        $errors = Livewire::test(CreateTemplate::class)
+            ->fillForm(validTemplateForm(['params_schema' => '{"$ref": "#"']))
+            ->call('create')
+            ->assertHasFormErrors(['params_schema'])
+            ->errors();
+
+        expect($errors->get('data.params_schema'))->toHaveCount(1)
+            ->and($errors->first('data.params_schema'))->toContain('deve conter um JSON válido');
+    });
+
+    it('saves the seeded templates unchanged', function (): void {
+        (new TemplateSeeder)->run();
+
+        foreach (Template::query()->whereIn('key', ['timeline', 'labeled_diagram'])->get() as $template) {
+            Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+                ->call('save')
+                ->assertHasNoFormErrors();
+        }
+
+        expect(Template::query()->count())->toBe(2);
+    });
+
+    it('creates a template with a recursive tree schema', function (): void {
+        $tree = '{"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/$defs/node", "$defs": {"node": {
+            "type": "object", "required": ["label"], "properties": {"label": {"type": "string"},
+            "children": {"type": "array", "items": {"$ref": "#/$defs/node"}}}}}}';
+
+        Livewire::test(CreateTemplate::class)
+            ->fillForm(validTemplateForm(['params_schema' => $tree]))
+            ->call('create')
+            ->assertHasNoFormErrors();
+
+        expect(Template::query()->sole()->key)->toBe('timeline');
+    });
+
+    it('is still reported by the importer when written to the database directly', function (): void {
+        $channel = ScriptFixtures::exampleChannel();
+        Template::factory()->for($channel)->create(['key' => 'timeline', 'params_schema' => json_decode('{"$ref": "#"}')]);
+
+        $result = importScript(ScriptFixtures::exampleJson());
+
+        expect(issueCodes($result))->toBe(['invalid_template_schema'])
+            ->and($result->errors[0]->sceneId)->toBe('s002');
+    });
 });
