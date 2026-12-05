@@ -58,18 +58,50 @@ it('cuts the tag at 200 characters', function (): void {
     expect($text)->toBe('['.str_repeat('é', 200).'] Hi.');
 });
 
-it('strips tags from a text', function (string $text, string $expected): void {
-    expect(DeliveryTags::strip($text))->toBe($expected);
+it('trims the tag again after the 200-character cut', function (): void {
+    expect(DeliveryTags::prefix(str_repeat('a', 199).' b', true))->toBe('['.str_repeat('a', 199).'] ');
+});
+
+it('removes format characters (zero-width, bidi marks, BOM) without leaving a space', function (): void {
+    expect(DeliveryTags::prefix("ca\u{200B}lm\u{200D} \u{202E}slow\u{FEFF}\u{2066}", true))->toBe('[calm slow] ');
+});
+
+it('removes full-width and other square-bracket characters', function (string $delivery): void {
+    expect(DeliveryTags::prefix($delivery, true))->toBe('[sad and slow] ');
 })->with([
-    'leading tag' => ['[curious] Hello there.', 'Hello there.'],
-    'tag in the middle' => ['Hello [laughs] world.', 'Hello world.'],
-    'tag before punctuation' => ['Hello [laughs].', 'Hello.'],
-    'consecutive tags' => ['Wait [pause] [whispers] what?', 'Wait what?'],
-    'no tag' => ['Plain narration, no tags.', 'Plain narration, no tags.'],
+    'full-width' => ['［sad］and slow'],
+    'lenticular' => ['【sad】and slow'],
+    'tortoise shell' => ['〔sad〕and slow'],
+    'white lenticular and tortoise' => ['〖sad〗〘and〙〚slow〛'],
+    'math white square' => ['⟦sad⟧ and ⁅slow⁆'],
+    'small tortoise' => ['﹝sad﹞and slow'],
 ]);
 
-it('gives back the plain narration of every example scene after apply + strip', function (): void {
+it('gives an empty prefix when nothing is left after cleaning', function (string $delivery): void {
+    expect(DeliveryTags::prefix($delivery, true))->toBe('')
+        ->and(DeliveryTags::apply('Hi.', $delivery, true))->toBe('Hi.');
+})->with([
+    'control characters' => ["\x00\x07\n\t"],
+    'format characters' => ["\u{200B}\u{FEFF}"],
+    'brackets only' => ['［】[]'],
+]);
+
+it('gives an empty prefix when the model has no tags', function (): void {
+    expect(DeliveryTags::prefix('calm', false))->toBe('');
+});
+
+it('keeps legitimate brackets of the narration after the prefix', function (): void {
+    $text = DeliveryTags::apply('It was patented in [1854].', 'serious', true);
+    $prefixLength = mb_strlen(DeliveryTags::prefix('serious', true));
+
+    expect($text)->toBe('[serious] It was patented in [1854].')
+        ->and(mb_substr($text, $prefixLength))->toBe('It was patented in [1854].');
+});
+
+it('gives back the plain narration of every example scene by cutting the prefix length', function (): void {
     foreach (exampleDeliveries() as [$narration, $delivery]) {
-        expect(DeliveryTags::strip(DeliveryTags::apply($narration, $delivery, true)))->toBe($narration);
+        $prefix = DeliveryTags::prefix($delivery, true);
+
+        expect(mb_substr(DeliveryTags::apply($narration, $delivery, true), mb_strlen($prefix)))->toBe($narration);
     }
 });

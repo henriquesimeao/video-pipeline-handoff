@@ -28,9 +28,14 @@ use Throwable;
  * (scenes joined with 300 ms pauses, 700 ms on a section change) and `report.md`. The folder name uses the
  * display timezone. Spends real credits (shown in the subscription); writes no `cost_ledger` rows.
  *
+ * The subscription is read before the first model and after each one, so the report compares the credits
+ * predicted from `credits_per_char` (decision 64) with the real change of `character_count`, and says whether
+ * `next_character_count_reset_unix` stayed the same across the readings.
+ *
  * @phpstan-type SpikeScene array{scene_id: string, section: ?string, narration: string, delivery: ?string, previous: ?string, next: ?string}
- * @phpstan-type SceneOutcome array{scene_id: string, chars: int, duration_ms: int, wall_ms: int, request_id: ?string, alignment: bool, normalized_alignment: bool, alignment_chars: ?int, text_chars: int}
- * @phpstan-type ModelOutcome array{model: string, capabilities: ModelCapabilities, listed: ?ModelInfo, scenes: list<SceneOutcome>, errors: list<string>, wall_ms: int, full_ms: ?int}
+ * @phpstan-type SceneOutcome array{scene_id: string, chars: int, credits: int, duration_ms: int, wall_ms: int, request_id: ?string, alignment: bool, normalized_alignment: bool, alignment_chars: ?int, text_chars: int}
+ * @phpstan-type ModelRun array{model: string, capabilities: ModelCapabilities, listed: ?ModelInfo, scenes: list<SceneOutcome>, errors: list<string>, wall_ms: int, full_ms: ?int}
+ * @phpstan-type ModelOutcome array{model: string, capabilities: ModelCapabilities, listed: ?ModelInfo, scenes: list<SceneOutcome>, errors: list<string>, wall_ms: int, full_ms: ?int, subscription_before: ?Subscription, subscription_after: ?Subscription, subscription_error: ?string}
  */
 final class VoiceSpikeCommand extends Command
 {
@@ -91,8 +96,8 @@ final class VoiceSpikeCommand extends Command
         $this->printModels($listed, $models, $listedById);
         $this->printSubscription($subscription);
 
-        $plannedChars = $this->plannedCharacters($voice, $models, $scenes);
-        $this->printEstimate($plannedChars, $subscription);
+        $planned = $this->planned($voice, $models, $scenes);
+        $this->printEstimate($planned['chars'], $planned['credits'], $subscription);
 
         $this->info(sprintf('Serão geradas %d cena(s) com %d modelo(s).', count($scenes), count($models)));
 
@@ -106,9 +111,22 @@ final class VoiceSpikeCommand extends Command
         $directory = 'spikes/voice/'.$startedAt->format('Ymd-His');
 
         $outcomes = [];
+        $before = $subscription;
         foreach ($models as $model) {
             $outcome = $this->runModel($client, $voice, $model, $scenes, $directory, $listedById[$model] ?? null);
+
+            try {
+                $after = $client->subscription();
+                $outcome['subscription_error'] = null;
+            } catch (ElevenLabsException $exception) {
+                $after = null;
+                $outcome['subscription_error'] = $exception->getMessage();
+            }
+
+            $outcome['subscription_before'] = $before;
+            $outcome['subscription_after'] = $after;
             $outcomes[] = $outcome;
+            $before = $after;
 
             $this->line(sprintf(
                 '%s: %d/%d cena(s), %s s de áudio, %s s%s',
@@ -117,11 +135,13 @@ final class VoiceSpikeCommand extends Command
                 $this->seconds($outcome['wall_ms']),
                 $outcome['errors'] === [] ? '' : ' — erro: '.$outcome['errors'][0],
             ));
+            $this->line('  '.$this->creditsLine($outcome));
         }
 
         $disk = Storage::disk(self::DISK);
         $disk->put("{$directory}/report.md", $this->report($voice, $scenes, $subscription, $startedAt, $outcomes));
         $this->info('Relatório: '.$disk->path("{$directory}/report.md"));
+        $this->info('Para copiar os arquivos para o host: docker compose cp app:'.$disk->path($directory).' ./spikes/');
 
         foreach ($outcomes as $outcome) {
             if ($outcome['errors'] !== []) {
@@ -134,7 +154,7 @@ final class VoiceSpikeCommand extends Command
 
     /**
      * @param  list<SpikeScene>  $scenes
-     * @return ModelOutcome
+     * @return ModelRun
      */
     private function runModel(ElevenLabsClient $client, Voice $voice, string $model, array $scenes, string $directory, ?ModelInfo $listed): array
     {
@@ -186,13 +206,14 @@ final class VoiceSpikeCommand extends Command
             $outcome['scenes'][] = [
                 'scene_id' => $scene['scene_id'],
                 'chars' => $result->billedCharacters,
+                'credits' => $result->billedCredits,
                 'duration_ms' => $result->durationMs,
                 'wall_ms' => $this->elapsedMs($sceneStart),
                 'request_id' => $result->requestId,
                 'alignment' => $result->alignment !== null,
                 'normalized_alignment' => $result->normalizedAlignment !== null,
                 'alignment_chars' => $result->alignment?->characterCount(),
-                'text_chars' => mb_strlen($request->text),
+                'text_chars' => $request->characterCount(),
             ];
         }
 
@@ -285,6 +306,10 @@ final class VoiceSpikeCommand extends Command
             return null;
         }
 
+        if ($count > count($all)) {
+            $this->warn(sprintf('O roteiro tem só %d cena(s); serão usadas todas.', count($all)));
+        }
+
         $scenes = [];
         foreach (array_slice($all, 0, $count) as $index => $scene) {
             $sceneId = is_array($scene) ? ($scene['scene_id'] ?? null) : null;
@@ -320,29 +345,35 @@ final class VoiceSpikeCommand extends Command
     }
 
     /**
-     * Characters every model will be billed for (audio tags included). A scene over a model's limit counts 0:
-     * that model will stop there with `text_too_long` before calling.
+     * Characters and credits every model will be billed for (audio tags included; credits by the model's
+     * `credits_per_char`). From a scene over a model's limit on, that model counts 0: it will stop there with
+     * `text_too_long` before calling.
      *
      * @param  list<string>  $models
      * @param  list<SpikeScene>  $scenes
+     * @return array{chars: int, credits: int}
      */
-    private function plannedCharacters(Voice $voice, array $models, array $scenes): int
+    private function planned(Voice $voice, array $models, array $scenes): array
     {
-        $total = 0;
+        $chars = 0;
+        $credits = 0;
 
         foreach ($models as $model) {
             foreach ($scenes as $scene) {
                 try {
-                    $total += mb_strlen(TtsRequest::forScene(
+                    $request = TtsRequest::forScene(
                         $voice, $scene['scene_id'], $scene['narration'], $scene['delivery'], null, null, [], $model,
-                    )->text);
+                    );
                 } catch (ElevenLabsException) {
                     break;
                 }
+
+                $chars += $request->characterCount();
+                $credits += $request->credits;
             }
         }
 
-        return $total;
+        return ['chars' => $chars, 'credits' => $credits];
     }
 
     /**
@@ -400,14 +431,15 @@ final class VoiceSpikeCommand extends Command
         ));
     }
 
-    private function printEstimate(int $chars, Subscription $subscription): void
+    private function printEstimate(int $chars, int $credits, Subscription $subscription): void
     {
         $price = ProviderPrice::currentFor(self::PRICE_PROVIDER, self::PRICE_SKU);
-        $cost = $price !== null ? $this->costUsd($chars, $price) : null;
+        $cost = $price !== null ? $this->costUsd($credits, $price) : null;
 
         $this->info(sprintf(
-            'Total a gastar: %s caracteres (créditos)%s.',
+            'Total a gastar: %s caracteres, %s créditos%s.',
             number_format($chars, 0, ',', '.'),
+            number_format($credits, 0, ',', '.'),
             match (true) {
                 $price === null => ' — sem preço vigente '.self::PRICE_PROVIDER.'/'.self::PRICE_SKU.' em Preços',
                 $cost === null => " — unidade de preço não reconhecida: «{$price->unit_type}»",
@@ -415,16 +447,17 @@ final class VoiceSpikeCommand extends Command
             },
         ));
 
-        if ($chars > $subscription->remaining()) {
+        if ($credits > $subscription->remaining()) {
             $this->warn('O total passa dos créditos restantes do ciclo: o excedente é cobrado à parte (decisão 60).');
         }
     }
 
     /**
-     * Cost of `$chars` characters at a per-character price such as `0.165000` per `1k chars` (bcmath, 4 decimals,
-     * truncated). Null when the unit is not a number of characters.
+     * Cost of `$credits` credits at a per-credit price such as `0.165000` per `1k chars` (decision 64; one credit
+     * is priced as one character of the plan; bcmath, 4 decimals, truncated). Null when the unit is not a number
+     * of characters or credits.
      */
-    private function costUsd(int $chars, ProviderPrice $price): ?string
+    private function costUsd(int $credits, ProviderPrice $price): ?string
     {
         if (preg_match('/^(\d+)?\s*([kM])?\s*(?:chars?|characters?|credits?)$/', trim($price->unit_type), $match) !== 1) {
             return null;
@@ -440,7 +473,7 @@ final class VoiceSpikeCommand extends Command
             return null;
         }
 
-        return bcdiv(bcmul((string) $chars, (string) $price->unit_price_usd, 6), (string) $scale, 4);
+        return bcdiv(bcmul((string) $credits, (string) $price->unit_price_usd, 6), (string) $scale, 4);
     }
 
     /**
@@ -458,6 +491,7 @@ final class VoiceSpikeCommand extends Command
                 ElevenLabsClient::OUTPUT_FORMAT, self::PAUSE_BETWEEN_SCENES_MS, self::PAUSE_SECTION_CHANGE_MS),
             sprintf('- Assinatura antes do teste: %d de %d créditos usados; renova em %s',
                 $subscription->characterCount, $subscription->characterLimit, $this->resetsAt($subscription)),
+            '- '.$this->resetSummary($subscription, $outcomes),
             '',
         ];
 
@@ -468,12 +502,13 @@ final class VoiceSpikeCommand extends Command
             $lines[] = "## {$outcome['model']}";
             $lines[] = '';
             $lines[] = sprintf(
-                'Config: máx. %d caracteres%s, audio tags %s, stitching %s, language_code %s. GET /v1/models: %s.',
+                'Config: máx. %d caracteres%s, audio tags %s, stitching %s, language_code %s, %s crédito(s) por caractere. GET /v1/models: %s.',
                 $capabilities->maxChars,
                 $capabilities->known ? '' : ' (padrão: modelo fora do config)',
                 $this->yesNo($capabilities->audioTags),
                 $this->yesNo($capabilities->stitching),
                 $this->yesNo($capabilities->languageCode),
+                $this->decimal($capabilities->creditsPerChar),
                 $outcome['listed'] === null
                     ? 'modelo ausente'
                     : 'máx. '.($outcome['listed']->maximumTextLengthPerRequest ?? '—').' caracteres, TTS '.$this->yesNo($outcome['listed']->canDoTextToSpeech),
@@ -481,14 +516,15 @@ final class VoiceSpikeCommand extends Command
             $lines[] = '';
 
             if ($sceneRows !== []) {
-                $lines[] = '| Cena | Caracteres | Áudio (s) | Tempo (s) | request-id | Alinhamento | Alinh. normalizado | Caracteres do alinhamento = texto? |';
-                $lines[] = '|---|---|---|---|---|---|---|---|';
+                $lines[] = '| Cena | Caracteres | Créditos previstos | Áudio (s) | Tempo (s) | request-id | Alinhamento | Alinh. normalizado | Caracteres do alinhamento = texto? |';
+                $lines[] = '|---|---|---|---|---|---|---|---|---|';
 
                 foreach ($sceneRows as $row) {
                     $lines[] = sprintf(
-                        '| %s | %d | %s | %s | %s | %s | %s | %s |',
+                        '| %s | %d | %d | %s | %s | %s | %s | %s | %s |',
                         $row['scene_id'],
                         $row['chars'],
+                        $row['credits'],
                         $this->seconds($row['duration_ms']),
                         $this->seconds($row['wall_ms']),
                         $row['request_id'] !== null ? '`'.str_replace(['|', '`'], '', $row['request_id']).'`' : '—',
@@ -513,6 +549,8 @@ final class VoiceSpikeCommand extends Command
                 $outcome['full_ms'] !== null ? '; `full.wav` com '.$this->seconds($outcome['full_ms']).' s' : '',
             );
             $lines[] = '';
+            $lines[] = $this->creditsLine($outcome);
+            $lines[] = '';
             $lines[] = $outcome['errors'] === [] ? 'Erros: nenhum.' : 'Erros:';
 
             foreach ($outcome['errors'] as $error) {
@@ -523,6 +561,75 @@ final class VoiceSpikeCommand extends Command
         }
 
         return implode("\n", $lines);
+    }
+
+    /**
+     * Credits predicted for the scenes generated vs the real change of the subscription's `character_count`.
+     *
+     * @param  ModelOutcome  $outcome
+     */
+    private function creditsLine(array $outcome): string
+    {
+        $predicted = array_sum(array_column($outcome['scenes'], 'credits'));
+        $before = $outcome['subscription_before'];
+        $after = $outcome['subscription_after'];
+        $prefix = 'Créditos: previstos '.$predicted;
+
+        if ($after === null) {
+            return $prefix.'; consumo real indisponível (falha ao ler a assinatura depois do modelo: '
+                .str_replace(["\r", "\n"], ' ', (string) $outcome['subscription_error']).').';
+        }
+
+        if ($before === null) {
+            return $prefix.'; consumo real indisponível (a assinatura antes do modelo não pôde ser lida).';
+        }
+
+        if (! $this->sameReset($before, $after)) {
+            return sprintf('%s; consumo real não comparável: o ciclo renovou durante o teste (renovação de %s para %s).',
+                $prefix, $this->resetsAt($before), $this->resetsAt($after));
+        }
+
+        $real = $after->characterCount - $before->characterCount;
+
+        return sprintf('%s, consumo real %d (de %d para %d) — %s.',
+            $prefix, $real, $before->characterCount, $after->characterCount,
+            $real === $predicted ? 'confere' : 'diferença de '.($real - $predicted));
+    }
+
+    /**
+     * Whether `next_character_count_reset_unix` stayed the same in every subscription reading.
+     *
+     * @param  list<ModelOutcome>  $outcomes
+     */
+    private function resetSummary(Subscription $first, array $outcomes): string
+    {
+        $readings = [$first];
+        foreach ($outcomes as $outcome) {
+            if ($outcome['subscription_after'] !== null) {
+                $readings[] = $outcome['subscription_after'];
+            }
+        }
+
+        $distinct = [];
+        foreach ($readings as $reading) {
+            $distinct[$reading->resetsAt?->getTimestamp() ?? 'null'] = $this->resetsAt($reading);
+        }
+
+        return count($distinct) === 1
+            ? sprintf('Renovação do ciclo (`next_character_count_reset_unix`) igual nas %d leituras da assinatura: sim (%s)',
+                count($readings), $this->resetsAt($first))
+            : sprintf('Renovação do ciclo (`next_character_count_reset_unix`) igual nas %d leituras da assinatura: não (%s)',
+                count($readings), implode('; ', $distinct));
+    }
+
+    private function sameReset(Subscription $a, Subscription $b): bool
+    {
+        return $a->resetsAt?->getTimestamp() === $b->resetsAt?->getTimestamp();
+    }
+
+    private function decimal(float $value): string
+    {
+        return rtrim(rtrim(number_format($value, 6, ',', ''), '0'), ',');
     }
 
     /**

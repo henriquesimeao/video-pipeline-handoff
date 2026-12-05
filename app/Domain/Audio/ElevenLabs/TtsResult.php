@@ -12,7 +12,8 @@ use App\Domain\Audio\Wav;
  * `pcm` is raw 16-bit little-endian mono PCM at 44 100 Hz (`pcm_44100`, decision 53); wrap it with
  * {@see Wav::fromPcm16Mono()} to store it. `requestId` (header `request-id`) feeds
  * `previous_request_ids` of the next scene when the model supports stitching (decision 51).
- * `billedCharacters` is the length of the text sent (audio tags included).
+ * `billedCharacters` is the length of the text sent (audio tags included); `billedCredits` is what ElevenLabs
+ * charges for it, ceil(characters × the model's `credits_per_char`) (decision 64; it is what `cost_ledger` records).
  */
 final readonly class TtsResult
 {
@@ -24,6 +25,7 @@ final readonly class TtsResult
         public ?Alignment $normalizedAlignment,
         public ?string $requestId,
         public int $billedCharacters,
+        public int $billedCredits,
         public int $durationMs,
     ) {}
 

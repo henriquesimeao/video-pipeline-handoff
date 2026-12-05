@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Console\Commands\VoiceSpikeCommand;
+use App\Domain\Audio\ElevenLabs\TtsRequest;
 use App\Domain\Audio\Wav;
 use App\Models\ProviderPrice;
 use App\Models\Voice;
@@ -79,14 +80,32 @@ function spikeSuccess(): Closure
 }
 
 /**
+ * Subscription body with `character_count` = `$used` (and the given reset).
+ *
+ * @return array<string, mixed>
+ */
+function spikeSubscription(int $used = 1_000, int $resetUnix = 1_767_225_600, int $limit = 600_000): array
+{
+    return [
+        'tier' => 'pro',
+        'character_count' => $used,
+        'character_limit' => $limit,
+        'next_character_count_reset_unix' => $resetUnix,
+    ];
+}
+
+/**
  * Fakes the ElevenLabs API: models list, subscription and TTS per model (missing model → stray request error).
  *
  * @param  array<string, Closure(Request): mixed>  $ttsByModel
  * @param  list<string>  $listedModels
+ * @param  (Closure(): mixed)|null  $subscription  answers each GET /v1/user/subscription (default: 1 000 used)
  */
-function fakeSpikeApi(array $ttsByModel, array $listedModels = ['eleven_v3', 'eleven_multilingual_v2']): void
+function fakeSpikeApi(array $ttsByModel, array $listedModels = ['eleven_v3', 'eleven_multilingual_v2'], ?Closure $subscription = null): void
 {
-    Http::fake(function (Request $request) use ($ttsByModel, $listedModels): mixed {
+    $subscription ??= fn (): mixed => Http::response(spikeSubscription());
+
+    Http::fake(function (Request $request) use ($ttsByModel, $listedModels, $subscription): mixed {
         $path = (string) parse_url($request->url(), PHP_URL_PATH);
 
         return match (true) {
@@ -96,16 +115,30 @@ function fakeSpikeApi(array $ttsByModel, array $listedModels = ['eleven_v3', 'el
                 'maximum_text_length_per_request' => 5000,
                 'languages' => [['language_id' => 'en', 'name' => 'English']],
             ], $listedModels)),
-            $path === '/v1/user/subscription' => Http::response([
-                'tier' => 'pro',
-                'character_count' => 1_000,
-                'character_limit' => 600_000,
-                'next_character_count_reset_unix' => 1_767_225_600,
-            ]),
+            $path === '/v1/user/subscription' => $subscription(),
             str_starts_with($path, '/v1/text-to-speech/') && isset($ttsByModel[(string) $request['model_id']]) => $ttsByModel[(string) $request['model_id']]($request),
             default => null,
         };
     });
+}
+
+/**
+ * Answers the subscription calls in order with these bodies (the last one repeats).
+ *
+ * @param  list<mixed>  $responses  bodies, or a status code (int) for an error response
+ * @return Closure(): mixed
+ */
+function subscriptionSequence(array $responses): Closure
+{
+    $index = 0;
+
+    return function () use (&$index, $responses): mixed {
+        $response = $responses[min($index++, count($responses) - 1)];
+
+        return is_int($response)
+            ? Http::response(['detail' => ['code' => 'busy', 'message' => 'Try later']], $response)
+            : Http::response($response);
+    };
 }
 
 /**
@@ -138,7 +171,8 @@ it('generates every model, writes the WAVs, full.wav and the report', function (
     ])
         ->expectsOutputToContain('Modelos da conta (GET /v1/models)')
         ->expectsOutputToContain('Assinatura: 1.000 créditos usados de 600.000 (restam 599.000); renova em 31/12/2025 21:00 (America/Sao_Paulo)')
-        ->expectsOutputToContain('Total a gastar: '.number_format($chars, 0, ',', '.')." caracteres (créditos) ≈ US$ {$cost}")
+        ->expectsOutputToContain('Total a gastar: '.number_format($chars, 0, ',', '.').' caracteres, '.number_format($chars, 0, ',', '.')." créditos ≈ US$ {$cost}")
+        ->expectsOutputToContain('Para copiar os arquivos para o host: docker compose cp app:'.Storage::disk('local')->path(SPIKE_DIR).' ./spikes/')
         ->assertExitCode(0)
         ->run();
 
@@ -157,9 +191,9 @@ it('generates every model, writes the WAVs, full.wav and the report', function (
         ->toContain('# Teste de modelos da ElevenLabs — 05/12/2026 16:30:00 (America/Sao_Paulo)')
         ->toContain('Voz: Narrador (`voice_real`)')
         ->toContain('## eleven_v3')
-        ->toContain('Config: máx. 5000 caracteres, audio tags sim, stitching não, language_code sim. GET /v1/models: máx. 5000 caracteres, TTS sim.')
+        ->toContain('Config: máx. 5000 caracteres, audio tags sim, stitching não, language_code sim, 1 crédito(s) por caractere. GET /v1/models: máx. 5000 caracteres, TTS sim.')
         ->toContain('## eleven_multilingual_v2')
-        ->toContain('| s001 | '.mb_strlen('[curious, slightly playful] '.$narrations['s001']).' | 0,50 |')
+        ->toContain('| s001 | '.mb_strlen('[curious, slightly playful] '.$narrations['s001']).' | '.mb_strlen('[curious, slightly playful] '.$narrations['s001']).' | 0,50 |')
         ->toContain('`req-eleven_multilingual_v2-3`')
         ->toContain('| sim | não | sim ('.mb_strlen($narrations['s002']).') |')
         ->toContain('`full.wav` com 2,50 s')
@@ -320,4 +354,189 @@ it('stops when the account cannot be read', function (): void {
         ->run();
 
     expect(spikeTtsSent())->toBeFalse();
+});
+
+/**
+ * Credits of the first `$count` example scenes with a model (tags and rate included).
+ */
+function spikePredictedCredits(Voice $voice, string $model, int $count): int
+{
+    $script = json_decode((string) file_get_contents(base_path('docs/contracts/examples/elevator.v1.json')), true);
+    $credits = 0;
+
+    foreach (array_slice($script['scenes'], 0, $count) as $scene) {
+        $credits += TtsRequest::forScene($voice, $scene['scene_id'], $scene['narration'], $scene['delivery'] ?? null, null, null, [], $model)->credits;
+    }
+
+    return $credits;
+}
+
+it('compares the predicted credits with the real subscription change per model', function (): void {
+    $v3 = spikePredictedCredits($this->voice, 'eleven_v3', 2);
+    $v2 = spikePredictedCredits($this->voice, 'eleven_multilingual_v2', 2);
+
+    fakeSpikeApi(
+        ['eleven_v3' => spikeSuccess(), 'eleven_multilingual_v2' => spikeSuccess()],
+        subscription: subscriptionSequence([
+            spikeSubscription(1_000),
+            spikeSubscription(1_000 + $v3),
+            spikeSubscription(1_000 + $v3 + $v2 + 5),
+        ]),
+    );
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3,eleven_multilingual_v2', '--scenes' => '2', '--force' => true])
+        ->expectsOutputToContain("Créditos: previstos {$v3}, consumo real {$v3} (de 1000 para ".(1_000 + $v3).') — confere.')
+        ->assertExitCode(0)
+        ->run();
+
+    expect((string) Storage::disk('local')->get(SPIKE_DIR.'/report.md'))
+        ->toContain("Créditos: previstos {$v3}, consumo real {$v3} (de 1000 para ".(1_000 + $v3).') — confere.')
+        ->toContain("Créditos: previstos {$v2}, consumo real ".($v2 + 5).' (de '.(1_000 + $v3).' para '.(1_000 + $v3 + $v2 + 5).') — diferença de 5.')
+        ->toContain('Renovação do ciclo (`next_character_count_reset_unix`) igual nas 3 leituras da assinatura: sim (31/12/2025 21:00 (America/Sao_Paulo))');
+});
+
+it('flags a cycle reset during the test', function (): void {
+    fakeSpikeApi(
+        ['eleven_v3' => spikeSuccess()],
+        subscription: subscriptionSequence([spikeSubscription(590_000), spikeSubscription(200, 1_769_904_000)]),
+    );
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3', '--scenes' => '1', '--force' => true])
+        ->assertExitCode(0)
+        ->run();
+
+    expect((string) Storage::disk('local')->get(SPIKE_DIR.'/report.md'))
+        ->toContain('consumo real não comparável: o ciclo renovou durante o teste (renovação de 31/12/2025 21:00 (America/Sao_Paulo) para 31/01/2026 21:00 (America/Sao_Paulo)).')
+        ->toContain('igual nas 2 leituras da assinatura: não (31/12/2025 21:00 (America/Sao_Paulo); 31/01/2026 21:00 (America/Sao_Paulo))');
+});
+
+it('reports a subscription that cannot be read after a model and keeps going', function (): void {
+    fakeSpikeApi(
+        ['eleven_v3' => spikeSuccess(), 'eleven_multilingual_v2' => spikeSuccess()],
+        subscription: subscriptionSequence([spikeSubscription(1_000), 503, spikeSubscription(2_000)]),
+    );
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3,eleven_multilingual_v2', '--scenes' => '1', '--force' => true])
+        ->assertExitCode(0)
+        ->run();
+
+    expect(ttsRequestsFor('eleven_multilingual_v2'))->toHaveCount(1)
+        ->and((string) Storage::disk('local')->get(SPIKE_DIR.'/report.md'))
+        ->toContain('consumo real indisponível (falha ao ler a assinatura depois do modelo: ElevenLabs HTTP 503 (busy): Try later).')
+        ->toContain('consumo real indisponível (a assinatura antes do modelo não pôde ser lida).')
+        ->toContain('igual nas 2 leituras da assinatura: sim');
+});
+
+it('predicts half the credits for flash v2.5', function (): void {
+    fakeSpikeApi(['eleven_flash_v2_5' => spikeSuccess()], ['eleven_flash_v2_5']);
+    $chars = mb_strlen(spikeNarrations()['s001']);
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_flash_v2_5', '--scenes' => '1', '--force' => true])
+        ->expectsOutputToContain("Total a gastar: {$chars} caracteres, ".(int) ceil($chars / 2).' créditos')
+        ->assertExitCode(0)
+        ->run();
+
+    expect((string) Storage::disk('local')->get(SPIKE_DIR.'/report.md'))->toContain('0,5 crédito(s) por caractere');
+});
+
+it('keeps the scenes generated before a model fails and runs the next model', function (): void {
+    $calls = 0;
+    $success = spikeSuccess();
+
+    fakeSpikeApi([
+        'eleven_v3' => function (Request $request) use (&$calls, $success): mixed {
+            return ++$calls === 2 ? Http::response(['detail' => 'Internal error'], 500) : $success($request);
+        },
+        'eleven_multilingual_v2' => spikeSuccess(),
+    ]);
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3,eleven_multilingual_v2', '--force' => true])
+        ->expectsOutputToContain('eleven_v3: 1/3 cena(s)')
+        ->assertExitCode(1)
+        ->run();
+
+    $disk = Storage::disk('local');
+
+    expect(ttsRequestsFor('eleven_v3'))->toHaveCount(2)
+        ->and($disk->exists(SPIKE_DIR.'/eleven_v3/s001.wav'))->toBeTrue()
+        ->and($disk->exists(SPIKE_DIR.'/eleven_v3/s002.wav'))->toBeFalse()
+        ->and(Wav::durationMs((string) $disk->get(SPIKE_DIR.'/eleven_v3/full.wav')))->toBe(500)
+        ->and(ttsRequestsFor('eleven_multilingual_v2'))->toHaveCount(3)
+        ->and((string) $disk->get(SPIKE_DIR.'/report.md'))
+        ->toContain('- cena s002: ElevenLabs HTTP 500: Internal error (temporário)')
+        ->toContain('`full.wav` com 0,50 s');
+});
+
+it('shows the estimate without a cost when there is no usable price', function (?string $unitType, string $expected): void {
+    ProviderPrice::query()->each(fn (ProviderPrice $price) => $price->delete());
+    if ($unitType !== null) {
+        ProviderPrice::factory()->create([
+            'provider' => 'elevenlabs', 'sku' => 'tts-pro-credit', 'unit_type' => $unitType, 'unit_price_usd' => '1.000000', 'valid_from' => '2026-12-01',
+        ]);
+    }
+    fakeSpikeApi([]);
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3'])
+        ->expectsOutputToContain($expected)
+        ->expectsConfirmation(VoiceSpikeCommand::CONFIRMATION, 'no')
+        ->assertExitCode(0)
+        ->run();
+
+    expect(spikeTtsSent())->toBeFalse();
+})->with([
+    'no price' => [null, 'créditos — sem preço vigente elevenlabs/tts-pro-credit em Preços.'],
+    'unit not in characters' => ['second', 'créditos — unidade de preço não reconhecida: «second».'],
+]);
+
+it('warns when the planned credits pass the credits left in the cycle', function (): void {
+    fakeSpikeApi([], subscription: fn (): mixed => Http::response(spikeSubscription(599_990)));
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3', '--scenes' => '1'])
+        ->expectsOutputToContain('O total passa dos créditos restantes do ciclo: o excedente é cobrado à parte (decisão 60).')
+        ->expectsConfirmation(VoiceSpikeCommand::CONFIRMATION, 'no')
+        ->assertExitCode(0)
+        ->run();
+});
+
+it('does not warn when the planned credits fit in the cycle', function (): void {
+    fakeSpikeApi([]);
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_v3', '--scenes' => '1'])
+        ->doesntExpectOutputToContain('O total passa dos créditos restantes')
+        ->expectsConfirmation(VoiceSpikeCommand::CONFIRMATION, 'no')
+        ->assertExitCode(0)
+        ->run();
+});
+
+it('refuses invalid options and sends nothing', function (array $options, string $message): void {
+    fakeSpikeApi([]);
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--force' => true, ...$options])
+        ->expectsOutputToContain($message)
+        ->assertExitCode(1)
+        ->run();
+
+    Http::assertNothingSent();
+})->with([
+    'empty models' => [['--models' => ''], 'Informe ao menos um modelo em --models.'],
+    'only commas' => [['--models' => ' , ,'], 'Informe ao menos um modelo em --models.'],
+    'model with a space' => [['--models' => 'eleven v3'], 'Modelo inválido em --models: «eleven v3».'],
+    'model with a slash' => [['--models' => 'eleven_v3,../x'], 'Modelo inválido em --models: «../x».'],
+    'zero scenes' => [['--scenes' => '0'], '--scenes deve ser um número inteiro de 1 a 999.'],
+    'scenes not a number' => [['--scenes' => 'abc'], '--scenes deve ser um número inteiro de 1 a 999.'],
+    'too many scenes' => [['--scenes' => '1000'], '--scenes deve ser um número inteiro de 1 a 999.'],
+    'missing script' => [['--script' => 'docs/contracts/examples/missing.json'], 'Roteiro sem cenas ou ilegível'],
+]);
+
+it('uses every scene when --scenes is above the scene count', function (): void {
+    fakeSpikeApi(['eleven_multilingual_v2' => spikeSuccess()]);
+    $total = count(spikeNarrations());
+
+    $this->artisan('pipeline:voice-spike', ['voice' => $this->voice->id, '--models' => 'eleven_multilingual_v2', '--scenes' => '999', '--force' => true])
+        ->expectsOutputToContain("O roteiro tem só {$total} cena(s); serão usadas todas.")
+        ->expectsOutputToContain("Serão geradas {$total} cena(s) com 1 modelo(s).")
+        ->assertExitCode(0)
+        ->run();
+
+    expect(ttsRequestsFor('eleven_multilingual_v2'))->toHaveCount($total);
 });

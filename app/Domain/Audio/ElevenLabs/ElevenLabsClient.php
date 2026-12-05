@@ -13,7 +13,9 @@ use Illuminate\Http\Client\Response;
  * ElevenLabs HTTP API (decision 61: Laravel HTTP client, no SDK).
  *
  * Reads `config('services.elevenlabs')` when built. Never retries (the job does, using
- * {@see ElevenLabsException::isRetryable()}); never logs the key or the text.
+ * {@see ElevenLabsException::isRetryable()}); never logs the key or the text. The key lives only in a private
+ * property: it is never a method argument (so never in a stack trace), and connection errors are rethrown
+ * without the original exception attached.
  */
 final class ElevenLabsClient
 {
@@ -48,16 +50,20 @@ final class ElevenLabsClient
      */
     public function synthesize(TtsRequest $request): TtsResult
     {
-        $response = $this->send(fn (PendingRequest $http): Response => $http
+        $response = $this->send(static fn (PendingRequest $http): Response => $http
             ->withQueryParameters(['output_format' => self::OUTPUT_FORMAT])
             ->post('/v1/text-to-speech/'.rawurlencode($request->providerVoiceId).'/with-timestamps', $request->body()));
 
         $data = $response->json();
         $audio = is_array($data) ? ($data['audio_base64'] ?? null) : null;
-        $pcm = is_string($audio) ? base64_decode($audio, true) : false;
+        $pcm = is_string($audio) && $audio !== '' ? base64_decode($audio, true) : false;
 
-        if ($pcm === false) {
+        if ($pcm === false || $pcm === '') {
             throw ElevenLabsServerError::withoutStatus('invalid_response', 'with-timestamps response without valid audio_base64.');
+        }
+
+        if (strlen($pcm) % 2 !== 0) {
+            throw ElevenLabsServerError::withoutStatus('invalid_response', 'with-timestamps audio is not 16-bit PCM (odd byte count).');
         }
 
         $requestId = $response->header('request-id');
@@ -67,7 +73,8 @@ final class ElevenLabsClient
             alignment: Alignment::fromApi($data['alignment'] ?? null),
             normalizedAlignment: Alignment::fromApi($data['normalized_alignment'] ?? null),
             requestId: $requestId !== '' ? $requestId : null,
-            billedCharacters: mb_strlen($request->text),
+            billedCharacters: $request->characterCount(),
+            billedCredits: $request->credits,
             durationMs: TtsResult::pcmDurationMs($pcm),
         );
     }
@@ -79,7 +86,7 @@ final class ElevenLabsClient
      */
     public function subscription(): Subscription
     {
-        return Subscription::fromApi($this->send(fn (PendingRequest $http): Response => $http->get('/v1/user/subscription'))->json());
+        return Subscription::fromApi($this->send(static fn (PendingRequest $http): Response => $http->get('/v1/user/subscription'))->json());
     }
 
     /**
@@ -91,7 +98,7 @@ final class ElevenLabsClient
      */
     public function models(): array
     {
-        $data = $this->send(fn (PendingRequest $http): Response => $http->get('/v1/models'))->json();
+        $data = $this->send(static fn (PendingRequest $http): Response => $http->get('/v1/models'))->json();
 
         if (! is_array($data) || ! array_is_list($data)) {
             throw ElevenLabsServerError::withoutStatus('invalid_response', 'models response is not a list.');
@@ -105,7 +112,7 @@ final class ElevenLabsClient
      *
      * @throws ElevenLabsException
      */
-    private function send(callable $call): Response
+    private function send(#[\SensitiveParameter] callable $call): Response
     {
         if ($this->apiKey === null) {
             throw ElevenLabsAuthFailed::withoutStatus('missing_api_key', 'ELEVENLABS_API_KEY is not set.');
@@ -124,9 +131,18 @@ final class ElevenLabsClient
         }
 
         if (! $response->successful()) {
-            throw ElevenLabsException::fromResponse($response, $this->apiKey);
+            throw ElevenLabsException::fromResponse($response, $this->redact(...));
         }
 
         return $response;
+    }
+
+    /**
+     * The API key never appears in a text taken from an API response. Takes the text, never the key, so the key
+     * cannot end up in a stack trace argument.
+     */
+    private function redact(string $text): string
+    {
+        return $this->apiKey === null ? $text : str_replace($this->apiKey, '[redacted]', $text);
     }
 }

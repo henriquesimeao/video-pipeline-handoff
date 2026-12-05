@@ -4,12 +4,17 @@ declare(strict_types=1);
 
 namespace App\Domain\Audio\ElevenLabs;
 
+use Closure;
 use Illuminate\Http\Client\Response;
 use RuntimeException;
 
 /**
  * Failure talking to ElevenLabs. The message is safe to log and show: it never contains the API key nor the
  * text sent for synthesis, only the HTTP status, the API error code and the API message (truncated).
+ *
+ * The key is never passed to these factories: the client hands {@see fromResponse()} a redaction closure that
+ * holds it. That closure and the response (whose transfer stats keep the request headers) are
+ * `#[\SensitiveParameter]`, so neither shows up in a stack trace.
  *
  * `status` is null when the request never got an HTTP answer (connection error) or was refused before calling.
  */
@@ -33,10 +38,12 @@ abstract class ElevenLabsException extends RuntimeException
 
     /**
      * Exception for an unsuccessful response, by status (and by code for credit errors):
-     * 429 → rate limited, 5xx → server error, 402 or `quota_exceeded`/`insufficient_credits` → insufficient credits,
-     * 401/403 → auth failed, anything else → invalid request.
+     * 429 → rate limited; 5xx, 408 and 425 → server error (retryable); 402 or `quota_exceeded`/`insufficient_credits`
+     * → insufficient credits; 401/403 → auth failed; anything else → invalid request.
+     *
+     * @param  (Closure(string): string)|null  $redact  removes secrets from texts that come from the API
      */
-    public static function fromResponse(Response $response, ?string $apiKey = null): self
+    public static function fromResponse(#[\SensitiveParameter] Response $response, #[\SensitiveParameter] ?Closure $redact = null): self
     {
         $status = $response->status();
         [$code, $apiMessage, $requestId] = self::parseErrorBody($response->json());
@@ -44,18 +51,19 @@ abstract class ElevenLabsException extends RuntimeException
 
         $class = match (true) {
             $status === 429 => ElevenLabsRateLimited::class,
-            $status >= 500 => ElevenLabsServerError::class,
+            $status >= 500, $status === 408, $status === 425 => ElevenLabsServerError::class,
             $status === 402, in_array($code, ['quota_exceeded', 'insufficient_credits'], true) => ElevenLabsInsufficientCredits::class,
             $status === 401, $status === 403 => ElevenLabsAuthFailed::class,
             default => ElevenLabsInvalidRequest::class,
         };
 
+        $code = $code !== null ? self::safe($code, $redact) : null;
         $message = sprintf('ElevenLabs HTTP %d%s', $status, $code !== null ? " ({$code})" : '');
         if ($apiMessage !== null) {
-            $message .= ': '.self::safe($apiMessage, $apiKey);
+            $message .= ': '.self::safe($apiMessage, $redact);
         }
 
-        return new $class($message, $status, $code, $requestId);
+        return new $class($message, $status, $code, $requestId !== null ? self::safe($requestId, $redact) : null);
     }
 
     /**
@@ -68,12 +76,14 @@ abstract class ElevenLabsException extends RuntimeException
     }
 
     /**
-     * The API key never appears in a message; long API messages are cut.
+     * Secrets removed, long API texts cut.
+     *
+     * @param  (Closure(string): string)|null  $redact
      */
-    protected static function safe(string $text, ?string $apiKey): string
+    protected static function safe(string $text, #[\SensitiveParameter] ?Closure $redact): string
     {
-        if ($apiKey !== null && $apiKey !== '') {
-            $text = str_replace($apiKey, '[redacted]', $text);
+        if ($redact !== null) {
+            $text = $redact($text);
         }
 
         return mb_strimwidth(trim($text), 0, self::MAX_API_MESSAGE_LENGTH, '…');

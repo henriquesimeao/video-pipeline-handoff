@@ -240,3 +240,139 @@ it('lists the models', function (): void {
         ->and($models[1]->maximumTextLengthPerRequest)->toBeNull()
         ->and($models[1]->languages)->toBe(['en']);
 });
+
+/**
+ * Runs `$call` with stack traces that keep every argument in full (PHP otherwise hides them or cuts strings at
+ * 15 bytes, which would make a leak test pass for the wrong reason) and returns the exception it throws.
+ */
+function exceptionWithFullTrace(Closure $call): ElevenLabsException
+{
+    $ignoreArgs = ini_set('zend.exception_ignore_args', '0');
+    $maxLength = ini_set('zend.exception_string_param_max_len', '1000000');
+
+    try {
+        $call();
+    } catch (ElevenLabsException $exception) {
+        return $exception;
+    } finally {
+        ini_set('zend.exception_ignore_args', (string) $ignoreArgs);
+        ini_set('zend.exception_string_param_max_len', (string) $maxLength);
+    }
+
+    throw new RuntimeException('Expected an ElevenLabsException');
+}
+
+it('never leaks the API key through the exception, its string form or its trace', function (Closure $response, string $class): void {
+    Http::fake(['api.elevenlabs.io/*' => $response]);
+
+    $exception = exceptionWithFullTrace(fn () => elevenLabs()->synthesize(sceneRequest()));
+
+    // Frames of our own code: every argument is a scalar, the request, or hidden by #[\SensitiveParameter]
+    // (a closure there would be bound to the client, which holds the key).
+    $ownFrames = array_filter(
+        $exception->getTrace(),
+        static fn (array $frame): bool => str_starts_with($frame['class'] ?? '', 'App\\Domain\\Audio\\'),
+    );
+    $arguments = array_merge(...array_map(static fn (array $frame): array => $frame['args'] ?? [], array_values($ownFrames)));
+
+    expect($exception)->toBeInstanceOf($class)
+        ->and($ownFrames)->not->toBeEmpty()
+        ->and($arguments)->not->toBeEmpty()
+        ->and((string) $exception)->not->toContain(TEST_ELEVENLABS_KEY)
+        ->and($exception->getTraceAsString())->not->toContain(TEST_ELEVENLABS_KEY)
+        ->and($exception->getMessage())->not->toContain(TEST_ELEVENLABS_KEY)
+        ->and($exception->getPrevious())->toBeNull();
+
+    foreach ($arguments as $argument) {
+        expect($argument === null || is_scalar($argument) || $argument instanceof SensitiveParameterValue || $argument instanceof TtsRequest)
+            ->toBeTrue('Unexpected argument in the trace: '.get_debug_type($argument));
+
+        if (is_string($argument)) {
+            expect($argument)->not->toContain(TEST_ELEVENLABS_KEY);
+        }
+    }
+})->with([
+    '401 echoing the key' => [
+        fn () => Http::response(['detail' => ['code' => 'invalid_api_key', 'message' => 'Key '.TEST_ELEVENLABS_KEY.' is invalid', 'request_id' => TEST_ELEVENLABS_KEY]], 401),
+        ElevenLabsAuthFailed::class,
+    ],
+    '429 echoing the key in the code' => [
+        fn () => Http::response(['detail' => ['code' => 'limit_'.TEST_ELEVENLABS_KEY, 'message' => 'Too many for '.TEST_ELEVENLABS_KEY]], 429),
+        ElevenLabsRateLimited::class,
+    ],
+    'connection error' => [fn () => Http::failedConnection(), ElevenLabsServerError::class],
+]);
+
+it('redacts the key in the code and request id taken from the API', function (): void {
+    Http::fake(['api.elevenlabs.io/*' => Http::response(['detail' => ['code' => 'bad_'.TEST_ELEVENLABS_KEY, 'request_id' => 'r_'.TEST_ELEVENLABS_KEY]], 400)]);
+
+    $exception = exceptionWithFullTrace(fn () => elevenLabs()->synthesize(sceneRequest()));
+
+    expect($exception->errorCode)->toBe('bad_[redacted]')
+        ->and($exception->requestId)->toBe('r_[redacted]');
+});
+
+it('refuses empty audio, invalid base64 and an odd PCM byte count', function (mixed $audio): void {
+    Http::fake(['api.elevenlabs.io/*' => Http::response(['audio_base64' => $audio])]);
+
+    expect(fn () => elevenLabs()->synthesize(sceneRequest()))
+        ->toThrow(fn (ElevenLabsServerError $e) => expect([$e->status, $e->errorCode, $e->isRetryable()])->toBe([null, 'invalid_response', true]));
+})->with([
+    'empty string' => [''],
+    'missing' => [null],
+    'not a string' => [123],
+    'invalid base64' => ['***not base64***'],
+    'odd byte count' => [base64_encode("\x01\x02\x03")],
+]);
+
+it('refuses a successful response that is not JSON', function (): void {
+    Http::fake(['api.elevenlabs.io/*' => Http::response('<html>ok</html>', 200)]);
+
+    expect(fn () => elevenLabs()->synthesize(sceneRequest()))->toThrow(ElevenLabsServerError::class, 'invalid_response');
+});
+
+it('bills credits by the model rate', function (): void {
+    $voice = Voice::factory()->make(['provider_voice_id' => 'v', 'model_id' => 'eleven_flash_v2_5', 'language' => 'en-US', 'settings' => []]);
+    Http::fake(['api.elevenlabs.io/*' => Http::response(['audio_base64' => base64_encode("\0\0")])]);
+
+    $result = elevenLabs()->synthesize(TtsRequest::forScene($voice, 's001', 'Hello.', 'calm', null, null));
+
+    expect($result->billedCharacters)->toBe(6)
+        ->and($result->billedCredits)->toBe(3);
+});
+
+it('treats 408 and 425 as retryable', function (int $status): void {
+    Http::fake(['api.elevenlabs.io/*' => Http::response(['detail' => 'Try again'], $status)]);
+
+    expect(fn () => elevenLabs()->synthesize(sceneRequest()))
+        ->toThrow(fn (ElevenLabsServerError $e) => expect([$e->status, $e->isRetryable()])->toBe([$status, true]));
+})->with(['408' => [408], '425' => [425]]);
+
+it('reads unusual error bodies', function (int $status, mixed $body, array $headers, string $class, ?string $code, ?string $requestId, string $message): void {
+    Http::fake(['api.elevenlabs.io/*' => Http::response($body, $status, $headers)]);
+
+    $exception = exceptionWithFullTrace(fn () => elevenLabs()->synthesize(sceneRequest()));
+
+    expect($exception)->toBeInstanceOf($class)
+        ->and($exception->errorCode)->toBe($code)
+        ->and($exception->requestId)->toBe($requestId)
+        ->and($exception->getMessage())->toBe($message);
+})->with([
+    'HTML body' => [502, '<html>Bad gateway</html>', [], ElevenLabsServerError::class, null, null, 'ElevenLabs HTTP 502'],
+    'no detail key' => [400, ['error' => 'nope'], [], ElevenLabsInvalidRequest::class, null, null, 'ElevenLabs HTTP 400'],
+    'detail list of strings' => [422, ['detail' => ['bad', 'worse']], [], ElevenLabsInvalidRequest::class, null, null, 'ElevenLabs HTTP 422'],
+    'empty detail list' => [422, ['detail' => []], [], ElevenLabsInvalidRequest::class, null, null, 'ElevenLabs HTTP 422'],
+    'code from type' => [400, ['detail' => ['type' => 'validation_error', 'message' => 'Bad']], [], ElevenLabsInvalidRequest::class, 'validation_error', null, 'ElevenLabs HTTP 400 (validation_error): Bad'],
+    'empty strings ignored' => [400, ['detail' => ['code' => '', 'message' => '']], [], ElevenLabsInvalidRequest::class, null, null, 'ElevenLabs HTTP 400'],
+    'body request id wins over header' => [500, ['detail' => ['request_id' => 'body_id']], ['request-id' => 'header_id'], ElevenLabsServerError::class, null, 'body_id', 'ElevenLabs HTTP 500'],
+    'insufficient_credits code on 400' => [400, ['detail' => ['code' => 'insufficient_credits']], [], ElevenLabsInsufficientCredits::class, 'insufficient_credits', null, 'ElevenLabs HTTP 400 (insufficient_credits)'],
+    'other 4xx' => [409, ['detail' => 'Conflict'], [], ElevenLabsInvalidRequest::class, null, null, 'ElevenLabs HTTP 409: Conflict'],
+]);
+
+it('cuts long API messages to 300 characters', function (): void {
+    Http::fake(['api.elevenlabs.io/*' => Http::response(['detail' => ['message' => str_repeat('é', 1000)]], 400)]);
+
+    $exception = exceptionWithFullTrace(fn () => elevenLabs()->synthesize(sceneRequest()));
+
+    expect($exception->getMessage())->toBe('ElevenLabs HTTP 400: '.str_repeat('é', 299).'…');
+});
