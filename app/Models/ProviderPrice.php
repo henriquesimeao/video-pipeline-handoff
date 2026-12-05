@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Domain\Costs\PriceUsage;
 use App\Exceptions\ImmutableRecordException;
 use Carbon\CarbonInterface;
 use Database\Factories\ProviderPriceFactory;
@@ -41,6 +42,14 @@ final class ProviderPrice extends Model
             ->where('valid_from', '<=', $at->toDateString())
             ->orderByDesc('valid_from')
             ->first();
+    }
+
+    /**
+     * Whether recorded costs already reference this price (decision 40). A price in use can no longer be deleted.
+     */
+    public function isInUse(): bool
+    {
+        return app(PriceUsage::class)->isInUse($this);
     }
 
     protected static function booted(): void
