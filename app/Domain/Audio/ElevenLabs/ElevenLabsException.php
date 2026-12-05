@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Audio\ElevenLabs;
 
+use Carbon\CarbonImmutable;
 use Closure;
 use Illuminate\Http\Client\Response;
 use RuntimeException;
@@ -63,7 +64,32 @@ abstract class ElevenLabsException extends RuntimeException
             $message .= ': '.self::safe($apiMessage, $redact);
         }
 
-        return new $class($message, $status, $code, $requestId !== null ? self::safe($requestId, $redact) : null);
+        $exception = new $class($message, $status, $code, $requestId !== null ? self::safe($requestId, $redact) : null);
+
+        return $exception instanceof ElevenLabsRateLimited
+            ? $exception->withRetryAfter(self::retryAfterSeconds($response))
+            : $exception;
+    }
+
+    /**
+     * `Retry-After` as seconds from now: a non-negative integer, or an HTTP date (past dates → 0). Null when absent
+     * or unreadable.
+     */
+    private static function retryAfterSeconds(#[\SensitiveParameter] Response $response): ?int
+    {
+        $value = trim($response->header('Retry-After'));
+
+        if ($value === '') {
+            return null;
+        }
+
+        if (preg_match('/^\d{1,9}$/', $value) === 1) {
+            return (int) $value;
+        }
+
+        $date = \DateTimeImmutable::createFromFormat('D, d M Y H:i:s \G\M\T', $value, new \DateTimeZone('UTC'));
+
+        return $date === false ? null : max(0, $date->getTimestamp() - CarbonImmutable::now()->getTimestamp());
     }
 
     /**

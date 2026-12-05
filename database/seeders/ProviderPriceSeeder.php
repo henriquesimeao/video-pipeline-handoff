@@ -34,10 +34,15 @@ final class ProviderPriceSeeder extends Seeder
     {
         return [
             // ElevenLabs Pro: US$ 99 / 600k credits (1 credit per character) × 1000.
+            // Kept for history (prices are immutable); unused since decision 64.
             ['elevenlabs', 'tts-pro-credit', '1k chars', '0.165000'],
+            // Decision 64: cost_ledger records credits (characters × the model's credits_per_char).
+            ['elevenlabs', 'tts-credit', '1k credits', '0.165000'],
             ['anthropic', 'claude-opus-5-5-input', '1M tokens', '4.000000'],
             ['anthropic', 'claude-opus-5-5-output', '1M tokens', '20.000000'],
             ['google', 'veo-3-1-lite', 'second', '0.050000'],
+            // Decision 72: Gemini image, 1K, per image (batch is half; not used yet).
+            ['google', 'gemini-nano-banana-2.1-1k', 'image', '0.033600'],
         ];
     }
 }

@@ -100,6 +100,7 @@ return [
 
     'waits' => [
         'redis:default' => 60,
+        'redis:audio' => 300,
     ],
 
     /*
@@ -212,6 +213,34 @@ return [
             'timeout' => 60,
             'nice' => 0,
         ],
+        // Text-to-speech per scene (T09, decision 61): few parallel calls (ElevenLabs concurrency limits),
+        // 180 s per job (the HTTP timeout is 120 s). Retries are decided by the job (5 attempts, retryable errors only).
+        'supervisor-audio' => [
+            'connection' => 'redis',
+            'queue' => ['audio'],
+            'balance' => 'simple',
+            'maxProcesses' => 3,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            'tries' => 5,
+            'timeout' => 180,
+            'nice' => 0,
+        ],
+        // Scene images with Gemini (T12, decision 72): two parallel calls, 180 s per job (the HTTP timeout is 120 s).
+        // Retries are decided by the job (5 attempts, retryable errors only).
+        'supervisor-visual' => [
+            'connection' => 'redis',
+            'queue' => ['visual'],
+            'balance' => 'simple',
+            'maxProcesses' => 2,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            'tries' => 5,
+            'timeout' => 180,
+            'nice' => 0,
+        ],
     ],
 
     'environments' => [
@@ -221,11 +250,23 @@ return [
                 'balanceMaxShift' => 1,
                 'balanceCooldown' => 3,
             ],
+            'supervisor-audio' => [
+                'maxProcesses' => 3,
+            ],
+            'supervisor-visual' => [
+                'maxProcesses' => 2,
+            ],
         ],
 
         'local' => [
             'supervisor-1' => [
                 'maxProcesses' => 3,
+            ],
+            'supervisor-audio' => [
+                'maxProcesses' => 3,
+            ],
+            'supervisor-visual' => [
+                'maxProcesses' => 2,
             ],
         ],
     ],

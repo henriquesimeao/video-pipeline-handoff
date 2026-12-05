@@ -44,9 +44,9 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 | T04d | concluída, revisada e integrada (com T04e; tema encerrado, decisão 65) |
 | T07 | concluída, revisada e integrada (com T07b) |
 | T08 | concluída, revisada e integrada (com T08b) |
-| T09 | implementada; em revisão (main já mesclada no branch, 1205 testes) |
+| T09 | concluída, revisada e integrada (com T09b: correções + ligação `VideoAudioCompleted` → `BuildCaptions`); 1250 testes na main |
 | T08c | concluída e integrada (teste de modelos em 24 kHz, decisão 66) |
-| T10 | concluída, revisada e integrada (com T10b); falta ligar ao evento da T09 |
+| T10 | concluída, revisada e integrada (com T10b); ligada ao evento da T09 (T09b) |
 
 ## Verificação de clone do zero (05/12/2026)
 
@@ -67,9 +67,23 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 
 | Tarefa | Status |
 |---|---|
-| T11 | em execução |
-| T12 | em execução |
-| T13 | em execução |
+| T11 | implementada e revisada; correções na T11b (decisão 86: 1 worker) |
+| T12 | concluída, revisada e integrada (com T12b); 1380 testes na main; `pipeline:image-spike` disponível |
+| T13 | revisada; correções na T13b (em execução) |
 | T14 | a especificar |
 | T15 | a especificar |
 | T16 | a especificar |
+
+### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
+- «Produzir»: depois de `AudioProduction::start()`, chamar `VisualProduction::start()` e `MusicProduction::start()`; somar as
+  estimativas de imagem e música no modal; incluir `VisualProduction::blockers()` (falta `GEMINI_API_KEY`).
+- «Aprovar novo teto» / «Retomar»: retomar também etapas `visual` e `music` pausadas; visibilidade considera essas etapas.
+- Tela do vídeo: «Refazer imagem» e «Tentar de novo» por etapa `visual`; prévia de imagem (a rota de mídia hoje só serve áudio).
+- SEO: `BuildSeo` depois de `VideoAudioCompleted`; formulário para editar `videos.seo`.
+- Remover a opção «Queimar legendas no vídeo longo» e `burnCaptionsLong` (decisão 82).
+- Reiniciar o Horizon (supervisores `audio` e `visual`).
+- Conflito esperado: `ProviderPriceSeeder`/`SeederTest` entre T12 e T13 (7 preços).
+- Cota compartilhada: `SceneAudioGenerator::runningCredits()` deve somar também `MusicGenerator::runningCredits()`; `quotaNeed()`/`isPausedFor()` considerar a etapa `music`.
+- Listener de `VideoAudioCompleted` também despacha `BuildSeo`; ação «Tentar de novo» da música.
+- Do review da T12 (M3) para o áudio: `SceneAudioGenerator::completeOwnPair` deve checar o custo pela geração (asset), não por qualquer linha da etapa.
+- Aprovação de orçamento/«Retomar» considerando qualquer etapa pausada (audio, visual, music) — review T12 M4.

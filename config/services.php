@@ -53,6 +53,17 @@ return [
         'snapshot_timeout' => 200,
     ],
 
+    /*
+     * Scene images with Gemini (decisions 72, 76, 77). The key lives only in .env; it is sent in the
+     * `x-goog-api-key` header and never logged. `api_revision` goes in the `Api-Revision` header.
+     */
+    'gemini' => [
+        'key' => env('GEMINI_API_KEY'),
+        'base_url' => 'https://generativelanguage.googleapis.com',
+        'api_revision' => '2026-05-20',
+        'timeout' => 120,
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

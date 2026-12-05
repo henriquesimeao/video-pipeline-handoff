@@ -5,6 +5,7 @@ declare(strict_types=1);
 use App\Console\Commands\VoiceSpikeCommand;
 use App\Domain\Audio\ElevenLabs\TtsRequest;
 use App\Domain\Audio\Wav;
+use App\Domain\Costs\CostMath;
 use App\Models\ProviderPrice;
 use App\Models\Voice;
 use Carbon\CarbonImmutable;
@@ -33,8 +34,8 @@ beforeEach(function (): void {
 
     ProviderPrice::factory()->create([
         'provider' => 'elevenlabs',
-        'sku' => 'tts-pro-credit',
-        'unit_type' => '1k chars',
+        'sku' => 'tts-credit',
+        'unit_type' => '1k credits',
         'unit_price_usd' => '0.165000',
         'valid_from' => '2026-12-01',
     ]);
@@ -162,7 +163,7 @@ it('generates every model, writes the WAVs, full.wav and the report', function (
     $narrations = spikeNarrations();
 
     $chars = mb_strlen('[curious, slightly playful] ') + 2 * (mb_strlen($narrations['s001']) + mb_strlen($narrations['s002']) + mb_strlen($narrations['s003']));
-    $cost = bcdiv(bcmul((string) $chars, '0.165000', 6), '1000', 4);
+    $cost = CostMath::cost(CostMath::amount($chars), '0.165000', 1000);
 
     $this->artisan('pipeline:voice-spike', [
         'voice' => $this->voice->id,
@@ -471,7 +472,7 @@ it('shows the estimate without a cost when there is no usable price', function (
     ProviderPrice::query()->each(fn (ProviderPrice $price) => $price->delete());
     if ($unitType !== null) {
         ProviderPrice::factory()->create([
-            'provider' => 'elevenlabs', 'sku' => 'tts-pro-credit', 'unit_type' => $unitType, 'unit_price_usd' => '1.000000', 'valid_from' => '2026-12-01',
+            'provider' => 'elevenlabs', 'sku' => 'tts-credit', 'unit_type' => $unitType, 'unit_price_usd' => '1.000000', 'valid_from' => '2026-12-01',
         ]);
     }
     fakeSpikeApi([]);
@@ -484,8 +485,9 @@ it('shows the estimate without a cost when there is no usable price', function (
 
     expect(spikeTtsSent())->toBeFalse();
 })->with([
-    'no price' => [null, 'créditos — sem preço vigente elevenlabs/tts-pro-credit em Preços.'],
-    'unit not in characters' => ['second', 'créditos — unidade de preço não reconhecida: «second».'],
+    'no price' => [null, 'créditos — sem preço vigente elevenlabs/tts-credit em Preços.'],
+    'unit not in credits' => ['1k chars', 'créditos — unidade de preço não é por créditos: «1k chars».'],
+    'unit not in characters' => ['second', 'créditos — unidade de preço não é por créditos: «second».'],
 ]);
 
 it('warns when the planned credits pass the credits left in the cycle', function (): void {
