@@ -65,6 +65,8 @@ You are in a git worktree, not the main checkout. Other agents work in other wor
 
 - Never run `docker compose up/down/build/exec/stop/restart`: those act on the shared stack, which runs the **main** checkout.
   For the same reason the only Boost MCP tool you may use is `search-docs` (the others read the main checkout's database).
+  Single exception: `docker compose build renderer` (the `renderer` image only; the service is not running in the shared stack
+  until the orchestrator starts it), then `docker compose run --rm --no-deps renderer <command>` to test it.
 - Run every PHP/Composer command as a one-off container that mounts this worktree, without touching dependencies:
   `docker compose run --rm --no-deps app <command>` (MySQL and Redis are already running and reachable as `mysql` and `redis`).
 - First run `docker compose run --rm --no-deps app composer install` (vendor/ is not shared between worktrees).
