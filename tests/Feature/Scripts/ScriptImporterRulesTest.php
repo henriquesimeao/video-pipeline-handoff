@@ -184,6 +184,88 @@ describe('template params (decision 26)', function (): void {
 
         expect(issueCodes(importScript(ScriptFixtures::exampleJson())))->toBe(['invalid_template_schema']);
     });
+
+    it('reports a self-referencing params_schema instead of recursing forever (review M2)', function (string $schema, string $reason): void {
+        Template::factory()->for($this->channel)->create(['key' => 'timeline', 'params_schema' => json_decode($schema)]);
+
+        $result = importScript(ScriptFixtures::exampleJson());
+
+        expect(issueCodes($result))->toBe(['invalid_template_schema'])
+            ->and($result->errors[0]->message)->toBe("O params_schema do template «timeline» é inválido ({$reason}). Corrija o template no painel.");
+    })->with([
+        'root $ref' => [
+            '{"$ref": "#"}',
+            'referência circular: «#» volta a ser aplicado ao mesmo valor sem fim',
+        ],
+        '$defs referencing itself' => [
+            '{"$defs": {"a": {"$ref": "#/$defs/a"}}, "$ref": "#/$defs/a"}',
+            'referência circular: «#/$defs/a» volta a ser aplicado ao mesmo valor sem fim',
+        ],
+        'anchor inside anyOf' => [
+            '{"$defs": {"n": {"$anchor": "n", "anyOf": [{"type": "string"}, {"$ref": "#n"}]}}, "$ref": "#n"}',
+            'referência circular: «#/$defs/n» volta a ser aplicado ao mesmo valor sem fim',
+        ],
+        'property referencing itself' => [
+            '{"type": "object", "properties": {"year": {"$ref": "#/properties/year"}}}',
+            'referência circular: «#/properties/year» volta a ser aplicado ao mesmo valor sem fim',
+        ],
+        '$dynamicRef' => [
+            '{"$dynamicAnchor": "node", "properties": {"year": {"$dynamicRef": "#node"}}}',
+            '«$dynamicRef» não é suportado em params_schema',
+        ],
+        'reference by URI' => [
+            '{"$id": "https://example.com/t", "properties": {"year": {"$ref": "https://example.com/t"}}}',
+            'a referência «https://example.com/t» não é suportada; use apenas referências internas (#, #/… ou #âncora)',
+        ],
+        'references multiplying on the same value' => [
+            (string) json_encode([
+                '$defs' => array_combine(
+                    array_map(fn (int $i): string => "a{$i}", range(0, 19)),
+                    array_map(fn (int $i): array => ['allOf' => [['$ref' => '#/$defs/a'.($i + 1)], ['$ref' => '#/$defs/a'.($i + 1)]]], range(0, 19)),
+                ) + ['a20' => ['type' => 'object']],
+                '$ref' => '#/$defs/a0',
+            ]),
+            'as referências de «#» se multiplicam demais (mais de 10000 aplicações ao mesmo valor)',
+        ],
+        'very long reference chain' => [
+            (string) json_encode([
+                '$defs' => array_combine(
+                    array_map(fn (int $i): string => "a{$i}", range(0, 2499)),
+                    array_map(fn (int $i): array => ['$ref' => '#/$defs/a'.($i + 1)], range(0, 2499)),
+                ),
+                '$ref' => '#/$defs/a0',
+            ]),
+            'o schema é grande demais (mais de 2000 subschemas)',
+        ],
+    ]);
+
+    it('still validates with a recursive params_schema that descends into the data', function (): void {
+        Template::factory()->for($this->channel)->create([
+            'key' => 'timeline',
+            'params_schema' => json_decode('{
+                "$defs": {"node": {"type": "object", "properties": {"year": {"type": "string"}, "children": {"type": "array", "items": {"$ref": "#/$defs/node"}}}}},
+                "$ref": "#/$defs/node"
+            }'),
+        ]);
+
+        $result = importScript(ScriptFixtures::mutated(function (array $s): array {
+            $s['scenes'][1]['visual']['params'] = ['year' => '1850s', 'children' => [['year' => 1853]]];
+
+            return $s;
+        }));
+
+        expect(issueCodes($result))->toBe(['invalid_template_params'])
+            ->and($result->errors[0]->path)->toBe('/scenes/1/visual/params/children/0/year');
+    });
+
+    it('rejects a template whose only definition is a soft-deleted global', function (): void {
+        Template::query()->whereNull('channel_id')->where('key', 'timeline')->sole()->delete();
+
+        $result = importScript(ScriptFixtures::exampleJson());
+
+        expect(issueCodes($result))->toBe(['unknown_template'])
+            ->and($result->errors[0]->path)->toBe('/scenes/1/visual/template');
+    });
 });
 
 it('returns every business error together, each with its scene or short', function (): void {

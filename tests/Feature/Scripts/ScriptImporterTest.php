@@ -9,6 +9,8 @@ use App\Models\Channel;
 use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\Template;
+use Illuminate\Database\QueryException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Tests\Support\ScriptFixtures;
 
@@ -121,6 +123,61 @@ it('imports params that match the channel template overriding the global one (de
         ->and($result->ok)->toBeTrue();
 });
 
+it('falls back to the global template when the channel one is soft-deleted', function (): void {
+    Template::factory()->for($this->channel)->create([
+        'key' => 'timeline',
+        'params_schema' => ['type' => 'object', 'required' => ['decade']],
+    ])->delete();
+
+    $result = importScript(ScriptFixtures::exampleJson());
+
+    expect($result->errors)->toBe([])
+        ->and($result->ok)->toBeTrue();
+});
+
+it('strips a UTF-8 byte order mark before parsing', function (): void {
+    $result = importScript("\u{FEFF}".ScriptFixtures::exampleJson());
+
+    expect($result->errors)->toBe([])
+        ->and($result->ok)->toBeTrue()
+        ->and($result->revision?->checksum)->toBe(ScriptChecksum::forJson(ScriptFixtures::exampleJson()));
+});
+
+it('keeps the checksum of the stored payload equal to the imported one with integral floats (decision 45)', function (): void {
+    Template::factory()->create([
+        'key' => 'zoom_card',
+        'params_schema' => [
+            'type' => 'object',
+            'additionalProperties' => false,
+            'properties' => ['zoom' => ['type' => 'number'], 'ratio' => ['type' => 'number']],
+        ],
+    ]);
+
+    $json = ScriptFixtures::mutated(function (array $script): array {
+        $script['scenes'][4]['visual'] = ['type' => 'template', 'template' => 'zoom_card', 'params' => ['zoom' => 1.0, 'ratio' => 0.5]];
+
+        return $script;
+    });
+    expect($json)->toContain('"zoom":1.0');
+
+    $result = importScript($json);
+    expect($result->errors)->toBe([]);
+
+    $revision = ScriptRevision::query()->sole();
+    $raw = (string) $revision->getRawOriginal('payload');
+
+    expect(ScriptChecksum::forPayload($revision->payload))->toBe($revision->checksum)
+        ->and(ScriptChecksum::forJson($raw))->toBe($revision->checksum)
+        ->and($revision->checksum)->toBe(ScriptChecksum::forJson($json));
+
+    // "Baixar JSON" (T05) builds the download from the raw column; re-importing it is the same content.
+    $downloaded = (string) json_encode(json_decode($raw), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    $again = importScript($downloaded);
+
+    expect(issueCodes($again))->toBe(['duplicate_payload'])
+        ->and(Script::query()->count())->toBe(1);
+});
+
 describe('revisions (decisions 25 and 36)', function (): void {
     it('imports a new revision and updates the script', function (): void {
         $first = importScript(ScriptFixtures::exampleJson());
@@ -204,6 +261,21 @@ describe('revisions (decisions 25 and 36)', function (): void {
         expect(issueCodes($result))->toBe(['script_not_found'])
             ->and($result->errors[0]->path)->toBe('/script_id');
     });
+
+    it('rejects script_id with revision 1 when the current revision is 1', function (): void {
+        $scriptId = importScript(ScriptFixtures::exampleJson())->script?->id;
+
+        $result = importScript(ScriptFixtures::mutated(fn (array $script): array => [
+            ...$script,
+            'script_id' => $scriptId,
+            'revision' => 1,
+            'title' => 'Same revision number again',
+        ]));
+
+        expect(issueCodes($result))->toBe(['revision_out_of_sequence'])
+            ->and($result->errors[0]->message)->toBe('Revisão fora de sequência: a próxima revisão deste roteiro é 2 (atual: 1); recebida: 1.')
+            ->and(ScriptRevision::query()->count())->toBe(1);
+    });
 });
 
 describe('duplicates and concurrent imports (decision 36)', function (): void {
@@ -272,5 +344,66 @@ describe('duplicates and concurrent imports (decision 36)', function (): void {
             ->and($script?->fresh()?->title)->toBe('Why elevators almost never fall')
             ->and($script?->fresh()?->current_revision)->toBe(1)
             ->and(ScriptRevision::query()->count())->toBe(1);
+    });
+
+    it('returns import_conflict for any other unique violation (review L1)', function (): void {
+        $existing = Script::factory()->create();
+        $scriptsBefore = Script::query()->count();
+
+        // A real violation of another unique index: the new script gets an id that is already taken.
+        Script::creating(function (Script $script) use ($existing): void {
+            if ($script->title === 'Why elevators almost never fall') {
+                $script->id = $existing->id;
+            }
+        });
+
+        $result = importScript(ScriptFixtures::exampleJson());
+
+        expect($result->ok)->toBeFalse()
+            ->and(array_map(fn (ImportIssue $issue): array => [$issue->code, $issue->message, $issue->path], $result->errors))
+            ->toBe([['import_conflict', 'Conflito ao gravar a importação; tente novamente.', null]])
+            ->and(Script::query()->count())->toBe($scriptsBefore)
+            ->and(ScriptRevision::query()->count())->toBe(0);
+    });
+
+    it('returns import_conflict when the transaction keeps failing on locks (review L3)', function (string $driverMessage): void {
+        $attempts = 0;
+        ScriptRevision::creating(function () use (&$attempts, $driverMessage): never {
+            $attempts++;
+
+            throw new QueryException('mysql', 'insert into `script_revisions` …', [], new PDOException($driverMessage));
+        });
+
+        $result = importScript(ScriptFixtures::exampleJson());
+
+        expect($attempts)->toBeGreaterThanOrEqual(1)
+            ->and($result->ok)->toBeFalse()
+            ->and(issueCodes($result))->toBe(['import_conflict'])
+            ->and(Script::query()->count())->toBe(0)
+            ->and(ScriptRevision::query()->count())->toBe(0);
+    })->with([
+        'deadlock (1213)' => 'SQLSTATE[40001]: Serialization failure: 1213 Deadlock found when trying to get lock; try restarting transaction',
+        'lock wait timeout (1205)' => 'SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded; try restarting transaction',
+    ]);
+
+    it('runs the persist transaction with 3 attempts so deadlocks are retried (review L3)', function (): void {
+        // The test itself runs inside a RefreshDatabase transaction, where Laravel never retries a nested
+        // transaction; so the retry count is checked on the call, and the real transaction still runs.
+        $database = app('db');
+        DB::shouldReceive('transaction')
+            ->once()
+            ->withArgs(fn (Closure $callback, int $attempts): bool => $attempts === 3)
+            ->andReturnUsing(fn (Closure $callback, int $attempts): mixed => $database->transaction($callback, $attempts));
+
+        expect(importScript(ScriptFixtures::exampleJson())->ok)->toBeTrue()
+            ->and(ScriptRevision::query()->count())->toBe(1);
+    });
+
+    it('does not hide database errors that are not conflicts', function (): void {
+        ScriptRevision::creating(function (): never {
+            throw new QueryException('mysql', 'insert into `script_revisions` …', [], new PDOException('SQLSTATE[HY000]: General error: 1366 Incorrect string value'));
+        });
+
+        expect(fn () => importScript(ScriptFixtures::exampleJson()))->toThrow(QueryException::class);
     });
 });
