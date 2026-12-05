@@ -12,12 +12,15 @@ use App\Domain\Audio\ElevenLabs\Subscription;
 use App\Domain\Audio\ElevenLabs\TtsRequest;
 use App\Domain\Audio\ElevenLabs\TtsResult;
 use App\Domain\Audio\Wav;
+use App\Domain\Costs\CostEstimator;
+use App\Exceptions\MissingPriceException;
 use App\Models\ProviderPrice;
 use App\Models\Voice;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use Throwable;
 
 /**
@@ -52,7 +55,10 @@ final class VoiceSpikeCommand extends Command
 
     private const string PRICE_PROVIDER = 'elevenlabs';
 
-    private const string PRICE_SKU = 'tts-pro-credit';
+    private const string PRICE_SKU = 'tts-credit';
+
+    /** Decision 64: ElevenLabs is priced per credit. */
+    private const string PRICE_BASE = 'credits';
 
     /**
      * Subscription tiers that can generate `pcm_44100` (Pro and above; decision 66). Any other tier, or none,
@@ -496,47 +502,29 @@ final class VoiceSpikeCommand extends Command
 
     private function printEstimate(int $chars, int $credits, Subscription $subscription): void
     {
-        $price = ProviderPrice::currentFor(self::PRICE_PROVIDER, self::PRICE_SKU);
-        $cost = $price !== null ? $this->costUsd($credits, $price) : null;
+        $estimator = app(CostEstimator::class);
+
+        try {
+            $cost = $estimator->estimate(self::PRICE_PROVIDER, self::PRICE_SKU, $credits, expectedBase: self::PRICE_BASE);
+            $price = $estimator->priceFor(self::PRICE_PROVIDER, self::PRICE_SKU);
+            $priceText = " ≈ US$ {$cost} (preço efetivo {$price->unit_price_usd} por {$price->unit_type})";
+        } catch (MissingPriceException) {
+            $priceText = ' — sem preço vigente '.self::PRICE_PROVIDER.'/'.self::PRICE_SKU.' em Preços';
+        } catch (InvalidArgumentException) {
+            $unitType = ProviderPrice::currentFor(self::PRICE_PROVIDER, self::PRICE_SKU)->unit_type ?? '—';
+            $priceText = " — unidade de preço não é por créditos: «{$unitType}»";
+        }
 
         $this->info(sprintf(
             'Total a gastar: %s caracteres, %s créditos%s.',
             number_format($chars, 0, ',', '.'),
             number_format($credits, 0, ',', '.'),
-            match (true) {
-                $price === null => ' — sem preço vigente '.self::PRICE_PROVIDER.'/'.self::PRICE_SKU.' em Preços',
-                $cost === null => " — unidade de preço não reconhecida: «{$price->unit_type}»",
-                default => " ≈ US$ {$cost} (preço efetivo {$price->unit_price_usd} por {$price->unit_type})",
-            },
+            $priceText,
         ));
 
         if ($credits > $subscription->remaining()) {
             $this->warn('O total passa dos créditos restantes do ciclo: o excedente é cobrado à parte (decisão 60).');
         }
-    }
-
-    /**
-     * Cost of `$credits` credits at a per-credit price such as `0.165000` per `1k chars` (decision 64; one credit
-     * is priced as one character of the plan; bcmath, 4 decimals, truncated). Null when the unit is not a number
-     * of characters or credits.
-     */
-    private function costUsd(int $credits, ProviderPrice $price): ?string
-    {
-        if (preg_match('/^(\d+)?\s*([kM])?\s*(?:chars?|characters?|credits?)$/', trim($price->unit_type), $match) !== 1) {
-            return null;
-        }
-
-        $scale = (int) (($match[1] ?? '') !== '' ? $match[1] : 1) * match ($match[2] ?? '') {
-            'k' => 1_000,
-            'M' => 1_000_000,
-            default => 1,
-        };
-
-        if ($scale <= 0) {
-            return null;
-        }
-
-        return bcdiv(bcmul((string) $credits, (string) $price->unit_price_usd, 6), (string) $scale, 4);
     }
 
     /**

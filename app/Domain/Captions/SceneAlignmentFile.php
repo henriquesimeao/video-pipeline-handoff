@@ -17,7 +17,7 @@ use JsonException;
  * ```
  *
  * `text_sent` is the narration prefixed by the audio tags (decision 52); `tag_prefix_length` counts the characters
- * of that prefix. Only `version` 1 is accepted.
+ * of that prefix. Only `version` 1 is accepted. A null `section` (files written before T09b) is read as `''`.
  */
 final readonly class SceneAlignmentFile
 {
@@ -75,7 +75,7 @@ final readonly class SceneAlignmentFile
 
         return new self(
             sceneId: $sceneId,
-            section: self::string($data, 'section'),
+            section: self::section($data),
             narration: self::string($data, 'narration'),
             textSent: $textSent,
             tagPrefixLength: $tagPrefixLength,
@@ -141,6 +141,17 @@ final readonly class SceneAlignmentFile
         }
 
         return $value;
+    }
+
+    /**
+     * `section`, with null (or missing) read as `''`: files written before T09b stored null for a scene without
+     * section, while the audio and the captions now both use `''`.
+     *
+     * @param  array<array-key, mixed>  $data
+     */
+    private static function section(array $data): string
+    {
+        return ($data['section'] ?? null) === null ? '' : self::string($data, 'section');
     }
 
     /**
