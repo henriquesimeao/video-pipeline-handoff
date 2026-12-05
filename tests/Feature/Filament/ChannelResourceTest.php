@@ -13,6 +13,7 @@ use App\Models\Template;
 use App\Models\User;
 use App\Models\Voice;
 use Filament\Actions\Testing\TestAction;
+use Filament\Forms\Components\Select;
 use Filament\Tables\Columns\TextColumn;
 use Livewire\Livewire;
 
@@ -49,9 +50,9 @@ it('lists channels sorted by name with voice, character and renderer', function 
     Livewire::test(ListChannels::class)
         ->assertOk()
         ->assertCanSeeTableRecords([$alpha, $zeta], inOrder: true)
-        ->assertTableColumnStateSet('character.name', 'Max', $zeta)
-        ->assertTableColumnStateSet('character.name', null, $alpha)
-        ->assertTableColumnStateSet('voice.name', $alpha->voice->name, $alpha)
+        ->assertTableColumnStateSet('character_name', 'Max', $zeta)
+        ->assertTableColumnStateSet('character_name', null, $alpha)
+        ->assertTableColumnStateSet('voice_name', $alpha->voice->name, $alpha)
         ->assertTableColumnFormattedStateSet('default_renderer', 'Remotion', $zeta)
         ->assertTableColumnFormattedStateSet('budget_long_usd', "US$\u{A0}20,00", $alpha);
 });
@@ -285,4 +286,150 @@ it('force deletes an unreferenced channel', function (): void {
         ->callAction(TestAction::make('forceDelete')->table($channel));
 
     expect(Channel::withTrashed()->find($channel->getKey()))->toBeNull();
+});
+
+describe('channel with a soft-deleted voice or character (decision 44)', function (): void {
+    it('shows the trashed voice labelled, with a hint, and refuses to save it', function (): void {
+        $channel = Channel::factory()->create();
+        $voice = $channel->voice;
+        $voice->update(['name' => 'Rachel', 'language' => 'en-US']);
+        $voice->delete();
+        $otherTrashed = Voice::factory()->create();
+        $otherTrashed->delete();
+
+        $errors = Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->assertSchemaStateSet(['voice_id' => $voice->getKey()])
+            ->assertFormFieldExists('voice_id', fn (Select $field): bool => ($field->getOptions()[$voice->getKey()] ?? null) === 'Rachel (en-US) (excluído)'
+                && ! array_key_exists($otherTrashed->getKey(), $field->getOptions())
+                && $field->getHint() === ChannelForm::TRASHED_VOICE_HINT)
+            ->call('save')
+            ->assertHasFormErrors(['voice_id'])
+            ->errors();
+
+        expect($errors->first('data.voice_id'))
+            ->toBe('A voz deste canal foi excluída — restaure-a em Vozes ou escolha outra voz.');
+    });
+
+    it('saves after picking another voice and clears the hint', function (): void {
+        $channel = Channel::factory()->create();
+        $channel->voice->delete();
+        $free = Voice::factory()->create();
+
+        Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->fillForm(['voice_id' => $free->getKey()])
+            ->assertFormFieldExists('voice_id', fn (Select $field): bool => $field->getHint() === null)
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        expect($channel->refresh()->voice_id)->toBe($free->getKey());
+    });
+
+    it('shows no hint for an active voice', function (): void {
+        $channel = Channel::factory()->create();
+
+        Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->assertFormFieldExists('voice_id', fn (Select $field): bool => $field->getHint() === null);
+    });
+
+    it('offers the trashed voice only to the channel that still points to it', function (): void {
+        $channel = Channel::factory()->create();
+        $channel->voice->delete();
+
+        expect(ChannelForm::availableVoiceOptions($channel))->toHaveKey($channel->voice_id)
+            ->and(ChannelForm::availableVoiceOptions(null))->not->toHaveKey($channel->voice_id)
+            ->and(ChannelForm::availableVoiceOptions(Channel::factory()->create()))->not->toHaveKey($channel->voice_id);
+    });
+
+    it('shows the voice-taken message instead of the generic one (review L4)', function (): void {
+        $taken = Channel::factory()->create()->voice;
+
+        $errors = Livewire::test(CreateChannel::class)
+            ->fillForm(validChannelForm(['voice_id' => $taken->getKey()]))
+            ->call('create')
+            ->assertHasFormErrors(['voice_id'])
+            ->errors();
+
+        expect($errors->get('data.voice_id'))->toBe(['Esta voz já é usada por outro canal.']);
+    });
+
+    it('still rejects an unknown voice', function (): void {
+        Livewire::test(CreateChannel::class)
+            ->fillForm(validChannelForm(['voice_id' => '019af3c2-0000-7000-8000-000000000000']))
+            ->call('create')
+            ->assertHasFormErrors(['voice_id' => 'in']);
+    });
+
+    it('shows the trashed character labelled, with a hint, and refuses to save it', function (): void {
+        $character = Character::factory()->create(['name' => 'Max']);
+        $channel = Channel::factory()->withCharacter($character)->create();
+        $character->delete();
+        $otherTrashed = Character::factory()->create();
+        $otherTrashed->delete();
+
+        $errors = Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->assertSchemaStateSet(['character_id' => $character->getKey()])
+            ->assertFormFieldExists('character_id', fn (Select $field): bool => ($field->getOptions()[$character->getKey()] ?? null) === 'Max (excluído)'
+                && ! array_key_exists($otherTrashed->getKey(), $field->getOptions())
+                && $field->getHint() === ChannelForm::TRASHED_CHARACTER_HINT)
+            ->call('save')
+            ->assertHasFormErrors(['character_id'])
+            ->errors();
+
+        expect($errors->first('data.character_id'))
+            ->toBe('O personagem deste canal foi excluído — restaure-o em Personagens, escolha outro ou selecione «Sem personagem».');
+    });
+
+    it('saves after picking another character', function (): void {
+        $channel = Channel::factory()->withCharacter()->create();
+        $channel->character->delete();
+        $other = Character::factory()->create();
+
+        Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->fillForm(['character_id' => $other->getKey()])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        expect($channel->refresh()->character_id)->toBe($other->getKey());
+    });
+
+    it('saves with «Sem personagem» when the character was deleted', function (): void {
+        $channel = Channel::factory()->withCharacter()->create();
+        $channel->character->delete();
+
+        Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->fillForm(['character_id' => null])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        expect($channel->refresh()->character_id)->toBeNull();
+    });
+
+    it('lists trashed voice and character labelled', function (): void {
+        $voice = Voice::factory()->create(['name' => 'Rachel']);
+        $character = Character::factory()->create(['name' => 'Max']);
+        $channel = Channel::factory()->for($voice)->withCharacter($character)->create();
+        $voice->delete();
+        $character->delete();
+
+        Livewire::test(ListChannels::class)
+            ->assertTableColumnStateSet('voice_name', 'Rachel (excluído)', $channel)
+            ->assertTableColumnStateSet('character_name', 'Max (excluído)', $channel);
+    });
+});
+
+it('bulk force deletes unreferenced channels and keeps referenced ones', function (): void {
+    $withTemplate = Channel::factory()->create();
+    Template::factory()->for($withTemplate)->create();
+    $unusedA = Channel::factory()->create();
+    $unusedB = Channel::factory()->create();
+    collect([$withTemplate, $unusedA, $unusedB])->each->delete();
+
+    Livewire::test(ListChannels::class)
+        ->filterTable('trashed', false)
+        ->selectTableRecords([$withTemplate->getKey(), $unusedA->getKey(), $unusedB->getKey()])
+        ->callAction(TestAction::make('forceDelete')->table()->bulk())
+        ->assertNotified('2 excluídos permanentemente; 1 mantido porque ainda está em uso (inclusive por registros excluídos).');
+
+    expect(Channel::withTrashed()->whereKey([$unusedA->getKey(), $unusedB->getKey()])->count())->toBe(0)
+        ->and(Channel::withTrashed()->find($withTemplate->getKey()))->not->toBeNull();
 });

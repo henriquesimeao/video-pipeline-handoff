@@ -52,6 +52,14 @@ final class ProviderPriceResource extends Resource
         return false;
     }
 
+    /**
+     * A price referenced by recorded costs can never be deleted (decision 40). The model enforces it too.
+     */
+    public static function canDelete(Model $record): bool
+    {
+        return $record instanceof ProviderPrice && ! $record->isInUse();
+    }
+
     public static function getPages(): array
     {
         return [

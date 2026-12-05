@@ -5,10 +5,12 @@ declare(strict_types=1);
 use App\Filament\Resources\Templates\Pages\CreateTemplate;
 use App\Filament\Resources\Templates\Pages\EditTemplate;
 use App\Filament\Resources\Templates\Pages\ListTemplates;
+use App\Filament\Resources\Templates\Schemas\TemplateForm;
 use App\Models\Channel;
 use App\Models\Template;
 use App\Models\User;
 use Filament\Actions\Testing\TestAction;
+use Filament\Forms\Components\Select;
 use Livewire\Livewire;
 
 beforeEach(function (): void {
@@ -187,6 +189,127 @@ describe('key uniqueness (decision 34)', function (): void {
             ->call('save')
             ->assertHasNoFormErrors();
     });
+
+    it('rejects changing the key to one held by a soft-deleted template on edit', function (): void {
+        Template::factory()->create(['key' => 'timeline'])->delete();
+        $template = Template::factory()->create(['key' => 'labeled_diagram']);
+
+        $errors = Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->fillForm(['key' => 'timeline'])
+            ->call('save')
+            ->assertHasFormErrors(['key'])
+            ->errors();
+
+        expect($errors->first('data.key'))
+            ->toBe('Já existe um template global excluído com esta chave — restaure-o na lista de excluídos.')
+            ->and($template->refresh()->key)->toBe('labeled_diagram');
+    });
+
+    it('rejects changing a channel template key to one held by a soft-deleted template of the channel', function (): void {
+        $channel = Channel::factory()->create();
+        Template::factory()->for($channel)->create(['key' => 'timeline'])->delete();
+        $template = Template::factory()->for($channel)->create(['key' => 'labeled_diagram']);
+
+        $errors = Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->fillForm(['key' => 'timeline'])
+            ->call('save')
+            ->assertHasFormErrors(['key'])
+            ->errors();
+
+        expect($errors->first('data.key'))
+            ->toBe('Este canal já tem um template excluído com esta chave — restaure-o na lista de excluídos.');
+    });
+
+    it('rejects switching to global when a soft-deleted global has the key', function (): void {
+        Template::factory()->create(['key' => 'timeline'])->delete();
+        $own = Template::factory()->for(Channel::factory())->create(['key' => 'timeline']);
+
+        $errors = Livewire::test(EditTemplate::class, ['record' => $own->getRouteKey()])
+            ->fillForm(['channel_id' => null])
+            ->call('save')
+            ->assertHasFormErrors(['key'])
+            ->errors();
+
+        expect($errors->first('data.key'))
+            ->toBe('Já existe um template global excluído com esta chave — restaure-o na lista de excluídos.')
+            ->and($own->refresh()->channel_id)->not->toBeNull();
+    });
+});
+
+describe('template whose channel was soft-deleted (decision 44)', function (): void {
+    it('shows the trashed channel labelled, with a hint, and refuses to save it', function (): void {
+        $channel = Channel::factory()->create(['name' => 'Old Channel']);
+        $template = Template::factory()->for($channel)->create(['key' => 'timeline']);
+        $channel->delete();
+        $otherTrashed = Channel::factory()->create();
+        $otherTrashed->delete();
+
+        $errors = Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->assertSchemaStateSet(['channel_id' => $channel->getKey()])
+            ->assertFormFieldExists('channel_id', fn (Select $field): bool => ($field->getOptions()[$channel->getKey()] ?? null) === 'Old Channel (excluído)'
+                && ! array_key_exists($otherTrashed->getKey(), $field->getOptions())
+                && $field->getHint() === TemplateForm::TRASHED_CHANNEL_HINT)
+            ->call('save')
+            ->assertHasFormErrors(['channel_id'])
+            ->errors();
+
+        expect($errors->first('data.channel_id'))
+            ->toBe('O canal deste template foi excluído — restaure-o ou mude o escopo para Global.');
+    });
+
+    it('saves after switching to global when no global has the key', function (): void {
+        $channel = Channel::factory()->create();
+        $template = Template::factory()->for($channel)->create(['key' => 'timeline']);
+        $channel->delete();
+
+        Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->fillForm(['channel_id' => null])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        expect($template->refresh()->channel_id)->toBeNull();
+    });
+
+    it('still applies decision 34 when switching to global', function (): void {
+        Template::factory()->create(['key' => 'timeline']);
+        $channel = Channel::factory()->create();
+        $template = Template::factory()->for($channel)->create(['key' => 'timeline']);
+        $channel->delete();
+
+        $errors = Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->fillForm(['channel_id' => null])
+            ->call('save')
+            ->assertHasFormErrors(['key'])
+            ->errors();
+
+        expect($errors->first('data.key'))->toBe('Já existe um template global com esta chave.')
+            ->and($template->refresh()->channel_id)->toBe($channel->getKey());
+    });
+
+    it('does not offer trashed channels on create', function (): void {
+        $trashed = Channel::factory()->create();
+        $trashed->delete();
+
+        expect(TemplateForm::channelOptions(null))->not->toHaveKey($trashed->getKey());
+
+        Livewire::test(CreateTemplate::class)
+            ->fillForm(validTemplateForm(['channel_id' => $trashed->getKey()]))
+            ->call('create')
+            ->assertHasFormErrors(['channel_id' => 'in']);
+    });
+});
+
+it('bulk force deletes templates', function (): void {
+    $templates = Template::factory()->count(2)->sequence(['key' => 'a_one'], ['key' => 'b_two'])->create();
+    $templates->each->delete();
+
+    Livewire::test(ListTemplates::class)
+        ->filterTable('trashed', false)
+        ->selectTableRecords($templates->modelKeys())
+        ->callAction(TestAction::make('forceDelete')->table()->bulk())
+        ->assertHasNoErrors();
+
+    expect(Template::withTrashed()->count())->toBe(0);
 });
 
 it('edits a template keeping "properties": {}', function (): void {

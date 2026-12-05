@@ -11,16 +11,27 @@ use Illuminate\Database\Eloquent\Model;
  */
 final class TrashedLabel
 {
+    public const string SUFFIX = ' (excluído)';
+
     public static function for(?Model $record, string $attribute): ?string
     {
         if ($record === null) {
             return null;
         }
 
-        $label = (string) $record->getAttribute($attribute);
+        return self::suffix($record, (string) $record->getAttribute($attribute));
+    }
 
-        return method_exists($record, 'trashed') && $record->trashed() === true
-            ? "{$label} (excluído)"
-            : $label;
+    /**
+     * Appends " (excluído)" to `$label` when `$record` is soft-deleted.
+     */
+    public static function suffix(Model $record, string $label): string
+    {
+        return self::isTrashed($record) ? $label.self::SUFFIX : $label;
+    }
+
+    public static function isTrashed(?Model $record): bool
+    {
+        return $record !== null && method_exists($record, 'trashed') && $record->trashed() === true;
     }
 }

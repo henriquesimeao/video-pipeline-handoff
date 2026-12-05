@@ -5,13 +5,13 @@ declare(strict_types=1);
 namespace App\Filament\Resources\Voices\Tables;
 
 use App\Filament\Actions\SafeForceDeleteAction;
+use App\Filament\Actions\SafeForceDeleteBulkAction;
 use App\Filament\Support\TrashedLabel;
 use App\Models\Voice;
 use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteAction;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
-use Filament\Actions\ForceDeleteBulkAction;
 use Filament\Actions\RestoreAction;
 use Filament\Actions\RestoreBulkAction;
 use Filament\Tables\Columns\TextColumn;
@@ -64,7 +64,7 @@ final class VoicesTable
                 BulkActionGroup::make([
                     DeleteBulkAction::make(),
                     RestoreBulkAction::make(),
-                    ForceDeleteBulkAction::make(),
+                    SafeForceDeleteBulkAction::make(),
                 ]),
             ]);
     }

@@ -57,6 +57,13 @@ final class ProviderPrice extends Model
         self::updating(static function (self $price): never {
             throw ImmutableRecordException::cannotUpdate($price);
         });
+
+        // Unused prices may be deleted (e.g. a typo); once a cost references a price it is kept forever (decision 40).
+        self::deleting(static function (self $price): void {
+            if ($price->isInUse()) {
+                throw ImmutableRecordException::cannotDelete($price);
+            }
+        });
     }
 
     /**

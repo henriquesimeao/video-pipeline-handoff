@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use App\Domain\Costs\PriceUsage;
+use App\Exceptions\ImmutableRecordException;
 use App\Filament\Resources\ProviderPrices\Pages\CreateProviderPrice;
 use App\Filament\Resources\ProviderPrices\Pages\ListProviderPrices;
 use App\Filament\Resources\ProviderPrices\ProviderPriceResource;
@@ -195,5 +196,31 @@ describe('delete', function (): void {
 
     it('reports prices as unused by default', function (): void {
         expect(ProviderPrice::factory()->create()->isInUse())->toBeFalse();
+    });
+
+    it('refuses to delete a price in use at resource level', function (): void {
+        $used = ProviderPrice::factory()->create();
+        $unused = ProviderPrice::factory()->create();
+        pricesInUse($used);
+
+        expect(ProviderPriceResource::canDelete($used))->toBeFalse()
+            ->and(ProviderPriceResource::canDelete($unused))->toBeTrue();
+    });
+
+    it('refuses to delete a price in use at model level', function (): void {
+        $used = ProviderPrice::factory()->create();
+        pricesInUse($used);
+
+        expect(fn () => $used->delete())->toThrow(ImmutableRecordException::class);
+        expect(ProviderPrice::query()->find($used->getKey()))->not->toBeNull();
+    });
+
+    it('still deletes an unused price at model level', function (): void {
+        $unused = ProviderPrice::factory()->create();
+        pricesInUse(ProviderPrice::factory()->create());
+
+        $unused->delete();
+
+        expect(ProviderPrice::query()->find($unused->getKey()))->toBeNull();
     });
 });
