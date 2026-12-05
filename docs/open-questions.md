@@ -142,7 +142,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 ### Fase 2 — áudio e legendas
 > Decidida em 05/12/2026 (decisões 49–60).
 - [x] Fuso de `provider_prices.valid_from` → São Paulo (decisão 58).
-- [ ] Ao criar o `cost_ledger`: `PriceUsage` passa a consultá-lo e o model `ProviderPrice` ganha guarda de `deleting` para preço em uso (decisão 40). Entra nas tarefas da Fase 2.
+- [x] `PriceUsage` consulta o `cost_ledger` (T07).
 - [ ] Cadastrar a voz real da ElevenLabs (o `DemoSeeder` usa `demo-voice-id` como placeholder) e pôr `ELEVENLABS_API_KEY` no `.env` (o dono faz; nunca no chat).
 - [x] Modelo da ElevenLabs → teste comparativo com a voz real (decisão 50); formato WAV/PCM 44,1 kHz (decisão 53).
 - [x] `previous_text`/`next_text` → sim, e `previous_request_ids` quando suportado (decisão 51).
