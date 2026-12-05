@@ -149,6 +149,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [x] `previous_text`/`next_text` → sim, e `previous_request_ids` quando suportado (decisão 51).
 - [x] Campo `delivery` → audio tags quando suportado (decisão 52).
 - [x] Legendas → SRT/VTT + tempos por palavra; queimar no longo é opção do canal (decisão 54).
+- [ ] Remover a opção «Queimar legendas no vídeo longo» do formulário do canal e `burnCaptionsLong` de `ChannelAudioStyle` (decisão 82) — depois que a T09b for integrada.
 - [x] Custo da assinatura → preço efetivo por caractere; cota mensal pausa e pede aprovação (decisões 57 e 60).
 
 ### Fase 3 — visuais e render
