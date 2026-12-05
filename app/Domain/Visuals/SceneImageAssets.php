@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Visuals;
 
+use App\Domain\Visuals\Gemini\GeminiUsage;
 use App\Domain\Visuals\Gemini\GeneratedImage;
 use App\Enums\AssetType;
 use App\Models\Asset;
@@ -23,8 +24,11 @@ use RuntimeException;
  * replaced when a scene is redone; a file is deleted only when no asset row references it any more.
  *
  * Meta: `prompt` (final text sent), `model`, `aspect_ratio`, `image_size`, `width`, `height`, `mime_type`,
- * `source_type` (`ai_image`, `ai_video`, `stock`), `reused_from_asset_id` (nullable), `cost_ledger_id` (the
- * `cost_ledger` row of this generation; null for a reused asset, or while the cost could not be recorded).
+ * `source_type` (`ai_image`, `ai_video`, `stock`), `reused_from_asset_id` (nullable), `cost_ledger_ids` (the
+ * `cost_ledger` rows of this generation, up to three by token price — decision 88; empty for a reused asset, or
+ * while the cost could not be recorded) and `usage` (the parsed tokens, {@see GeminiUsage::toArray()}, with
+ * `estimated`; null for a reused asset). Assets created before decision 88 have a single `cost_ledger_id` instead;
+ * {@see ledgerIds()} reads both.
  *
  * The hash includes the channel id (decision 84), so reuse never crosses channels.
  *
@@ -142,29 +146,38 @@ final class SceneImageAssets
     {
         $meta = self::meta($source);
         $meta['reused_from_asset_id'] = self::rootId($source);
-        $meta['cost_ledger_id'] = null;
+        $meta['cost_ledger_ids'] = [];
+        $meta['usage'] = null;
+        unset($meta['cost_ledger_id']);
 
         return $this->attach($video, $step, $sceneKey, (string) $source->input_hash, $source->path, $source->checksum, $meta);
     }
 
     /**
-     * The `cost_ledger` row of the asset's own generation, when it exists (M3: the cost is per generation, not
-     * per step).
+     * The `cost_ledger` rows of the asset's own generation (M3: the cost is per generation, not per step):
+     * `meta.cost_ledger_ids`, plus the single `meta.cost_ledger_id` of assets created before decision 88.
+     *
+     * @return list<string>
      */
-    public static function ledgerId(Asset $asset): ?string
+    public static function ledgerIds(Asset $asset): array
     {
-        $id = self::meta($asset)['cost_ledger_id'] ?? null;
+        $meta = self::meta($asset);
+        $ids = is_array($meta['cost_ledger_ids'] ?? null) ? $meta['cost_ledger_ids'] : [];
+        $ids[] = $meta['cost_ledger_id'] ?? null;
 
-        return is_string($id) && $id !== '' ? $id : null;
+        return array_values(array_unique(array_filter($ids, static fn (mixed $id): bool => is_string($id) && $id !== '')));
     }
 
     /**
-     * Stores the id of the `cost_ledger` row of the asset's generation in its meta.
+     * Stores the ids of the `cost_ledger` rows of the asset's generation in its meta.
+     *
+     * @param  list<string>  $ledgerIds
      */
-    public function linkLedger(Asset $asset, string $ledgerId): void
+    public function linkLedger(Asset $asset, array $ledgerIds): void
     {
         $meta = self::meta($asset);
-        $meta['cost_ledger_id'] = $ledgerId;
+        $meta['cost_ledger_ids'] = $ledgerIds;
+        unset($meta['cost_ledger_id']);
 
         $asset->forceFill(['meta' => $meta])->save();
     }

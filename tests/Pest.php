@@ -22,6 +22,12 @@ use Tests\TestCase;
 pest()->extend(TestCase::class)
     ->in('Feature');
 
+// Image tests use a fixed thinking estimate and no thinking level, independent of the tuned production values (decisions 88, 94).
+pest()->beforeEach(function (): void {
+    config()->set('pipeline.visuals.estimated_thought_tokens', 900);
+    config()->set('pipeline.visuals.thinking_level', null);
+})->in('Feature/Visuals');
+
 /*
 |--------------------------------------------------------------------------
 | Expectations

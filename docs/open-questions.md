@@ -161,6 +161,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [x] Imagem IA → Gemini (72); thumbnail → arte IA + template (73); trilha → ElevenLabs Music (74); codificação (75).
 - [ ] Tempo real de render de um vídeo de 30 min no Mac (nenhum benchmark público): medir no teste lado a lado.
 - [ ] Upload em 4K para ganhar codec melhor no YouTube: não confirmado pelo Google; testar A/B se interessar.
+- [ ] Cenas 3D com three.js (pedido do dono em 05/12/2026): depois do primeiro vídeo completo, testar um template HyperFrames simples com three.js (WebGL por software no container, animação comandada pela timeline do GSAP) e medir o tempo de render de 10 s; decidir com esse número se vira um tipo de cena. O Remotion tem `@remotion/three` (comparação da T16 continua justa).
 - [x] SEO → usar o do roteiro + capítulos automáticos (decisão 69).
 
 ### Fase 4 — personagem

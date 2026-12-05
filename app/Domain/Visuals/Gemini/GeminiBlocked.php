@@ -7,6 +7,9 @@ namespace App\Domain\Visuals\Gemini;
 /**
  * A 200 answer without an image but with text: the model refused (safety or policy). The refusal text is in
  * `refusal` (and in the message). Not retryable: the same prompt gets the same answer; change the prompt.
+ *
+ * `usage` holds the tokens the answer reported, when it had a `usage` object: a refusal that reports output or
+ * thinking tokens was billed and is recorded (decision 88); without `usage` nothing is recorded.
  */
 final class GeminiBlocked extends GeminiException
 {

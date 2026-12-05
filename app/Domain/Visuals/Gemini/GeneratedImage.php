@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Domain\Visuals\Gemini;
 
 /**
- * An image returned by Gemini: the decoded bytes, their MIME type and the dimensions read from the PNG/JPEG header.
+ * An image returned by Gemini: the decoded bytes, their MIME type, the dimensions read from the PNG/JPEG header and
+ * the tokens billed for it (`usage`: from the response's `usage`, or the estimate of one image when the response
+ * had none — then `usage->estimated` is true; decision 88).
  *
  * `responseShape` lists which parts of the response were present (e.g. `output_image.data`,
- * `steps[model_output].content[image]`), for the spike: the response format is only partly documented.
+ * `steps[model_output].content[image]`, `usage`), for the spike: the response format is only partly documented.
  */
 final readonly class GeneratedImage
 {
@@ -27,6 +29,7 @@ final readonly class GeneratedImage
         public string $mimeType,
         public int $width,
         public int $height,
+        public GeminiUsage $usage,
         public array $responseShape = [],
     ) {}
 
@@ -39,7 +42,7 @@ final readonly class GeneratedImage
      *
      * @throws GeminiInvalidResponse when the bytes are not a usable PNG/JPEG
      */
-    public static function fromBytes(string $bytes, array $responseShape = []): self
+    public static function fromBytes(string $bytes, GeminiUsage $usage, array $responseShape = []): self
     {
         $info = $bytes === '' ? false : @getimagesizefromstring($bytes);
 
@@ -58,7 +61,7 @@ final readonly class GeneratedImage
 
         unset($decoded);
 
-        return new self($bytes, $info['mime'], $info[0], $info[1], $responseShape);
+        return new self($bytes, $info['mime'], $info[0], $info[1], $usage, $responseShape);
     }
 
     /**
