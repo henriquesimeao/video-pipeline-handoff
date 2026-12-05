@@ -39,7 +39,7 @@ it('seeds templates and prices but no user or demo data outside local, and is id
         'characters' => 0,
         'channels' => 0,
         'templates' => 2,
-        'provider_prices' => 7,
+        'provider_prices' => 10,
     ])->and(domainRowCounts())->toBe($afterFirstRun);
 });
 
@@ -98,6 +98,9 @@ it('seeds the reference prices valid from 2026-12-05', function (): void {
         ['anthropic', 'claude-opus-5-5-input', '1M tokens', '4.000000', '2026-12-05'],
         ['anthropic', 'claude-opus-5-5-output', '1M tokens', '20.000000', '2026-12-05'],
         ['google', 'gemini-nano-banana-2.1-1k', 'image', '0.033600', '2026-12-05'],
+        ['google', 'gemini-nano-banana-2.1-input', '1M tokens', '1.500000', '2026-12-05'],
+        ['google', 'gemini-nano-banana-2.1-output-image', '1M tokens', '30.000000', '2026-12-05'],
+        ['google', 'gemini-nano-banana-2.1-output-text', '1M tokens', '7.500000', '2026-12-05'],
         ['elevenlabs', 'music-credit', '1k credits', '0.165000', '2026-12-05'],
         ['elevenlabs', 'tts-credit', '1k credits', '0.165000', '2026-12-05'],
         ['elevenlabs', 'tts-pro-credit', '1k chars', '0.165000', '2026-12-05'],
@@ -131,7 +134,7 @@ it('seeds the demo channel of the contract example in local, once', function ():
         'characters' => 1,
         'channels' => 1,
         'templates' => 2,
-        'provider_prices' => 7,
+        'provider_prices' => 10,
     ])->and(domainRowCounts())->toBe($afterFirstRun)
         ->and($channel->getKey())->toBe($example['channel_id'])
         ->and($channel->language)->toBe($example['language'])

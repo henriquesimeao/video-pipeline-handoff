@@ -4,10 +4,11 @@ declare(strict_types=1);
 
 namespace App\Console\Commands;
 
-use App\Domain\Costs\CostEstimator;
+use App\Domain\Visuals\Gemini\GeminiBlocked;
 use App\Domain\Visuals\Gemini\GeminiException;
 use App\Domain\Visuals\Gemini\GeminiImageClient;
-use App\Domain\Visuals\SceneImageGenerator;
+use App\Domain\Visuals\Gemini\GeminiUsage;
+use App\Domain\Visuals\ImageCost;
 use App\Exceptions\MissingPriceException;
 use Carbon\CarbonImmutable;
 use Illuminate\Console\Command;
@@ -18,15 +19,23 @@ use InvalidArgumentException;
  * Gemini image spike (decision 72): generates one image from a prompt exactly as given (no channel style), to check
  * the API shape, the aspect ratios (`9:16` is not in the docs) and the quality.
  *
- * Shows the estimated cost (price `google` / `<model>-<size>` per image), asks for confirmation unless `--force`,
- * saves the image under `spikes/images/<YYYYmmdd-His>/` on disk `local` (display timezone), and prints which parts of
- * the response were present, the image size and a `docker compose cp` line. Writes no `cost_ledger` row.
+ * Shows the estimated cost by tokens (decision 88: image / thinking / input, prices `google` /
+ * `<model>-output-image`, `-output-text`, `-input`), asks for confirmation unless `--force`, saves the image under
+ * `spikes/images/<YYYYmmdd-His>/` on disk `local` (display timezone), and prints which parts of the response were
+ * present, the `usage` fields and the parsed tokens, the real cost (computed, not recorded), the image size and a
+ * `docker compose cp` line. Writes no `cost_ledger` row.
  */
 final class ImageSpikeCommand extends Command
 {
     private const string DISK = 'local';
 
     public const string CONFIRMATION = 'Gerar a imagem agora? Isso é cobrado pela Google.';
+
+    private const array PART_LABELS = [
+        ImageCost::PART_IMAGE => 'imagem',
+        ImageCost::PART_TEXT => 'raciocínio + texto',
+        ImageCost::PART_INPUT => 'entrada',
+    ];
 
     /** @var string */
     protected $signature = 'pipeline:image-spike
@@ -38,7 +47,7 @@ final class ImageSpikeCommand extends Command
     /** @var string */
     protected $description = 'Gera uma imagem de teste com a Gemini (decisão 72); é cobrada';
 
-    public function handle(GeminiImageClient $client, CostEstimator $estimator): int
+    public function handle(GeminiImageClient $client, ImageCost $cost): int
     {
         if (! $client->hasApiKey()) {
             $this->error('GEMINI_API_KEY não está configurada no .env; nada foi enviado à Gemini.');
@@ -68,9 +77,8 @@ final class ImageSpikeCommand extends Command
             return self::FAILURE;
         }
 
-        $sku = strtolower($client->model.'-'.$size);
         $this->info(sprintf('Modelo %s, proporção %s, tamanho %s.', $client->model, $aspect, $size));
-        $this->info('Custo estimado: '.$this->estimate($estimator, $sku).'.');
+        $this->showCost('Custo estimado', $cost, $client->model, GeminiUsage::estimate($size));
 
         if (! $this->option('force') && ! $this->confirm(self::CONFIRMATION, false)) {
             $this->info('Cancelado: nenhuma imagem foi gerada.');
@@ -84,6 +92,12 @@ final class ImageSpikeCommand extends Command
             $image = $client->generate($prompt, $aspect, $size);
         } catch (GeminiException $exception) {
             $this->error('Falha ao gerar a imagem: '.$exception->getMessage());
+
+            if ($exception->usage !== null) {
+                $this->showUsage($exception->usage);
+                $billed = ! $exception instanceof GeminiBlocked || $exception->usage->hasOutputTokens();
+                $this->showCost($billed ? 'Custo real (calculado, não registrado)' : 'Custo (não cobrado)', $cost, $client->model, $exception->usage);
+            }
 
             return self::FAILURE;
         }
@@ -100,6 +114,8 @@ final class ImageSpikeCommand extends Command
         }
 
         $this->info('Campos presentes na resposta: '.($image->responseShape === [] ? '—' : implode(', ', $image->responseShape)).'.');
+        $this->showUsage($image->usage);
+        $this->showCost('Custo real (calculado, não registrado)', $cost, $client->model, $image->usage);
         $this->info(sprintf(
             'Imagem: %d×%d, %s, %s KB, gerada em %s s.',
             $image->width,
@@ -114,18 +130,40 @@ final class ImageSpikeCommand extends Command
         return self::SUCCESS;
     }
 
-    private function estimate(CostEstimator $estimator, string $sku): string
+    private function showUsage(GeminiUsage $usage): void
+    {
+        $this->info('Campos de usage: '.($usage->rawShape === [] ? '— (resposta sem usage)' : implode(', ', $usage->rawShape)).'.');
+        $this->info(sprintf(
+            'Tokens: entrada %d, imagem %d, texto + raciocínio %d (raciocínio %d)%s.',
+            $usage->inputTokens,
+            $usage->imageOutputTokens,
+            $usage->textOutputTokens,
+            $usage->thoughtTokens,
+            $usage->estimated ? ', estimado' : '',
+        ));
+    }
+
+    private function showCost(string $label, ImageCost $cost, string $model, GeminiUsage $usage): void
     {
         try {
-            $price = $estimator->priceFor(SceneImageGenerator::PROVIDER, $sku);
-            $cost = $estimator->estimate(SceneImageGenerator::PROVIDER, $sku, 1, expectedBase: SceneImageGenerator::UNIT_BASE);
+            $parts = $cost->breakdown($model, $usage);
+        } catch (MissingPriceException $exception) {
+            $this->info("{$label}: indisponível — sem preço vigente ".ImageCost::PROVIDER."/{$exception->sku} em Preços.");
 
-            return "US$ {$cost} (preço {$price->unit_price_usd} por {$price->unit_type})";
-        } catch (MissingPriceException) {
-            return 'indisponível — sem preço vigente '.SceneImageGenerator::PROVIDER."/{$sku} em Preços";
+            return;
         } catch (InvalidArgumentException) {
-            return 'indisponível — o preço vigente '.SceneImageGenerator::PROVIDER."/{$sku} não é por imagem";
+            $this->info("{$label}: indisponível — os preços vigentes ".ImageCost::PROVIDER.'/'.strtolower($model).'-* devem ser por tokens.');
+
+            return;
         }
+
+        $total = $cost->costOf($model, $usage);
+        $details = array_map(
+            fn (array $part): string => sprintf('%s %d tokens = US$ %s', self::PART_LABELS[$part['part']] ?? $part['part'], $part['tokens'], $part['cost_usd']),
+            $parts,
+        );
+
+        $this->info(sprintf('%s: US$ %s (%s).', $label, $total, $details === [] ? 'sem tokens' : implode('; ', $details)));
     }
 
     private function displayTimezone(): string

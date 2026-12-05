@@ -123,7 +123,7 @@ describe('H1 — one paid call per step', function (): void {
         expect(VisualFakes::requests())->toHaveCount(1)
             ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done)
             ->and($step->attempts)->toBe(1)
-            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(1);
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(3);
 
         // When it wakes up the step is done: it ends without calling.
         t12bRun($step, 2)->assertNotReleased();
@@ -244,7 +244,7 @@ describe('H1 — one paid call per step', function (): void {
 });
 
 describe('M1 — paid but unreadable answers', function (): void {
-    it('records an unreadable 200 as one image, retries once, and stores the next image with its own ledger row', function (): void {
+    it('records an unreadable 200 as one image, retries once, and stores the next image with its own ledger rows', function (): void {
         $video = t12bStartedVideo();
         $step = t12bStep($video, 's003');
         VisualFakes::fakeApi(fn (Request $request, int $number): mixed => $number === 1
@@ -253,19 +253,23 @@ describe('M1 — paid but unreadable answers', function (): void {
 
         t12bRun($step)->assertReleased(delay: 10);
 
-        $first = CostLedger::query()->where('pipeline_step_id', $step->getKey())->sole();
+        // No usage in the unreadable answer: the estimate of one image, in three rows (decision 88).
+        $first = CostLedger::query()->where('pipeline_step_id', $step->getKey())->get();
         expect($step->refresh()->status)->toBe(PipelineStepStatus::Pending)
             ->and($step->error)->toStartWith('Tentativa 1 falhou; nova tentativa em 10 s. Detalhe: Gemini (invalid_response)')
-            ->and($first->cost_usd)->toBe('0.0336')
+            ->and($first)->toHaveCount(3)
+            ->and(bcadd(bcadd($first[0]->cost_usd, $first[1]->cost_usd, 4), $first[2]->cost_usd, 4))->toBe(VisualFakes::ESTIMATE_1K)
             ->and(Asset::query()->count())->toBe(0);
 
         t12bRun($step, 2)->assertNotReleased();
 
         $ledger = CostLedger::query()->where('pipeline_step_id', $step->getKey())->get();
+        $ownIds = t12bAsset($video, 's003')->meta['cost_ledger_ids'];
         expect($step->refresh()->status)->toBe(PipelineStepStatus::Done)
-            ->and($ledger)->toHaveCount(2)
-            ->and(t12bAsset($video, 's003')->meta['cost_ledger_id'])->not->toBe($first->getKey())
-            ->and($ledger->pluck('id')->all())->toContain(t12bAsset($video, 's003')->meta['cost_ledger_id']);
+            ->and($ledger)->toHaveCount(6)
+            ->and($ownIds)->toHaveCount(3)
+            ->and(array_intersect($ownIds, $first->pluck('id')->all()))->toBe([])
+            ->and(array_diff($ownIds, $ledger->pluck('id')->all()))->toBe([]);
     });
 
     it('fails the step on the second unreadable answer, with both answers recorded', function (): void {
@@ -279,7 +283,7 @@ describe('M1 — paid but unreadable answers', function (): void {
         expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
             ->and($step->error)->toStartWith('A Gemini respondeu, mas a imagem não pôde ser usada (2 tentativa(s));')
             ->and(VisualFakes::requests())->toHaveCount(2)
-            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(2)
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(6)
             ->and(Asset::query()->count())->toBe(0);
     });
 
@@ -291,7 +295,7 @@ describe('M1 — paid but unreadable answers', function (): void {
         t12bRun($step)->assertReleased(delay: 10);
 
         expect($step->refresh()->error)->toContain('the image is 32×32 px, not 16:9')
-            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(1);
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(3);
     });
 
     it('only logs when the cost of an unreadable answer cannot be recorded', function (): void {
@@ -347,13 +351,13 @@ describe('M2 — the redo intent survives', function (): void {
             ->and($new->getKey())->not->toBe($old->getKey())
             ->and($new->path)->not->toBe($old->path)
             ->and(SceneImageMarkers::hasRedo((string) $step->getKey()))->toBeFalse()
-            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(2);
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(6);
     });
 
     it('generates again after a redo paused by the budget, once approved and resumed', function (): void {
         VisualFakes::fakeApi();
-        // The three images fit (0.1008); a fourth does not.
-        $video = VisualFakes::video(VisualFakes::revision(['budget_long_usd' => '0.11']));
+        // The three images fit (3 × 0.0406 = 0.1218); a fourth does not.
+        $video = VisualFakes::video(VisualFakes::revision(['budget_long_usd' => '0.13']));
         t12bVisuals()->start($video);
         $step = t12bStep($video, 's003');
         $old = t12bAsset($video, 's003');
@@ -364,7 +368,7 @@ describe('M2 — the redo intent survives', function (): void {
             ->and($video->refresh()->status)->toBe(VideoStatus::PausedBudget)
             ->and(VisualFakes::requests())->toHaveCount(3);
 
-        app(VideoBudget::class)->approve($video, '0.14', User::factory()->create(), $step);
+        app(VideoBudget::class)->approve($video, '0.17', User::factory()->create(), $step);
         t12bVisuals()->resume($video);
 
         expect(VisualFakes::requests())->toHaveCount(4)
@@ -374,13 +378,13 @@ describe('M2 — the redo intent survives', function (): void {
 });
 
 describe('M3 — cost per generation', function (): void {
-    it('records the cost of a redo whose cost failed, although the step has a ledger row of its first generation', function (): void {
+    it('records the cost of a redo whose cost failed, although the step has ledger rows of its first generation', function (): void {
         // Calls 1–3: the first images. Call 4 (the redo): a price per second takes over while the call is in flight,
         // so the image cannot be recorded afterwards.
         VisualFakes::fakeApi(function (Request $request, int $number): mixed {
             if ($number === 4) {
                 ProviderPrice::factory()->create([
-                    'provider' => 'google', 'sku' => 'gemini-nano-banana-2.1-1k', 'unit_type' => 'second',
+                    'provider' => 'google', 'sku' => 'gemini-nano-banana-2.1-output-image', 'unit_type' => 'second',
                     'unit_price_usd' => '0.010000', 'valid_from' => now()->toDateString(),
                 ]);
             }
@@ -390,34 +394,41 @@ describe('M3 — cost per generation', function (): void {
         $video = VisualFakes::video();
         t12bVisuals()->start($video);
         $step = t12bStep($video, 's003');
-        $firstLedger = CostLedger::query()->where('pipeline_step_id', $step->getKey())->sole();
+        $firstLedger = CostLedger::query()->where('pipeline_step_id', $step->getKey())->pluck('id')->all();
 
         t12bVisuals()->redo($step);
 
         $asset = t12bAsset($video, 's003');
-        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+        expect($firstLedger)->toHaveCount(3)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
             ->and($step->error)->toStartWith('A imagem foi gerada e guardada, mas o custo não foi registrado.')
-            ->and($asset->meta['cost_ledger_id'])->toBeNull();
+            ->and($step->error)->toContain('devem ser por tokens')
+            ->and($asset->meta['cost_ledger_ids'])->toBe([])
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(3);
 
         ProviderPrice::query()->where('unit_type', 'second')->get()->each(fn (ProviderPrice $price): ?bool => $price->delete());
         t12bVisuals()->retry($step);
 
         $ledger = CostLedger::query()->where('pipeline_step_id', $step->getKey())->get();
+        $ownIds = $asset->refresh()->meta['cost_ledger_ids'];
         expect(VisualFakes::requests())->toHaveCount(4)
             ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done)
-            ->and($ledger)->toHaveCount(2)
-            ->and($asset->refresh()->meta['cost_ledger_id'])->not->toBe($firstLedger->getKey())
-            ->and($ledger->pluck('id')->all())->toContain($asset->meta['cost_ledger_id']);
+            ->and($ledger)->toHaveCount(6)
+            ->and($ownIds)->toHaveCount(3)
+            ->and(array_intersect($ownIds, $firstLedger))->toBe([])
+            ->and(array_diff($ownIds, $ledger->pluck('id')->all()))->toBe([]);
     });
 
-    it('stores no ledger id on a reused asset', function (): void {
+    it('stores no ledger ids nor usage on a reused asset', function (): void {
         VisualFakes::fakeApi();
         $revision = VisualFakes::revision();
         t12bVisuals()->start(VisualFakes::video($revision));
         $second = VisualFakes::video($revision);
         t12bVisuals()->start($second);
 
-        expect(t12bAsset($second, 's003')->meta['cost_ledger_id'])->toBeNull()
+        expect(t12bAsset($second, 's003')->meta['cost_ledger_ids'])->toBe([])
+            ->and(t12bAsset($second, 's003')->meta['usage'])->toBeNull()
+            ->and(t12bAsset($second, 's003')->meta)->not->toHaveKey('cost_ledger_id')
             ->and(t12bAsset($second, 's003')->meta['reused_from_asset_id'])->not->toBeNull();
     });
 });
@@ -489,21 +500,19 @@ describe('L4, L5, L6', function (): void {
         $step = t12bStep($video, 's003');
         $step->forceFill(['status' => PipelineStepStatus::Failed])->save();
         SceneImageMarkers::clearQueued((string) $step->getKey());
-        VisualFakes::price(now()->toDateString(), '0.050000');
+        VisualFakes::prices(now()->toDateString(), '60.000000');
 
         t12bVisuals()->retry($step);
 
-        expect($step->refresh()->estimated_cost_usd)->toBe('0.0500');
+        // 1120 × 60/1M + 900 × 7.5/1M + 100 × 1.5/1M = 0.0672 + 0.0068 + 0.0002.
+        expect($step->refresh()->estimated_cost_usd)->toBe('0.0742');
     });
 
     it('sends the model of the prompt, not the client default', function (): void {
         VisualFakes::fakeApi();
         app()->instance(GeminiImageClient::class, new GeminiImageClient(app(HttpFactory::class)));
         config()->set('pipeline.visuals.model', 'gemini-custom-model');
-        ProviderPrice::factory()->create([
-            'provider' => 'google', 'sku' => 'gemini-custom-model-1k', 'unit_type' => 'image',
-            'unit_price_usd' => '0.040000', 'valid_from' => '2026-12-01',
-        ]);
+        VisualFakes::prices(model: 'gemini-custom-model');
 
         t12bVisuals()->start(VisualFakes::video());
 
@@ -527,6 +536,6 @@ describe('decision 84 — reuse only within the channel', function (): void {
             ->and(t12bAsset($other, 's003')->input_hash)->not->toBe(t12bAsset($first, 's003')->input_hash)
             ->and(t12bAsset($other, 's003')->meta['prompt'])->toBe(t12bAsset($first, 's003')->meta['prompt'])
             ->and(t12bAsset($other, 's003')->meta['reused_from_asset_id'])->toBeNull()
-            ->and(CostLedger::query()->where('video_id', $other->getKey())->count())->toBe(3);
+            ->and(CostLedger::query()->where('video_id', $other->getKey())->count())->toBe(9);
     });
 });

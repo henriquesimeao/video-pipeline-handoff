@@ -26,7 +26,11 @@ it('builds the ai_image prompt with the default illustration style and the fixed
         ->and($prompt->aspectRatio)->toBe('16:9')
         ->and($prompt->size)->toBe('1K')
         ->and($prompt->model)->toBe('gemini-nano-banana-2.1')
-        ->and($prompt->sku())->toBe('gemini-nano-banana-2.1-1k');
+        ->and($prompt->skus())->toBe([
+            'output_image' => 'gemini-nano-banana-2.1-output-image',
+            'output_text' => 'gemini-nano-banana-2.1-output-text',
+            'input' => 'gemini-nano-banana-2.1-input',
+        ]);
 });
 
 it('builds ai_video like ai_image (an animated image in the MVP, decision 77)', function (): void {
@@ -104,7 +108,7 @@ it('changes the input hash with the prompt, aspect ratio and scene, not otherwis
     $large = ScenePromptBuilder::for(sceneWith(['type' => 'ai_image', 'prompt' => 'A brake']), $channel);
 
     expect($large->inputHash())->not->toBe($base->inputHash())
-        ->and($large->sku())->toBe('gemini-nano-banana-2.1-2k');
+        ->and($large->size)->toBe('2K');
 });
 
 it('changes the input hash with the channel, even with the same prompt text (decision 84)', function (): void {

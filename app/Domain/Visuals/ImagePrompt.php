@@ -44,10 +44,12 @@ final readonly class ImagePrompt
     }
 
     /**
-     * Price sku of this image: `<model>-<size>` in lowercase, e.g. `gemini-nano-banana-2.1-1k`.
+     * Price skus of this image by tokens (decision 88), see {@see ImageCost::skus()}.
+     *
+     * @return array{output_image: string, output_text: string, input: string}
      */
-    public function sku(): string
+    public function skus(): array
     {
-        return strtolower($this->model.'-'.$this->size);
+        return ImageCost::skus($this->model);
     }
 }

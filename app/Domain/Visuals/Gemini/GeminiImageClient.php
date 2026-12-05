@@ -23,6 +23,10 @@ use Illuminate\Support\Facades\Log;
  * No image but some text → {@see GeminiBlocked} with that text as the refusal reason (the response shape is logged,
  * never the key). A 2xx answer that cannot be used → {@see GeminiInvalidResponse}.
  *
+ * The response's `usage` (decision 88) is parsed into a {@see GeminiUsage}: on the image, and on the refusal and
+ * unusable-answer exceptions (`usage`, null when the answer had none). An image without `usage` carries the
+ * estimate of one image of the requested size.
+ *
  * The body cap ({@see MAX_RESPONSE_BYTES}) is checked once the body is read; the HTTP timeout bounds the download.
  */
 final class GeminiImageClient
@@ -117,10 +121,11 @@ final class GeminiImageClient
             throw GeminiInvalidResponse::because(sprintf('the response has %d bytes; the maximum is %d.', $length, self::MAX_RESPONSE_BYTES));
         }
 
-        $image = $this->parse($response->json());
+        $image = $this->parse($response->json(), $size);
 
         if (! $image->matchesAspectRatio($aspectRatio, self::ASPECT_TOLERANCE)) {
-            throw GeminiInvalidResponse::because(sprintf('the image is %d×%d px, not %s.', $image->width, $image->height, $aspectRatio));
+            throw GeminiInvalidResponse::because(sprintf('the image is %d×%d px, not %s.', $image->width, $image->height, $aspectRatio))
+                ->withUsage($image->usage->isFromResponse() ? $image->usage : null);
         }
 
         return $image;
@@ -157,9 +162,11 @@ final class GeminiImageClient
     }
 
     /**
+     * @param  string  $size  requested size, for the token estimate when the response has no usable `usage`
+     *
      * @throws GeminiException
      */
-    private function parse(mixed $data): GeneratedImage
+    private function parse(mixed $data, string $size): GeneratedImage
     {
         if (! is_array($data)) {
             throw GeminiInvalidResponse::because('the response is not a JSON object.');
@@ -206,25 +213,37 @@ final class GeminiImageClient
             }
         }
 
+        $usage = GeminiUsage::fromResponse($data['usage'] ?? null, $size, count($images), $texts !== []);
+        if ($usage !== null) {
+            $shape[] = 'usage';
+        }
+
         $shape = array_values(array_unique($shape));
 
         if ($images === []) {
             if ($texts !== []) {
-                // Whether Google bills a text-only answer is not documented: no cost is recorded, the shape is logged.
-                Log::warning('Gemini answered without an image (treated as a refusal, no cost recorded).', ['response_shape' => $shape]);
+                // A refusal is recorded only when its usage reports output or thinking tokens (it was billed).
+                Log::warning('Gemini answered without an image (treated as a refusal).', [
+                    'response_shape' => $shape,
+                    'usage_shape' => $usage?->rawShape,
+                ]);
 
-                throw GeminiBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))));
+                throw GeminiBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))))->withUsage($usage);
             }
 
-            throw GeminiInvalidResponse::because('the response has no image and no text.');
+            throw GeminiInvalidResponse::because('the response has no image and no text.')->withUsage($usage);
         }
 
         $bytes = base64_decode($images[0], true);
         if ($bytes === false || $bytes === '') {
-            throw GeminiInvalidResponse::because('the image data is not valid base64.');
+            throw GeminiInvalidResponse::because('the image data is not valid base64.')->withUsage($usage);
         }
 
-        return GeneratedImage::fromBytes($bytes, $shape);
+        try {
+            return GeneratedImage::fromBytes($bytes, $usage ?? GeminiUsage::estimate($size), $shape);
+        } catch (GeminiInvalidResponse $exception) {
+            throw $exception->withUsage($usage);
+        }
     }
 
     /**

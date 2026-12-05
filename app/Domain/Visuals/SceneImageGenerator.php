@@ -5,12 +5,12 @@ declare(strict_types=1);
 namespace App\Domain\Visuals;
 
 use App\Domain\Audio\SceneAudioGenerator;
-use App\Domain\Costs\CostEstimator;
-use App\Domain\Costs\CostRecorder;
 use App\Domain\Costs\VideoBudget;
+use App\Domain\Visuals\Gemini\GeminiBlocked;
 use App\Domain\Visuals\Gemini\GeminiException;
 use App\Domain\Visuals\Gemini\GeminiImageClient;
 use App\Domain\Visuals\Gemini\GeminiInvalidResponse;
+use App\Domain\Visuals\Gemini\GeminiUsage;
 use App\Domain\Visuals\Gemini\GeneratedImage;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -44,13 +44,18 @@ use RuntimeException;
  *    pointing to the same file, no call, no cost, step `done`;
  * 5. budget gate ({@see VideoBudget::checkStep()}, the step counted once) → not allowed: step `paused`, video
  *    `paused_budget`, the same pt_BR reason as the audio steps (so «Aprovar novo teto» covers both);
- * 6. the Gemini call, then the file first, and `cost_ledger` row (1 image at the price of the prompt's sku) + asset
- *    (with the ledger id in `meta.cost_ledger_id`) + step `done` in one transaction. If recording the cost fails
- *    after the paid call, the file and asset are kept and the step is `failed`; «Tentar de novo» then records the
- *    cost of that generation without calling again;
- * 7. a 2xx answer whose image cannot be used ({@see GeminiInvalidResponse}) is treated as paid: one image is
- *    recorded (no asset), then the job retries once; the second such answer fails the step. A refusal (text only)
- *    records nothing (whether Google bills it is not documented).
+ * 6. the Gemini call, then the file first, and the `cost_ledger` rows (by tokens, decision 88: up to three rows,
+ *    see {@see ImageCost}; the response's `usage`, or the estimate of one image when it has none) + asset (with the
+ *    ledger ids in `meta.cost_ledger_ids` and the tokens in `meta.usage`) + step `done` in one transaction. If
+ *    recording the cost fails after the paid call, the file and asset are kept and the step is `failed`; «Tentar
+ *    de novo» then records the cost of that generation (from the asset's `meta.usage`) without calling again;
+ * 7. a 2xx answer whose image cannot be used ({@see GeminiInvalidResponse}) is treated as paid: its `usage` (or
+ *    the estimate of one image) is recorded (no asset), then the job retries once; the second such answer fails
+ *    the step. A refusal (text only) is recorded only when its `usage` reports output or thinking tokens (it was
+ *    billed); without `usage` nothing is recorded.
+ *
+ * A cost recorded from an estimate (no `usage` in the response) is marked `estimated` in the asset's `meta.usage`
+ * (`cost_ledger` has no column for it); for unusable answers, which have no asset, it is logged.
  *
  * Gemini failures are thrown to the job, which retries the retryable ones and otherwise calls {@see fail()}.
  *
@@ -60,11 +65,9 @@ use RuntimeException;
  */
 final readonly class SceneImageGenerator
 {
-    public const string PROVIDER = 'google';
+    public const string PROVIDER = ImageCost::PROVIDER;
 
-    public const string UNIT_BASE = 'image';
-
-    public const string OPERATION = 'image';
+    public const string OPERATION = ImageCost::OPERATION;
 
     /** Added to the queue's `retry_after` (and the job timeout) to call a `running` step stale. */
     public const int STALE_MARGIN_SECONDS = 30;
@@ -77,8 +80,7 @@ final readonly class SceneImageGenerator
 
     public function __construct(
         private GeminiImageClient $client,
-        private CostEstimator $estimator,
-        private CostRecorder $recorder,
+        private ImageCost $cost,
         private VideoBudget $budget,
         private SceneImageAssets $assets,
     ) {}
@@ -159,10 +161,16 @@ final readonly class SceneImageGenerator
         try {
             $image = $this->client->generate($prompt->text, $prompt->aspectRatio, $prompt->size, $prompt->model);
         } catch (GeminiInvalidResponse $exception) {
-            $this->recordUnreadable($script->channel, $video, $step, $prompt, $exception);
+            $this->recordAnswerWithoutImage($script->channel, $video, $step, $prompt, $exception, $exception->usage ?? GeminiUsage::estimate($prompt->size));
 
             if (SceneImageMarkers::addUnreadable($stepId) >= self::MAX_UNREADABLE_ANSWERS) {
                 throw $exception->withoutRetry();
+            }
+
+            throw $exception;
+        } catch (GeminiBlocked $exception) {
+            if ($exception->usage !== null && $exception->usage->hasOutputTokens()) {
+                $this->recordAnswerWithoutImage($script->channel, $video, $step, $prompt, $exception, $exception->usage);
             }
 
             throw $exception;
@@ -200,14 +208,14 @@ final readonly class SceneImageGenerator
     }
 
     /**
-     * Estimate in USD of one image at the prompt's sku (decision 72).
+     * Estimate in USD of one image of the prompt, by tokens (decision 88; see {@see ImageCost::estimate()}).
      *
      * @throws MissingPriceException
-     * @throws InvalidArgumentException when the price is not per image
+     * @throws InvalidArgumentException when a price is not per tokens
      */
     public function estimateFor(ImagePrompt $prompt): string
     {
-        return $this->estimator->estimate(self::PROVIDER, $prompt->sku(), 1, expectedBase: self::UNIT_BASE);
+        return $this->cost->estimate($prompt);
     }
 
     public static function missingPrice(string $sku): string
@@ -215,9 +223,24 @@ final readonly class SceneImageGenerator
         return sprintf('Sem preço vigente %s/%s: cadastre-o em Preços e use «Tentar de novo».', self::PROVIDER, $sku);
     }
 
-    public static function priceNotPerImage(string $sku): string
+    /**
+     * The token prices of the model are not usable (not per tokens, or the amount is out of range).
+     */
+    public static function priceNotPerToken(string $model): string
     {
-        return sprintf('O preço vigente %s/%s não é por imagem: cadastre um preço com unidade «image».', self::PROVIDER, $sku);
+        return sprintf(
+            'Os preços vigentes %s/%s (-input, -output-text e -output-image) devem ser por tokens: cadastre-os com unidade «1M tokens».',
+            self::PROVIDER,
+            strtolower($model),
+        );
+    }
+
+    /**
+     * pt_BR reason for a price failure: the missing sku, or the token prices of the model.
+     */
+    public static function priceProblem(ImagePrompt $prompt, MissingPriceException|InvalidArgumentException $exception): string
+    {
+        return $exception instanceof MissingPriceException ? self::missingPrice($exception->sku) : self::priceNotPerToken($prompt->model);
     }
 
     /**
@@ -298,22 +321,26 @@ final readonly class SceneImageGenerator
 
     /**
      * The video already has this scene's image (e.g. the cost could not be recorded after the call): the step is
-     * done, recording the cost first when this step generated that image and its own ledger row
-     * (`meta.cost_ledger_id`) does not exist — other rows of the step (an unusable answer, an earlier generation)
-     * do not count (M3).
+     * done, recording the cost first when this step generated that image and none of its own ledger rows
+     * (`meta.cost_ledger_ids`, or the older `meta.cost_ledger_id`) exists — other rows of the step (an unusable
+     * answer, an earlier generation) do not count (M3). The tokens come from the asset's `meta.usage` (the estimate
+     * of one image when it has none).
      */
     private function completeOwnAsset(Video $video, PipelineStep $step, Channel $channel, ImagePrompt $prompt, Asset $asset): bool
     {
+        $meta = SceneImageAssets::meta($asset);
         $generatedHere = $asset->pipeline_step_id === $step->getKey()
-            && (SceneImageAssets::meta($asset)['reused_from_asset_id'] ?? null) === null;
-        $ledgerId = SceneImageAssets::ledgerId($asset);
-        $recorded = $ledgerId !== null && CostLedger::query()->whereKey($ledgerId)->exists();
+            && ($meta['reused_from_asset_id'] ?? null) === null;
+        $ledgerIds = SceneImageAssets::ledgerIds($asset);
+        $recorded = $ledgerIds !== [] && CostLedger::query()->whereKey($ledgerIds)->exists();
+        $usage = GeminiUsage::fromArray($meta['usage'] ?? null) ?? GeminiUsage::estimate($prompt->size);
+        $model = is_string($meta['model'] ?? null) && $meta['model'] !== '' ? $meta['model'] : $prompt->model;
 
         try {
-            DB::transaction(function () use ($video, $step, $channel, $prompt, $asset, $generatedHere, $recorded): void {
+            DB::transaction(function () use ($video, $step, $channel, $asset, $generatedHere, $recorded, $usage, $model): void {
                 if ($generatedHere && ! $recorded) {
-                    $ledger = $this->recordCost($channel, $video, $step, $prompt);
-                    $this->assets->linkLedger($asset, (string) $ledger->getKey());
+                    $rows = $this->cost->record($model, $usage, $channel, $video, $step);
+                    $this->assets->linkLedger($asset, self::ids($rows));
                 }
 
                 $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
@@ -330,10 +357,8 @@ final readonly class SceneImageGenerator
     {
         try {
             return $this->estimateFor($prompt);
-        } catch (MissingPriceException) {
-            $this->fail($step, self::missingPrice($prompt->sku()));
-        } catch (InvalidArgumentException) {
-            $this->fail($step, self::priceNotPerImage($prompt->sku()));
+        } catch (MissingPriceException|InvalidArgumentException $exception) {
+            $this->fail($step, self::priceProblem($prompt, $exception));
         }
 
         return null;
@@ -372,12 +397,13 @@ final readonly class SceneImageGenerator
             'mime_type' => $image->mimeType,
             'source_type' => $prompt->sourceType,
             'reused_from_asset_id' => null,
-            'cost_ledger_id' => null,
+            'cost_ledger_ids' => [],
+            'usage' => $image->usage->toArray(),
         ];
 
         try {
-            $removed = DB::transaction(function () use ($video, $step, $channel, $prompt, $sceneKey, $inputHash, $path, $checksum, $meta): array {
-                $meta['cost_ledger_id'] = (string) $this->recordCost($channel, $video, $step, $prompt)->getKey();
+            $removed = DB::transaction(function () use ($video, $step, $channel, $prompt, $image, $sceneKey, $inputHash, $path, $checksum, $meta): array {
+                $meta['cost_ledger_ids'] = self::ids($this->cost->record($prompt->model, $image->usage, $channel, $video, $step));
                 $removed = $this->assets->attach($video, $step, $sceneKey, $inputHash, $path, $checksum, $meta);
                 $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
 
@@ -398,17 +424,26 @@ final readonly class SceneImageGenerator
     }
 
     /**
-     * A 2xx answer that could not be used is treated as paid: one image recorded for the step, without an asset.
-     * A missing price only logs (the step is retried or failed by the job anyway).
+     * A 2xx answer without a usable image that was billed (an unusable answer, or a refusal reporting output
+     * tokens): its tokens are recorded for the step, without an asset, all rows in one transaction. A missing
+     * price only logs (the step is retried or failed by the job anyway); an estimated usage is logged too, since
+     * no asset carries the mark.
      */
-    private function recordUnreadable(Channel $channel, Video $video, PipelineStep $step, ImagePrompt $prompt, GeminiInvalidResponse $exception): void
+    private function recordAnswerWithoutImage(Channel $channel, Video $video, PipelineStep $step, ImagePrompt $prompt, GeminiException $exception, GeminiUsage $usage): void
     {
         try {
-            $this->recordCost($channel, $video, $step, $prompt);
+            DB::transaction(fn (): array => $this->cost->record($prompt->model, $usage, $channel, $video, $step));
+
+            if ($usage->estimated) {
+                Log::info('Cost of a Gemini answer without image recorded from an estimate (no usage in the response).', [
+                    'pipeline_step_id' => $step->getKey(),
+                    'usage' => $usage->toArray(),
+                ]);
+            }
         } catch (MissingPriceException|InvalidArgumentException $failure) {
             Log::error('Cost of an unusable Gemini answer not recorded.', [
                 'pipeline_step_id' => $step->getKey(),
-                'sku' => $prompt->sku(),
+                'skus' => array_values($prompt->skus()),
                 'answer' => $exception->getMessage(),
                 'reason' => $failure->getMessage(),
             ]);
@@ -416,15 +451,12 @@ final readonly class SceneImageGenerator
     }
 
     /**
-     * @throws MissingPriceException
-     * @throws InvalidArgumentException
+     * @param  list<CostLedger>  $rows
+     * @return list<string>
      */
-    private function recordCost(Channel $channel, Video $video, PipelineStep $step, ImagePrompt $prompt): CostLedger
+    private static function ids(array $rows): array
     {
-        return $this->recorder->record(
-            self::PROVIDER, $prompt->sku(), self::OPERATION, 1, $channel, $video, $step,
-            expectedBase: self::UNIT_BASE,
-        );
+        return array_map(static fn (CostLedger $row): string => (string) $row->getKey(), $rows);
     }
 
     /**
@@ -437,9 +469,7 @@ final readonly class SceneImageGenerator
 
     private static function costNotRecorded(ImagePrompt $prompt, MissingPriceException|InvalidArgumentException $exception): string
     {
-        $reason = $exception instanceof MissingPriceException ? self::missingPrice($prompt->sku()) : self::priceNotPerImage($prompt->sku());
-
-        return 'A imagem foi gerada e guardada, mas o custo não foi registrado. '.$reason
+        return 'A imagem foi gerada e guardada, mas o custo não foi registrado. '.self::priceProblem($prompt, $exception)
             .' Ao tentar de novo, o custo é registrado sem gerar a imagem outra vez.';
     }
 }

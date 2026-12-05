@@ -95,15 +95,23 @@ return [
     |--------------------------------------------------------------------------
     |
     | Images of the ai_image, stock and ai_video scenes (decisions 72, 76, 77).
-    | The price sku is "<model>-<size in lowercase>", e.g.
-    | gemini-nano-banana-2.1-1k, priced per image in provider_prices.
     | image_size: 1K, 2K or 4K (uppercase K, as the API expects).
+    |
+    | Cost by the real tokens of the response (decision 88), at three prices
+    | per "1M tokens" in provider_prices, sku derived from the model:
+    | "<model>-input", "<model>-output-text" (text and thinking) and
+    | "<model>-output-image". image_tokens: output tokens of one image per
+    | size; estimated_thought_tokens / estimated_input_tokens: used for the
+    | estimate before a call and when a response has no usage.
     |
     */
 
     'visuals' => [
         'model' => 'gemini-nano-banana-2.1',
         'image_size' => '1K',
+        'image_tokens' => ['1K' => 1120, '2K' => 1680, '4K' => 3780],
+        'estimated_thought_tokens' => 900,
+        'estimated_input_tokens' => 100,
     ],
 
 ];
