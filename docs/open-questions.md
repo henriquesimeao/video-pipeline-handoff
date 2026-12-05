@@ -145,6 +145,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [x] `PriceUsage` consulta o `cost_ledger` (T07).
 - [x] Voz real cadastrada (VozTeste) e `ELEVENLABS_API_KEY` no `.env`.
 - [ ] Assinar o plano Pro da ElevenLabs antes do primeiro vídeo de produção (hoje free: sem 44,1 kHz e sem uso comercial; decisão 66).
+- [ ] Colocar `GEMINI_API_KEY` no `.env` (chave do Google AI Studio) antes de rodar `pipeline:image-spike` e a produção de imagens (decisão 85: Gemini confirmado; Anthropic não gera imagem).
 - [x] Modelo da ElevenLabs → teste comparativo com a voz real (decisão 50); formato WAV/PCM 44,1 kHz (decisão 53).
 - [x] `previous_text`/`next_text` → sim, e `previous_request_ids` quando suportado (decisão 51).
 - [x] Campo `delivery` → audio tags quando suportado (decisão 52).
