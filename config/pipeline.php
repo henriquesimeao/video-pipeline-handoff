@@ -110,7 +110,7 @@ return [
         'model' => 'gemini-nano-banana-2.1',
         'image_size' => '1K',
         'image_tokens' => ['1K' => 1120, '2K' => 1680, '4K' => 3780],
-        'estimated_thought_tokens' => 900,
+        'estimated_thought_tokens' => 1300,
         'estimated_input_tokens' => 100,
     ],
 

@@ -22,6 +22,11 @@ use Tests\TestCase;
 pest()->extend(TestCase::class)
     ->in('Feature');
 
+// Image cost tests compute with a fixed thinking estimate, independent of the tuned production value (decision 88).
+pest()->beforeEach(function (): void {
+    config()->set('pipeline.visuals.estimated_thought_tokens', 900);
+})->in('Feature/Visuals');
+
 /*
 |--------------------------------------------------------------------------
 | Expectations
