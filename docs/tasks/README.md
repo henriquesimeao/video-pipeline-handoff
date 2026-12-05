@@ -69,7 +69,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 |---|---|
 | T11 | em execução |
 | T12 | revisada; correções na T12b (em execução) |
-| T13 | implementada; em revisão |
+| T13 | revisada; correções na T13b (em execução) |
 | T14 | a especificar |
 | T15 | a especificar |
 | T16 | a especificar |
