@@ -30,6 +30,16 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    /*
+     * Text-to-speech (decisions 50-53, 61). The key lives only in .env; it is sent in the
+     * `xi-api-key` header and never logged.
+     */
+    'elevenlabs' => [
+        'key' => env('ELEVENLABS_API_KEY'),
+        'base_url' => 'https://api.elevenlabs.io',
+        'timeout' => 120,
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

@@ -1,0 +1,148 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Audio\ElevenLabs;
+
+use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Http\Client\Factory as HttpFactory;
+use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\Response;
+
+/**
+ * ElevenLabs HTTP API (decision 61: Laravel HTTP client, no SDK).
+ *
+ * Reads `config('services.elevenlabs')` when built. Never retries (the job does, using
+ * {@see ElevenLabsException::isRetryable()}); never logs the key or the text. The key lives only in a private
+ * property: it is never a method argument (so never in a stack trace), and connection errors are rethrown
+ * without the original exception attached.
+ */
+final class ElevenLabsClient
+{
+    public const string OUTPUT_FORMAT = 'pcm_44100';
+
+    private readonly ?string $apiKey;
+
+    private readonly string $baseUrl;
+
+    private readonly int $timeoutSeconds;
+
+    public function __construct(private readonly HttpFactory $http)
+    {
+        $key = config('services.elevenlabs.key');
+        $baseUrl = config('services.elevenlabs.base_url');
+        $timeout = config('services.elevenlabs.timeout');
+
+        $this->apiKey = is_string($key) && trim($key) !== '' ? trim($key) : null;
+        $this->baseUrl = is_string($baseUrl) && $baseUrl !== '' ? rtrim($baseUrl, '/') : 'https://api.elevenlabs.io';
+        $this->timeoutSeconds = is_int($timeout) && $timeout > 0 ? $timeout : 120;
+    }
+
+    public function hasApiKey(): bool
+    {
+        return $this->apiKey !== null;
+    }
+
+    /**
+     * `POST /v1/text-to-speech/{voice_id}/with-timestamps?output_format=pcm_44100`.
+     *
+     * @throws ElevenLabsException
+     */
+    public function synthesize(TtsRequest $request): TtsResult
+    {
+        $response = $this->send(static fn (PendingRequest $http): Response => $http
+            ->withQueryParameters(['output_format' => self::OUTPUT_FORMAT])
+            ->post('/v1/text-to-speech/'.rawurlencode($request->providerVoiceId).'/with-timestamps', $request->body()));
+
+        $data = $response->json();
+        $audio = is_array($data) ? ($data['audio_base64'] ?? null) : null;
+        $pcm = is_string($audio) && $audio !== '' ? base64_decode($audio, true) : false;
+
+        if ($pcm === false || $pcm === '') {
+            throw ElevenLabsServerError::withoutStatus('invalid_response', 'with-timestamps response without valid audio_base64.');
+        }
+
+        if (strlen($pcm) % 2 !== 0) {
+            throw ElevenLabsServerError::withoutStatus('invalid_response', 'with-timestamps audio is not 16-bit PCM (odd byte count).');
+        }
+
+        $requestId = $response->header('request-id');
+
+        return new TtsResult(
+            pcm: $pcm,
+            alignment: Alignment::fromApi($data['alignment'] ?? null),
+            normalizedAlignment: Alignment::fromApi($data['normalized_alignment'] ?? null),
+            requestId: $requestId !== '' ? $requestId : null,
+            billedCharacters: $request->characterCount(),
+            billedCredits: $request->credits,
+            durationMs: TtsResult::pcmDurationMs($pcm),
+        );
+    }
+
+    /**
+     * `GET /v1/user/subscription`.
+     *
+     * @throws ElevenLabsException
+     */
+    public function subscription(): Subscription
+    {
+        return Subscription::fromApi($this->send(static fn (PendingRequest $http): Response => $http->get('/v1/user/subscription'))->json());
+    }
+
+    /**
+     * `GET /v1/models` (entries without `model_id` are skipped).
+     *
+     * @return list<ModelInfo>
+     *
+     * @throws ElevenLabsException
+     */
+    public function models(): array
+    {
+        $data = $this->send(static fn (PendingRequest $http): Response => $http->get('/v1/models'))->json();
+
+        if (! is_array($data) || ! array_is_list($data)) {
+            throw ElevenLabsServerError::withoutStatus('invalid_response', 'models response is not a list.');
+        }
+
+        return array_values(array_filter(array_map(ModelInfo::fromApi(...), $data)));
+    }
+
+    /**
+     * @param  callable(PendingRequest): Response  $call
+     *
+     * @throws ElevenLabsException
+     */
+    private function send(#[\SensitiveParameter] callable $call): Response
+    {
+        if ($this->apiKey === null) {
+            throw ElevenLabsAuthFailed::withoutStatus('missing_api_key', 'ELEVENLABS_API_KEY is not set.');
+        }
+
+        $http = $this->http
+            ->baseUrl($this->baseUrl)
+            ->withHeaders(['xi-api-key' => $this->apiKey])
+            ->acceptJson()
+            ->timeout($this->timeoutSeconds);
+
+        try {
+            $response = $call($http);
+        } catch (ConnectionException) {
+            throw ElevenLabsServerError::withoutStatus('connection_failed', 'could not reach the API.');
+        }
+
+        if (! $response->successful()) {
+            throw ElevenLabsException::fromResponse($response, $this->redact(...));
+        }
+
+        return $response;
+    }
+
+    /**
+     * The API key never appears in a text taken from an API response. Takes the text, never the key, so the key
+     * cannot end up in a stack trace argument.
+     */
+    private function redact(string $text): string
+    {
+        return $this->apiKey === null ? $text : str_replace($this->apiKey, '[redacted]', $text);
+    }
+}
