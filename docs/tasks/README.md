@@ -68,8 +68,18 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | Tarefa | Status |
 |---|---|
 | T11 | em execução |
-| T12 | em execução |
+| T12 | implementada; em revisão |
 | T13 | em execução |
 | T14 | a especificar |
 | T15 | a especificar |
 | T16 | a especificar |
+
+### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
+- «Produzir»: depois de `AudioProduction::start()`, chamar `VisualProduction::start()` e `MusicProduction::start()`; somar as
+  estimativas de imagem e música no modal; incluir `VisualProduction::blockers()` (falta `GEMINI_API_KEY`).
+- «Aprovar novo teto» / «Retomar»: retomar também etapas `visual` e `music` pausadas; visibilidade considera essas etapas.
+- Tela do vídeo: «Refazer imagem» e «Tentar de novo» por etapa `visual`; prévia de imagem (a rota de mídia hoje só serve áudio).
+- SEO: `BuildSeo` depois de `VideoAudioCompleted`; formulário para editar `videos.seo`.
+- Remover a opção «Queimar legendas no vídeo longo» e `burnCaptionsLong` (decisão 82).
+- Reiniciar o Horizon (supervisores `audio` e `visual`).
+- Conflito esperado: `ProviderPriceSeeder`/`SeederTest` entre T12 e T13 (7 preços).
