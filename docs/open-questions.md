@@ -141,6 +141,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 
 ### Fase 2 — áudio e legendas
 - [ ] Fuso de `provider_prices.valid_from`: hoje `currentFor()` usa a data UTC (às 21h em São Paulo já é "amanhã"). Decidir antes do `cost_ledger`.
+- [ ] Ao criar o `cost_ledger`: `PriceUsage` passa a consultá-lo e o model `ProviderPrice` ganha guarda de `deleting` para preço em uso (decisão 40).
 - [ ] Cadastrar a voz real da ElevenLabs (o `DemoSeeder` usa `demo-voice-id` como placeholder).
 - [ ] Modelo da ElevenLabs (v3 ou multilingual v2) e formato de saída.
 - [ ] Usar `previous_text`/`next_text` para continuidade entre cenas.

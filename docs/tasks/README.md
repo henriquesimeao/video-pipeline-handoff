@@ -19,5 +19,5 @@ T01 Docker + Laravel 13 + pacotes base
 | T01b | concluída e revisada (commit na main) |
 | T02 | concluída e revisada (merge na main) |
 | T03 | em execução (worktree `t03`) |
-| T04 | em execução (worktree `t04`) |
+| T04 | concluída e revisada (merge na main) |
 | T05 | especificada |
