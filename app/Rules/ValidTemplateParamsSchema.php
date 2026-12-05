@@ -15,8 +15,8 @@ use stdClass;
  * {@see SchemaReferenceGuard} (cycles, size, internal references only), every `$ref` points to a subschema,
  * and Opis compiles every subschema with the importer's setup.
  *
- * Text that is not a JSON object is left to {@see JsonObject}. The work budget on the actual params
- * (decision 47) needs a script, so it only runs at import.
+ * Text that is not a JSON object, or holds a number out of range, is left to {@see JsonObject}. The work
+ * budget on the actual params (decisions 47 and 62) needs a script, so it only runs at import.
  */
 final class ValidTemplateParamsSchema implements ValidationRule
 {
@@ -31,9 +31,9 @@ final class ValidTemplateParamsSchema implements ValidationRule
             return;
         }
 
-        // Objects, not associative arrays: `{}` must stay an object schema.
+        // Objects, not associative arrays: `{}` must stay an object schema. A number out of range is left to JsonObject.
         $schema = json_decode($value);
-        if (! $schema instanceof stdClass) {
+        if (! $schema instanceof stdClass || JsonObject::hasNonFiniteNumber($schema)) {
             return;
         }
 

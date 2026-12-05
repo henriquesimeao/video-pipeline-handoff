@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Scripts;
 
+use Opis\JsonSchema\Helper;
 use stdClass;
 
 /**
@@ -21,6 +22,10 @@ use stdClass;
  * document root or any enclosing `$id`, and `#name` matches every `$anchor`/`$dynamicAnchor` named so (raw or
  * URL-decoded). Unknown drafts get the union of every draft's keywords. An over-approximation can only add
  * subschemas, so it can only make the guard and the budget stricter, never miss work Opis would do.
+ *
+ * Everything memoized here (nodes, drafts, anchors, `$ref` targets, pattern validity) depends only on the
+ * schema, never on the data, so the importer builds one document per template per import and shares it
+ * between the guard and every scene's budget walk (decision 65) without hiding any work on the data.
  */
 final class SchemaDocument
 {
@@ -51,7 +56,43 @@ final class SchemaDocument
 
     private ?string $treeProblem = null;
 
-    public function __construct(private readonly object|bool $schema) {}
+    /** @var array<string, list<string>|string> pointer of a `$ref` → its targets, or why it is not supported */
+    private array $refTargets = [];
+
+    /** @var array<string, bool> pattern → whether Opis accepts it */
+    private array $validPatterns = [];
+
+    /**
+     * Documents built so far in this process. Only read by tests, to check the importer builds one document
+     * per template per import (decision 65); nothing in the application depends on it.
+     */
+    private static int $created = 0;
+
+    public function __construct(private readonly object|bool $schema)
+    {
+        self::$created++;
+    }
+
+    public static function createdCount(): int
+    {
+        return self::$created;
+    }
+
+    /**
+     * The decoded schema this document reads.
+     */
+    public function schema(): object|bool
+    {
+        return $this->schema;
+    }
+
+    /**
+     * Whether Opis accepts `$pattern` as a regular expression (`Helper::isValidPattern()`), memoized.
+     */
+    public function isValidPattern(string $pattern): bool
+    {
+        return $this->validPatterns[$pattern] ??= Helper::isValidPattern($pattern);
+    }
 
     /**
      * pt_BR reason why the document cannot be analysed, found anywhere in it (not only in subschemas, since Opis
@@ -84,6 +125,14 @@ final class SchemaDocument
      * @return list<string>|string
      */
     public function refTargets(string $pointer, mixed $ref): array|string
+    {
+        return $this->refTargets[$pointer] ??= $this->resolveRef($pointer, $ref);
+    }
+
+    /**
+     * @return list<string>|string
+     */
+    private function resolveRef(string $pointer, mixed $ref): array|string
     {
         if (! is_string($ref) || ! str_starts_with($ref, '#')) {
             return sprintf(
@@ -275,7 +324,57 @@ final class SchemaDocument
             contains: $this->single($value, $pointer, 'contains'),
             unevaluatedItems: $legacy ? null : $this->single($value, $pointer, 'unevaluatedItems'),
             unapplied: $unapplied,
+            uniqueItems: ($value->uniqueItems ?? null) === true,
+            enumSize: is_array($value->enum ?? null) ? count($value->enum) : 0,
+            hasConst: property_exists($value, 'const'),
+            requiredCount: is_array($value->required ?? null) ? count($value->required) : 0,
+            dependentRequiredCount: $this->dependentRequiredCount($value, $legacy, $known),
+            objectKeyCount: $this->objectKeyCount($value, $legacy, $known),
         );
+    }
+
+    /**
+     * Keys of `properties`, `dependentSchemas` and `dependentRequired` (from draft 2019-09) and `dependencies`
+     * (drafts 06/07): Opis loops over each of these maps whenever the object is applied to an object value.
+     */
+    private function objectKeyCount(stdClass $value, bool $legacy, bool $known): int
+    {
+        $keywords = array_merge(
+            ['properties'],
+            $legacy ? [] : ['dependentSchemas', 'dependentRequired'],
+            $legacy || ! $known ? ['dependencies'] : [],
+        );
+        $count = 0;
+
+        foreach ($keywords as $keyword) {
+            $map = $value->{$keyword} ?? null;
+            $count += $map instanceof stdClass ? count(get_object_vars($map)) : 0;
+        }
+
+        return $count;
+    }
+
+    /**
+     * Names listed in `dependentRequired` (from draft 2019-09) and in the list entries of `dependencies`
+     * (drafts 06/07), with the same draft rules as `dependentSchemas`/`dependencies`.
+     */
+    private function dependentRequiredCount(stdClass $value, bool $legacy, bool $known): int
+    {
+        $keywords = array_merge($legacy ? [] : ['dependentRequired'], $legacy || ! $known ? ['dependencies'] : []);
+        $count = 0;
+
+        foreach ($keywords as $keyword) {
+            $map = $value->{$keyword} ?? null;
+            if (! $map instanceof stdClass) {
+                continue;
+            }
+
+            foreach (get_object_vars($map) as $names) {
+                $count += is_array($names) ? count($names) : 0;
+            }
+        }
+
+        return $count;
     }
 
     private function single(stdClass $value, string $pointer, string $keyword): ?string

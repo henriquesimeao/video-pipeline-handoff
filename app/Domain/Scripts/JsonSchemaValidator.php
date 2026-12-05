@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Scripts;
 
+use Closure;
 use Opis\JsonSchema\CompliantValidator;
 use Opis\JsonSchema\Errors\ErrorFormatter;
 use Opis\JsonSchema\Errors\ValidationError;
@@ -65,13 +66,23 @@ final class JsonSchemaValidator
     private const array COMPOSITE_KEYWORDS = ['anyOf', 'oneOf', 'not', 'contains', 'propertyNames'];
 
     /**
+     * @param  (Closure(): SchemaParser)|null  $newParser  builds the Opis parser of each Opis validator
+     *                                                     (default `new SchemaParser`); tests pass one that
+     *                                                     counts how often Opis parses a schema
+     */
+    public function __construct(private readonly ?Closure $newParser = null) {}
+
+    /**
+     * Pass the same `$opis` validator ({@see self::newOpisValidator()}) for every validation against the same
+     * schema object: Opis caches what it parsed by object, so the schema is parsed once (decision 65).
+     *
      * @return list<SchemaViolation> empty when `$data` is valid
      *
      * @throws SchemaException when the schema itself is invalid or references something that cannot be resolved
      */
-    public function validate(mixed $data, object|bool $schema): array
+    public function validate(mixed $data, object|bool $schema, ?CompliantValidator $opis = null): array
     {
-        $error = $this->newValidator()->validate($data, $schema)->error();
+        $error = ($opis ?? $this->newOpisValidator())->validate($data, $schema)->error();
 
         if ($error === null) {
             return [];
@@ -96,7 +107,7 @@ final class JsonSchemaValidator
             return null;
         }
 
-        $validator = $this->newValidator();
+        $validator = $this->newOpisValidator();
         $loader = $validator->loader();
         $pointer = '';
 
@@ -126,9 +137,12 @@ final class JsonSchemaValidator
         return null;
     }
 
-    private function newValidator(): CompliantValidator
+    /**
+     * A fresh Opis validator with this class' setup: compliant mode, draft 2020-12, formats on, no resolver.
+     */
+    public function newOpisValidator(): CompliantValidator
     {
-        $parser = new SchemaParser;
+        $parser = $this->newParser !== null ? ($this->newParser)() : new SchemaParser;
         $validator = new CompliantValidator(new SchemaLoader($parser, null, true), self::MAX_ERRORS, false);
         $parser->setOption('allowFormats', true);
         $parser->setOption('defaultDraft', '2020-12');

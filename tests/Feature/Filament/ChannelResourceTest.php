@@ -260,6 +260,29 @@ it('edits a channel keeping its voice and empty JSON objects in style', function
         ]);
 });
 
+it('rejects a number out of range in style with a field error (review L1)', function (): void {
+    $style = '{"logo": {"scale": 1e400}}';
+
+    $errors = Livewire::test(CreateChannel::class)
+        ->fillForm(validChannelForm(['style' => $style]))
+        ->call('create')
+        ->assertHasFormErrors(['style'])
+        ->errors();
+
+    expect($errors->get('data.style'))->toBe(['Número fora do intervalo suportado.'])
+        ->and(Channel::query()->count())->toBe(0);
+
+    $channel = Channel::factory()->create()->refresh();
+    $before = $channel->getRawOriginal('style');
+
+    Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+        ->fillForm(['style' => $style])
+        ->call('save')
+        ->assertHasFormErrors(['style']);
+
+    expect($channel->refresh()->getRawOriginal('style'))->toBe($before);
+});
+
 it('soft deletes and restores a channel', function (): void {
     $channel = Channel::factory()->create();
 

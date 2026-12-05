@@ -143,7 +143,8 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 > Decidida em 05/12/2026 (decisões 49–60).
 - [x] Fuso de `provider_prices.valid_from` → São Paulo (decisão 58).
 - [x] `PriceUsage` consulta o `cost_ledger` (T07).
-- [ ] Cadastrar a voz real da ElevenLabs (o `DemoSeeder` usa `demo-voice-id` como placeholder) e pôr `ELEVENLABS_API_KEY` no `.env` (o dono faz; nunca no chat).
+- [x] Voz real cadastrada (VozTeste) e `ELEVENLABS_API_KEY` no `.env`.
+- [ ] Assinar o plano Pro da ElevenLabs antes do primeiro vídeo de produção (hoje free: sem 44,1 kHz e sem uso comercial; decisão 66).
 - [x] Modelo da ElevenLabs → teste comparativo com a voz real (decisão 50); formato WAV/PCM 44,1 kHz (decisão 53).
 - [x] `previous_text`/`next_text` → sim, e `previous_request_ids` quando suportado (decisão 51).
 - [x] Campo `delivery` → audio tags quando suportado (decisão 52).
@@ -151,15 +152,17 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [x] Custo da assinatura → preço efetivo por caractere; cota mensal pausa e pede aprovação (decisões 57 e 60).
 
 ### Fase 3 — visuais e render
-- [ ] **HyperFrames:** confirmar repositório, versão e se roda em Linux arm64 no Docker.
-- [ ] **Remotion:** gratuito só para empresas de até 3 pessoas; se a empresa tiver mais, precisa de licença paga.
-- [ ] Especificação do vídeo: 1080p ou 4K, fps, codec, loudness (−14 LUFS), ducking da trilha.
-- [ ] **API da Storyblocks:** possivelmente contratada à parte da assinatura Unlimited (não confirmado). Verificar.
-- [ ] Fornecedores de imagem IA, thumbnail e trilha musical (nenhum definido).
-- [ ] Papel da etapa de SEO se o roteiro já traz `seo` completo: só usar ou refinar via API?
+- [x] **HyperFrames:** `heygen-com/hyperframes` 0.10.x, Apache-2.0, roda em Docker arm64 com o `Dockerfile.render` oficial (decisão 70). Versão pré-1.0: fixar a versão.
+- [x] **Remotion:** só no teste lado a lado (decisão 70); empresa com até 3 pessoas → licença gratuita, inclusive comercial (confirmado em 05/12/2026).
+- [x] Especificação do vídeo → 1080p 30 fps (decisão 67); −14 LUFS + ducking (decisão 68). Codec a definir com a pesquisa do render.
+- [x] **Storyblocks:** API é contrato à parte; fora do MVP (decisão 71).
+- [x] Imagem IA → Gemini (72); thumbnail → arte IA + template (73); trilha → ElevenLabs Music (74); codificação (75).
+- [ ] Tempo real de render de um vídeo de 30 min no Mac (nenhum benchmark público): medir no teste lado a lado.
+- [ ] Upload em 4K para ganhar codec melhor no YouTube: não confirmado pelo Google; testar A/B se interessar.
+- [x] SEO → usar o do roteiro + capítulos automáticos (decisão 69).
 
 ### Fase 4 — personagem
-- [ ] Rhubarb Lip Sync não tem build oficial para Linux arm64: compilar, emular x86 ou rodar fora do Docker.
+- [ ] Rhubarb Lip Sync sem build arm64 oficial. **Recomendação:** compilar a v1.14.0 do código num estágio Docker `debian:trixie-slim` (testado em 05/12/2026: binário aarch64 nativo, 4,4 s de fala em ~2,3 s). Decidir na Fase 4.
 
 ### Fase 5 — Shorts e upload
 - [ ] Projeto no Google Cloud, OAuth por canal e tabela de tokens criptografados.

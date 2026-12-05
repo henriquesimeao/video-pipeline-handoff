@@ -31,6 +31,11 @@ use Throwable;
  * (scenes joined with 300 ms pauses, 700 ms on a section change) and `report.md`. The folder name uses the
  * display timezone. Spends real credits (shown in the subscription); writes no `cost_ledger` rows.
  *
+ * `--sample-rate` picks the PCM rate (default 44 100, as in production). 44,1 kHz needs Pro or above, so on a
+ * lower plan the command warns before the confirmation and suggests 24 000; the comparison between models is
+ * still fair at the same rate (decision 66). On the free plan the report also notes that it allows no
+ * commercial use.
+ *
  * The subscription is read before the first model and after each one, so the report compares the credits
  * predicted from `credits_per_char` (decision 64) with the real change of `character_count`, and says whether
  * `next_character_count_reset_unix` stayed the same across the readings.
@@ -55,6 +60,14 @@ final class VoiceSpikeCommand extends Command
     /** Decision 64: ElevenLabs is priced per credit. */
     private const string PRICE_BASE = 'credits';
 
+    /**
+     * Subscription tiers that can generate `pcm_44100` (Pro and above; decision 66). Any other tier, or none,
+     * gets a warning before the confirmation when the spike runs at 44 100 Hz.
+     *
+     * @var list<string>
+     */
+    private const array PCM_44100_TIERS = ['pro', 'scale', 'business', 'growing_business', 'enterprise'];
+
     public const string CONFIRMATION = 'Gerar os áudios agora? Isso gasta créditos reais da ElevenLabs.';
 
     /** @var string */
@@ -63,6 +76,7 @@ final class VoiceSpikeCommand extends Command
         {--models=eleven_v3,eleven_v4,eleven_multilingual_v2 : Comma-separated ElevenLabs model ids}
         {--scenes=3 : Number of scenes from the start of the script}
         {--script=docs/contracts/examples/elevator.v1.json : Script JSON (relative to the project root or absolute)}
+        {--sample-rate=44100 : PCM rate: 16000, 22050, 24000 or 44100 (44100 needs the Pro plan; use 24000 on the free plan)}
         {--force : Do not ask for confirmation before spending credits}';
 
     /** @var string */
@@ -79,9 +93,10 @@ final class VoiceSpikeCommand extends Command
         $voice = $this->voice();
         $models = $this->models();
         $sceneCount = $this->sceneCount();
-        $scenes = $voice !== null && $models !== null && $sceneCount !== null ? $this->scenes($sceneCount) : null;
+        $sampleRate = $this->sampleRate();
+        $scenes = $voice !== null && $models !== null && $sceneCount !== null && $sampleRate !== null ? $this->scenes($sceneCount) : null;
 
-        if ($voice === null || $models === null || $scenes === null) {
+        if ($voice === null || $models === null || $sampleRate === null || $scenes === null) {
             return self::FAILURE;
         }
 
@@ -101,6 +116,7 @@ final class VoiceSpikeCommand extends Command
 
         $this->printModels($listed, $models, $listedById);
         $this->printSubscription($subscription);
+        $this->warnAboutPlan($subscription, $sampleRate);
 
         $planned = $this->planned($voice, $models, $scenes);
         $this->printEstimate($planned['chars'], $planned['credits'], $subscription);
@@ -119,7 +135,7 @@ final class VoiceSpikeCommand extends Command
         $outcomes = [];
         $before = $subscription;
         foreach ($models as $model) {
-            $outcome = $this->runModel($client, $voice, $model, $scenes, $directory, $listedById[$model] ?? null);
+            $outcome = $this->runModel($client, $voice, $model, $scenes, $directory, $listedById[$model] ?? null, $sampleRate);
 
             try {
                 $after = $client->subscription();
@@ -145,7 +161,7 @@ final class VoiceSpikeCommand extends Command
         }
 
         $disk = Storage::disk(self::DISK);
-        $disk->put("{$directory}/report.md", $this->report($voice, $scenes, $subscription, $startedAt, $outcomes));
+        $disk->put("{$directory}/report.md", $this->report($voice, $scenes, $subscription, $startedAt, $outcomes, $sampleRate));
         $this->info('Relatório: '.$disk->path("{$directory}/report.md"));
         $this->info('Para copiar os arquivos para o host: docker compose cp app:'.$disk->path($directory).' ./spikes/');
 
@@ -162,7 +178,7 @@ final class VoiceSpikeCommand extends Command
      * @param  list<SpikeScene>  $scenes
      * @return ModelRun
      */
-    private function runModel(ElevenLabsClient $client, Voice $voice, string $model, array $scenes, string $directory, ?ModelInfo $listed): array
+    private function runModel(ElevenLabsClient $client, Voice $voice, string $model, array $scenes, string $directory, ?ModelInfo $listed, int $sampleRate): array
     {
         $outcome = [
             'model' => $model,
@@ -189,8 +205,8 @@ final class VoiceSpikeCommand extends Command
                     $voice, $scene['scene_id'], $scene['narration'], $scene['delivery'],
                     $scene['previous'], $scene['next'], $requestIds, $model,
                 );
-                $result = $client->synthesize($request);
-                $wav = Wav::fromPcm16Mono($result->pcm, TtsResult::SAMPLE_RATE);
+                $result = $client->synthesize($request, $sampleRate);
+                $wav = Wav::fromPcm16Mono($result->pcm, $result->sampleRate);
                 $disk->put("{$directory}/{$model}/{$scene['scene_id']}.wav", $wav);
             } catch (Throwable $exception) {
                 $outcome['errors'][] = sprintf('cena %s: %s', $scene['scene_id'], $this->describe($exception));
@@ -289,6 +305,53 @@ final class VoiceSpikeCommand extends Command
         }
 
         return (int) $option;
+    }
+
+    /**
+     * `--sample-rate`, one of {@see ElevenLabsClient::SAMPLE_RATES}.
+     */
+    private function sampleRate(): ?int
+    {
+        $option = $this->option('sample-rate');
+        $rate = is_string($option) && preg_match('/^\d{1,6}$/', $option) === 1 ? (int) $option : null;
+
+        if ($rate === null || ! in_array($rate, ElevenLabsClient::SAMPLE_RATES, true)) {
+            $this->error('--sample-rate deve ser um destes valores: '.implode(', ', ElevenLabsClient::SAMPLE_RATES).'.');
+
+            return null;
+        }
+
+        return $rate;
+    }
+
+    /**
+     * 44,1 kHz needs Pro or above (decision 66): warn before the confirmation when the plan is not known to allow it.
+     */
+    private function warnAboutPlan(Subscription $subscription, int $sampleRate): void
+    {
+        if ($sampleRate !== TtsResult::SAMPLE_RATE || $this->allowsPcm44100($subscription)) {
+            return;
+        }
+
+        $this->warn(sprintf(
+            'O plano %s não gera PCM 44,1 kHz (exige Pro ou superior): a geração deve falhar. Para comparar os modelos, use --sample-rate=24000.',
+            $subscription->tier !== null ? "«{$subscription->tier}»" : 'da conta (desconhecido)',
+        ));
+    }
+
+    private function allowsPcm44100(Subscription $subscription): bool
+    {
+        return in_array(strtolower((string) $subscription->tier), self::PCM_44100_TIERS, true);
+    }
+
+    private function isFreeTier(Subscription $subscription): bool
+    {
+        return strtolower((string) $subscription->tier) === 'free';
+    }
+
+    private function kilohertz(int $sampleRate): string
+    {
+        return rtrim(rtrim(number_format($sampleRate / 1000, 2, ',', ''), '0'), ',').' kHz';
     }
 
     /**
@@ -468,20 +531,25 @@ final class VoiceSpikeCommand extends Command
      * @param  list<SpikeScene>  $scenes
      * @param  list<ModelOutcome>  $outcomes
      */
-    private function report(Voice $voice, array $scenes, Subscription $subscription, CarbonImmutable $startedAt, array $outcomes): string
+    private function report(Voice $voice, array $scenes, Subscription $subscription, CarbonImmutable $startedAt, array $outcomes, int $sampleRate): string
     {
         $lines = [
             '# Teste de modelos da ElevenLabs — '.$startedAt->format('d/m/Y H:i:s').' ('.$startedAt->getTimezone()->getName().')',
             '',
             sprintf('- Voz: %s (`%s`), idioma %s, modelo cadastrado `%s`', $voice->name, $voice->provider_voice_id, $voice->language, $voice->model_id),
             sprintf('- Roteiro: `%s`; cenas: %s', $this->option('script'), implode(', ', array_column($scenes, 'scene_id'))),
-            sprintf('- Formato: `%s` (WAV 16 bits mono 44,1 kHz); `full.wav` com %d ms entre cenas e %d ms na troca de seção',
-                ElevenLabsClient::OUTPUT_FORMAT, self::PAUSE_BETWEEN_SCENES_MS, self::PAUSE_SECTION_CHANGE_MS),
-            sprintf('- Assinatura antes do teste: %d de %d créditos usados; renova em %s',
-                $subscription->characterCount, $subscription->characterLimit, $this->resetsAt($subscription)),
+            sprintf('- Formato: `%s` (WAV 16 bits mono %s); `full.wav` com %d ms entre cenas e %d ms na troca de seção',
+                ElevenLabsClient::outputFormat($sampleRate), $this->kilohertz($sampleRate), self::PAUSE_BETWEEN_SCENES_MS, self::PAUSE_SECTION_CHANGE_MS),
+            sprintf('- Assinatura antes do teste: %d de %d créditos usados; renova em %s; plano %s',
+                $subscription->characterCount, $subscription->characterLimit, $this->resetsAt($subscription), $subscription->tier ?? '—'),
             '- '.$this->resetSummary($subscription, $outcomes),
-            '',
         ];
+
+        if ($this->isFreeTier($subscription)) {
+            $lines[] = '- Plano free: não permite uso comercial; a produção exige um plano pago (Pro ou superior, decisão 66).';
+        }
+
+        $lines[] = '';
 
         foreach ($outcomes as $outcome) {
             $capabilities = $outcome['capabilities'];
