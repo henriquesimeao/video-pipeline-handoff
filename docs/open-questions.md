@@ -153,7 +153,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 
 ### Fase 3 — visuais e render
 - [x] **HyperFrames:** `heygen-com/hyperframes` 0.10.x, Apache-2.0, roda em Docker arm64 com o `Dockerfile.render` oficial (decisão 70). Versão pré-1.0: fixar a versão.
-- [x] **Remotion:** só no teste lado a lado (decisão 70); confirmar se a empresa tem até 3 pessoas (licença gratuita).
+- [x] **Remotion:** só no teste lado a lado (decisão 70); empresa com até 3 pessoas → licença gratuita, inclusive comercial (confirmado em 05/12/2026).
 - [x] Especificação do vídeo → 1080p 30 fps (decisão 67); −14 LUFS + ducking (decisão 68). Codec a definir com a pesquisa do render.
 - [x] **Storyblocks:** API é contrato à parte; fora do MVP (decisão 71).
 - [x] Imagem IA → Gemini (72); thumbnail → arte IA + template (73); trilha → ElevenLabs Music (74); codificação (75).
