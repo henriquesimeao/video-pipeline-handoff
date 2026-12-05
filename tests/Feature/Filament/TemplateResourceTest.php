@@ -411,6 +411,14 @@ describe('params_schema the importer cannot use (decision 46)', function (): voi
             '{"type": "object", "properties": {"year": {"minLength": -1}}}',
             'O schema dos parâmetros não pode ser usado: erro em «#/properties/year»: ',
         ],
+        '$id with a fragment' => [
+            '{"properties": {"year": {"$id": "https://example.com/s#year", "type": "string"}}}',
+            'O schema dos parâmetros não pode ser usado: «$id» com fragmento («https://example.com/s#year») não é suportado em params_schema; use «$anchor» para nomear um subschema.',
+        ],
+        'unsupported draft (draft-04)' => [
+            '{"$schema": "http://json-schema.org/draft-04/schema#", "type": "object"}',
+            'O schema dos parâmetros não pode ser usado: erro em «#»: Unsupported draft-04.',
+        ],
     ]);
 
     it('refuses to create the template', function (string $schema, string $message): void {
@@ -433,6 +441,29 @@ describe('params_schema the importer cannot use (decision 46)', function (): voi
         expect($errors->first('data.params_schema'))->toStartWith($message)
             ->and($template->refresh()->getRawOriginal('params_schema'))->toBe($before);
     })->with('unusable params schemas');
+
+    it('shows only the out-of-range error for a schema with 1e400 (review L1)', function (): void {
+        $schema = '{"type": "object", "properties": {"year": {"type": "number", "maximum": 1e400}}}';
+
+        $errors = Livewire::test(CreateTemplate::class)
+            ->fillForm(validTemplateForm(['params_schema' => $schema]))
+            ->call('create')
+            ->assertHasFormErrors(['params_schema'])
+            ->errors();
+
+        expect($errors->get('data.params_schema'))->toBe(['Número fora do intervalo suportado.'])
+            ->and(Template::query()->count())->toBe(0);
+
+        $template = Template::factory()->create(['key' => 'timeline'])->refresh();
+        $before = $template->getRawOriginal('params_schema');
+
+        Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
+            ->fillForm(['params_schema' => $schema])
+            ->call('save')
+            ->assertHasFormErrors(['params_schema']);
+
+        expect($template->refresh()->getRawOriginal('params_schema'))->toBe($before);
+    });
 
     it('shows only the JSON error for text that is not a JSON object', function (): void {
         $errors = Livewire::test(CreateTemplate::class)

@@ -27,8 +27,10 @@ use stdClass;
  *
  * Subschemas under `$defs`/`definitions` are checked even when no `$ref` uses them: a cycle in an unused
  * definition is rejected on purpose, since the next edit of the template could start using it.
+ *
+ * Not final only so tests can spy on how often the importer calls it (once per template per import, decision 62).
  */
-final class SchemaReferenceGuard
+class SchemaReferenceGuard
 {
     /**
      * Subschemas a template may have. Real templates have dozens; a very long `$ref` chain (tens of thousands)

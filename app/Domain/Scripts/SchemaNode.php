@@ -26,6 +26,12 @@ final readonly class SchemaNode
      * @param  int  $additionalItemsStart  first index `additionalItems` applies to
      * @param  list<string>  $unapplied  `$defs`, `definitions`, `contentSchema`: never applied by their position,
      *                                   only reachable through `$ref`
+     * @param  bool  $uniqueItems  `uniqueItems: true` (Opis compares every pair of items)
+     * @param  int  $enumSize  entries of `enum` (Opis compares the value with each entry of its type)
+     * @param  bool  $hasConst  the object has `const`
+     * @param  int  $requiredCount  names in `required`
+     * @param  int  $dependentRequiredCount  names listed in `dependentRequired` (and in the list form of
+     *                                       `dependencies` before draft 2019-09)
      */
     public function __construct(
         public bool $hasRef,
@@ -47,6 +53,11 @@ final readonly class SchemaNode
         public ?string $contains,
         public ?string $unevaluatedItems,
         public array $unapplied,
+        public bool $uniqueItems = false,
+        public int $enumSize = 0,
+        public bool $hasConst = false,
+        public int $requiredCount = 0,
+        public int $dependentRequiredCount = 0,
     ) {}
 
     /**

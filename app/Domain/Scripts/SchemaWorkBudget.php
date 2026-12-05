@@ -9,8 +9,8 @@ use Opis\JsonSchema\Helper;
 use stdClass;
 
 /**
- * Counts the schema applications Opis makes to validate the actual `visual.params` against a template schema,
- * before Opis runs (decision 47).
+ * Counts the work Opis does to validate the actual `visual.params` against a template schema, before Opis
+ * runs (decisions 47 and 62). The importer gives every scene the work left for the whole import.
  *
  * A schema without same-value cycles ({@see SchemaReferenceGuard}) can still apply itself several times per
  * level of the data, e.g. `allOf` with two `items: {"$ref": "#/$defs/n"}` over 30 nested arrays is 2³⁰
@@ -21,35 +21,73 @@ use stdClass;
  * `contains`, `unevaluatedItems`. `contentSchema` is not counted: Opis only applies it in drafts 06/07, which
  * do not have that keyword.
  *
+ * Work units: every schema application costs 1. When a schema object is applied to a value, its keywords
+ * whose work grows with the data or the schema also cost:
+ * - `uniqueItems: true` on a list of n items: n·(n−1)/2 (`UniqueItemsKeyword` compares every pair);
+ * - `patternProperties` on an object: properties × patterns, also when no pattern matches
+ *   (`PatternPropertiesKeyword` runs every pattern on every property);
+ * - `enum`: its number of entries; `const`: 1;
+ * - `required` on an object: its number of names; `dependentRequired` on an object: every name it lists.
+ * Not counted: regex backtracking in `pattern` and `patternProperties` (PCRE's `pcre.backtrack_limit` bounds
+ * each match), format checks, and the size of the values `uniqueItems`/`enum`/`const` compare (each comparison
+ * costs 1 whatever the depth of the values; the upload size bounds them).
+ *
  * The count is an upper bound of Opis' work: it never stops early where Opis might (`anyOf` after a match,
- * `if` choosing one branch, `unevaluated*` after other keywords evaluated a property), counts every candidate
- * of an ambiguous reference, and memoizes nothing about the data. It stops as soon as it passes the limit.
+ * `if` choosing one branch, `uniqueItems` at the first duplicate, `unevaluated*` after other keywords evaluated
+ * a property), counts every candidate of an ambiguous reference, and memoizes nothing about the data. It stops
+ * as soon as it passes the budget, before multiplying anything large. The class keeps no state between calls.
  */
 final class SchemaWorkBudget
 {
-    /** @var array<string, bool> pattern → whether Opis accepts it */
-    private array $validPatterns = [];
-
     /**
-     * Applications needed to validate `$data` (decoded with objects) against `$schema`, counting the root;
-     * `$limit + 1` as soon as the count passes `$limit`.
+     * Work units needed to validate `$data` (decoded with objects) against `$schema`, counting the root
+     * application; null as soon as they would pass `$remaining`.
      */
-    public function applications(object|bool $schema, mixed $data, int $limit): int
+    public function workUsed(object|bool $schema, mixed $data, int $remaining): ?int
     {
+        // One below PHP_INT_MAX, so `$limit + 1` never overflows.
+        $limit = min($remaining, PHP_INT_MAX - 1);
+        if ($limit < 1) {
+            return null;
+        }
+
         $document = new SchemaDocument($schema);
         /** @var array<string, list<string>> $refTargets */
         $refTargets = [];
-        $count = 1;
+        /** @var array<string, bool> $validPatterns pattern → whether Opis accepts it, for this call only */
+        $validPatterns = [];
+        $used = 1;
         /** @var list<array{string, mixed}> $pending */
         $pending = [['', $data]];
 
-        $apply = static function (string $pointer, mixed $value) use (&$count, &$pending, $limit): bool {
-            $pending[] = [$pointer, $value];
+        $charge = static function (int $units) use (&$used, $limit): bool {
+            if ($units > $limit - $used) {
+                return false;
+            }
 
-            return ++$count <= $limit;
+            $used += $units;
+
+            return true;
         };
 
-        while ($pending !== [] && $count <= $limit) {
+        $apply = static function (string $pointer, mixed $value) use (&$pending, $charge): bool {
+            if (! $charge(1)) {
+                return false;
+            }
+
+            $pending[] = [$pointer, $value];
+
+            return true;
+        };
+
+        $matches = static function (string $pattern, string $name) use (&$validPatterns): bool {
+            // A pattern Opis rejects, or a regex error, counts as a match: it keeps the count an upper bound.
+            $valid = $validPatterns[$pattern] ??= Helper::isValidPattern($pattern);
+
+            return ! $valid || preg_match(Helper::patternToRegex($pattern), $name) !== 0;
+        };
+
+        while ($pending !== []) {
             [$pointer, $value] = array_pop($pending);
 
             $node = $document->node($pointer);
@@ -57,26 +95,60 @@ final class SchemaWorkBudget
                 continue;
             }
 
+            if (! $this->chargeKeywords($node, $value, $charge, $limit)) {
+                return null;
+            }
+
             if ($node->hasRef && ! isset($refTargets[$pointer])) {
                 $targets = $document->refTargets($pointer, $node->ref);
                 $refTargets[$pointer] = is_array($targets) ? $targets : [];
             }
 
-            if (! $this->expand($node, $refTargets[$pointer] ?? [], $value, $apply)) {
-                break;
+            if (! $this->expand($node, $refTargets[$pointer] ?? [], $value, $apply, $matches)) {
+                return null;
             }
         }
 
-        return min($count, $limit + 1);
+        return $used;
     }
 
     /**
-     * Applies every subschema of `$node` that Opis may apply to `$value`; false as soon as the limit is passed.
+     * Charges the keywords of `$node` whose cost grows with the data or the schema; false when the budget runs out.
+     *
+     * @param  Closure(int): bool  $charge
+     */
+    private function chargeKeywords(SchemaNode $node, mixed $value, Closure $charge, int $limit): bool
+    {
+        $costs = [$node->enumSize, $node->hasConst ? 1 : 0];
+
+        if ($value instanceof stdClass) {
+            $costs[] = $node->requiredCount;
+            $costs[] = $node->dependentRequiredCount;
+
+            if ($node->patternProperties !== []) {
+                $costs[] = self::cappedProduct(count(get_object_vars($value)), count($node->patternProperties), $limit);
+            }
+        } elseif (is_array($value) && $node->uniqueItems) {
+            $costs[] = self::cappedPairs(count($value), $limit);
+        }
+
+        foreach ($costs as $cost) {
+            if ($cost > 0 && ! $charge($cost)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Applies every subschema of `$node` that Opis may apply to `$value`; false as soon as the budget runs out.
      *
      * @param  list<string>  $refTargets
      * @param  Closure(string, mixed): bool  $apply
+     * @param  Closure(string, string): bool  $matches
      */
-    private function expand(SchemaNode $node, array $refTargets, mixed $value, Closure $apply): bool
+    private function expand(SchemaNode $node, array $refTargets, mixed $value, Closure $apply, Closure $matches): bool
     {
         foreach ([...$refTargets, ...$node->sameValue] as $target) {
             if (! $apply($target, $value)) {
@@ -85,7 +157,7 @@ final class SchemaWorkBudget
         }
 
         if ($value instanceof stdClass) {
-            return $this->expandObject($node, get_object_vars($value), $value, $apply);
+            return $this->expandObject($node, get_object_vars($value), $value, $apply, $matches);
         }
 
         if (is_array($value)) {
@@ -98,8 +170,9 @@ final class SchemaWorkBudget
     /**
      * @param  array<int|string, mixed>  $properties
      * @param  Closure(string, mixed): bool  $apply
+     * @param  Closure(string, string): bool  $matches
      */
-    private function expandObject(SchemaNode $node, array $properties, stdClass $value, Closure $apply): bool
+    private function expandObject(SchemaNode $node, array $properties, stdClass $value, Closure $apply, Closure $matches): bool
     {
         foreach ($node->dependent as $name => $targets) {
             if (! array_key_exists($name, $properties)) {
@@ -122,7 +195,7 @@ final class SchemaWorkBudget
             }
 
             foreach ($node->patternProperties as $pattern => $target) {
-                if ($this->matches((string) $pattern, $name)) {
+                if ($matches((string) $pattern, $name)) {
                     $targets[] = $target;
                 }
             }
@@ -178,13 +251,29 @@ final class SchemaWorkBudget
     }
 
     /**
-     * Whether a `patternProperties` entry applies to `$name`, as `PatternPropertiesKeyword` decides it. A pattern
-     * Opis rejects, or a regex error, counts as a match: it keeps the count an upper bound.
+     * `$a × $b` for non-negative ints, or `$cap + 1` when the product passes `$cap` (checked before multiplying).
      */
-    private function matches(string $pattern, string $name): bool
+    private static function cappedProduct(int $a, int $b, int $cap): int
     {
-        $valid = $this->validPatterns[$pattern] ??= Helper::isValidPattern($pattern);
+        if ($a === 0 || $b === 0) {
+            return 0;
+        }
 
-        return ! $valid || preg_match(Helper::patternToRegex($pattern), $name) !== 0;
+        return $a > intdiv($cap, $b) ? $cap + 1 : min($a * $b, $cap + 1);
+    }
+
+    /**
+     * Pairs among `$n` items, n·(n−1)/2, or `$cap + 1` when they pass `$cap`.
+     */
+    private static function cappedPairs(int $n, int $cap): int
+    {
+        if ($n < 2) {
+            return 0;
+        }
+
+        // Halve the even factor first, so the product is exact and never larger than needed.
+        return $n % 2 === 0
+            ? self::cappedProduct(intdiv($n, 2), $n - 1, $cap)
+            : self::cappedProduct($n, intdiv($n - 1, 2), $cap);
     }
 }

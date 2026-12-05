@@ -275,7 +275,35 @@ final class SchemaDocument
             contains: $this->single($value, $pointer, 'contains'),
             unevaluatedItems: $legacy ? null : $this->single($value, $pointer, 'unevaluatedItems'),
             unapplied: $unapplied,
+            uniqueItems: ($value->uniqueItems ?? null) === true,
+            enumSize: is_array($value->enum ?? null) ? count($value->enum) : 0,
+            hasConst: property_exists($value, 'const'),
+            requiredCount: is_array($value->required ?? null) ? count($value->required) : 0,
+            dependentRequiredCount: $this->dependentRequiredCount($value, $legacy, $known),
         );
+    }
+
+    /**
+     * Names listed in `dependentRequired` (from draft 2019-09) and in the list entries of `dependencies`
+     * (drafts 06/07), with the same draft rules as `dependentSchemas`/`dependencies`.
+     */
+    private function dependentRequiredCount(stdClass $value, bool $legacy, bool $known): int
+    {
+        $keywords = array_merge($legacy ? [] : ['dependentRequired'], $legacy || ! $known ? ['dependencies'] : []);
+        $count = 0;
+
+        foreach ($keywords as $keyword) {
+            $map = $value->{$keyword} ?? null;
+            if (! $map instanceof stdClass) {
+                continue;
+            }
+
+            foreach (get_object_vars($map) as $names) {
+                $count += is_array($names) ? count($names) : 0;
+            }
+        }
+
+        return $count;
     }
 
     private function single(stdClass $value, string $pointer, string $keyword): ?string

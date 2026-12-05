@@ -64,8 +64,8 @@ final class ScriptImporter
         'maxItems' => 'schema_max_items',
     ];
 
-    /** Default of `pipeline.template_schema.max_applications` (decision 47). */
-    private const int DEFAULT_MAX_SCHEMA_APPLICATIONS = 100_000;
+    /** Default of `pipeline.template_schema.max_applications`: work units per import (decisions 47 and 62). */
+    private const int DEFAULT_MAX_WORK_UNITS = 100_000;
 
     public function __construct(
         private readonly JsonSchemaValidator $validator,
@@ -412,6 +412,10 @@ final class ScriptImporter
     /**
      * Templates resolve for the channel (decision 34) and `visual.params` validate against their schema.
      *
+     * One work budget covers every scene of the import (decision 62): when it runs out, the scene where it ran
+     * out gets one issue and the params of the remaining scenes are not validated. Each template's schema is
+     * decoded and checked by the reference guard once per import; the budget still walks every scene's params.
+     *
      * @param  array<string, mixed>  $data
      * @return list<ImportIssue>
      */
@@ -420,6 +424,11 @@ final class ScriptImporter
         $errors = [];
         /** @var array<string, Template|null> $templates */
         $templates = [];
+        /** @var array<string, stdClass|bool|ImportIssue> $schemas template key → usable schema, or why it is not */
+        $schemas = [];
+        $limit = $this->maxWorkUnits();
+        $remaining = $limit;
+        $exhausted = false;
 
         foreach ($this->items($data, 'scenes') as $sceneIndex => $scene) {
             $visual = $scene['visual'] ?? null;
@@ -443,10 +452,41 @@ final class ScriptImporter
                 continue;
             }
 
-            $params = data_get($document, ['scenes', $sceneIndex, 'visual', 'params']) ?? new stdClass;
             $paramsPath = ['scenes', $sceneIndex, 'visual', 'params'];
+            $schema = $schemas[$key] ??= $this->usableSchema($template);
 
-            foreach ($this->validateParams($template, $params) as $violation) {
+            if ($schema instanceof ImportIssue) {
+                $errors[] = $this->issue($schema->code, $schema->message, $paramsPath, $data);
+
+                continue;
+            }
+
+            if ($exhausted) {
+                continue;
+            }
+
+            $params = data_get($document, ['scenes', $sceneIndex, 'visual', 'params']) ?? new stdClass;
+
+            // Without cycles, a schema can still apply itself several times per level of the data (decisions 47, 62).
+            $used = $this->workBudget->workUsed($schema, $params, $remaining);
+            if ($used === null) {
+                $exhausted = true;
+                $errors[] = $this->issue(
+                    'invalid_template_params',
+                    sprintf(
+                        'Os parâmetros de template deste roteiro exigem validação cara demais no total (limite de %s unidades de trabalho por import); simplifique os templates ou os parâmetros.',
+                        number_format($limit, 0, ',', '.'),
+                    ),
+                    $paramsPath,
+                    $data,
+                );
+
+                continue;
+            }
+
+            $remaining -= $used;
+
+            foreach ($this->validateParams($template, $schema, $params) as $violation) {
                 if ($violation instanceof ImportIssue) {
                     $errors[] = $this->issue($violation->code, $violation->message, $paramsPath, $data);
 
@@ -466,39 +506,34 @@ final class ScriptImporter
     }
 
     /**
-     * Validates against the stored JSON text of `params_schema` (decoded as objects), never the array cast,
-     * which would turn `{}` into `[]`.
-     *
-     * @return list<SchemaViolation|ImportIssue>
+     * The template's schema decoded from the stored JSON text (objects, never the array cast, which would turn
+     * `{}` into `[]`), once the reference guard accepted it; otherwise the `invalid_template_schema` issue.
      */
-    private function validateParams(Template $template, mixed $params): array
+    private function usableSchema(Template $template): stdClass|bool|ImportIssue
     {
         $raw = $template->getRawOriginal('params_schema');
         $schema = is_string($raw) ? json_decode($raw, false) : null;
 
-        if (! is_object($schema) && ! is_bool($schema)) {
-            return [$this->invalidTemplateSchema($template, 'o schema deve ser um objeto JSON')];
+        if (! $schema instanceof stdClass && ! is_bool($schema)) {
+            return $this->invalidTemplateSchema($template, 'o schema deve ser um objeto JSON');
         }
 
         // Opis recurses forever on `$ref` cycles and dies with an uncatchable out-of-memory error.
         $referenceProblem = $this->referenceGuard->problem($schema);
         if ($referenceProblem !== null) {
-            return [$this->invalidTemplateSchema($template, $referenceProblem)];
+            return $this->invalidTemplateSchema($template, $referenceProblem);
         }
 
-        // Without cycles, a schema can still apply itself several times per level of the data (decision 47).
-        $limit = $this->maxSchemaApplications();
-        if ($this->workBudget->applications($schema, $params, $limit) > $limit) {
-            return [new ImportIssue(
-                'invalid_template_params',
-                sprintf(
-                    'Os parâmetros do template «%s» exigem validação cara demais para este schema (limite de %s aplicações); simplifique o template ou os parâmetros.',
-                    $template->key,
-                    number_format($limit, 0, ',', '.'),
-                ),
-            )];
-        }
+        return $schema;
+    }
 
+    /**
+     * Validates params whose work fits the budget against a schema the reference guard accepted.
+     *
+     * @return list<SchemaViolation|ImportIssue>
+     */
+    private function validateParams(Template $template, object|bool $schema, mixed $params): array
+    {
         try {
             return $this->validator->validate($params, $schema);
         } catch (SchemaException $exception) {
@@ -511,11 +546,14 @@ final class ScriptImporter
         }
     }
 
-    private function maxSchemaApplications(): int
+    /**
+     * Work units for the template params of one import (`pipeline.template_schema.max_applications`, decision 62).
+     */
+    private function maxWorkUnits(): int
     {
-        $limit = config('pipeline.template_schema.max_applications', self::DEFAULT_MAX_SCHEMA_APPLICATIONS);
+        $limit = config('pipeline.template_schema.max_applications', self::DEFAULT_MAX_WORK_UNITS);
 
-        return is_numeric($limit) ? max(1, (int) $limit) : self::DEFAULT_MAX_SCHEMA_APPLICATIONS;
+        return is_numeric($limit) ? max(1, (int) $limit) : self::DEFAULT_MAX_WORK_UNITS;
     }
 
     private function invalidTemplateSchema(Template $template, string $reason): ImportIssue
