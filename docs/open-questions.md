@@ -154,10 +154,10 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 ### Fase 3 — visuais e render
 - [ ] **HyperFrames:** confirmar repositório, versão e se roda em Linux arm64 no Docker.
 - [ ] **Remotion:** gratuito só para empresas de até 3 pessoas; se a empresa tiver mais, precisa de licença paga.
-- [ ] Especificação do vídeo: 1080p ou 4K, fps, codec, loudness (−14 LUFS), ducking da trilha.
+- [x] Especificação do vídeo → 1080p 30 fps (decisão 67); −14 LUFS + ducking (decisão 68). Codec a definir com a pesquisa do render.
 - [ ] **API da Storyblocks:** possivelmente contratada à parte da assinatura Unlimited (não confirmado). Verificar.
 - [ ] Fornecedores de imagem IA, thumbnail e trilha musical (nenhum definido).
-- [ ] Papel da etapa de SEO se o roteiro já traz `seo` completo: só usar ou refinar via API?
+- [x] SEO → usar o do roteiro + capítulos automáticos (decisão 69).
 
 ### Fase 4 — personagem
 - [ ] Rhubarb Lip Sync não tem build oficial para Linux arm64: compilar, emular x86 ou rodar fora do Docker.
