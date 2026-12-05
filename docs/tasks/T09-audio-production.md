@@ -22,13 +22,18 @@ Read decisions 49–63 and the T07/T08 code (`app/Domain/Costs/**`, `app/Domain/
 - **Pause rule** (decision 55; T10 uses the same): before scene *i* > 0, `pause_section_change_ms` when its `section` differs from
   scene *i−1*'s, else `pause_between_scenes_ms` (`Channel::audioStyle()`). `videos.duration_ms` = sum of scene durations + pauses.
 
+## 1b. Price in credits (decision 64)
+
+`ProviderPriceSeeder` adds `['elevenlabs', 'tts-credit', '1k credits', '0.165000']` (same valid_from). The old `tts-pro-credit` row stays
+(immutable, unused). The voice spike switches to `tts-credit` and T07's `CostEstimator`/`UnitType` (drop its own unit parsing).
+
 ## 2. «Produzir» (decision 49)
 
 Header action on the script view page for the **selected revision**:
 - Disabled (with tooltip) when: the channel or its voice is soft-deleted; `ElevenLabsClient::hasApiKey()` is false; the voice's
   `provider_voice_id` is `demo-voice-id`.
 - Confirmation modal: scenes, characters to send (text with tags), scenes that will be reused (hash hit), estimated cost
-  (`CostEstimator`, `elevenlabs` / `tts-pro-credit`), channel budget, ElevenLabs credits (used/limit/reset in São Paulo time,
+  (`CostEstimator`, `elevenlabs` / `tts-credit`, credits = chars × `credits_per_char`), channel budget, ElevenLabs credits (used/limit/reset in São Paulo time,
   "indisponível" when the call fails), and a warning when another video of this revision is still `producing`/`paused_budget`.
 - On confirm (in a transaction): `Video` (kind from the script format, `renderer` = payload `renderer` ?? channel `default_renderer`,
   status `producing`); one `audio` step per scene (`scene_key`, `estimated_cost_usd` = estimate for that scene, 0 when reused) and one
@@ -49,7 +54,7 @@ Header action on the script view page for the **selected revision**:
      subscription (cached 30 s) → `ProviderQuota` → `QuotaGate::check($quota, $credits + predicted credits of other `running` audio
      steps)`. `resetsAt` null → treat as no approvals possible (pause asks to check the plan). Not allowed → same pause, quota reason.
   3. Step `running`, `attempts`+1, `started_at`. Call `ElevenLabsClient::synthesize()`. Write WAV + alignment file, assets,
-     `CostRecorder::record('elevenlabs', 'tts-pro-credit', 'tts', billedCredits, channel, video, step)` (decision 64). Files first, then
+     `CostRecorder::record('elevenlabs', 'tts-credit', 'tts', billedCredits, channel, video, step, expectedBase: 'credits')` (decision 64). Files first, then
      **assets + ledger row + step `done` in one DB transaction** (a step is counted once: estimate or cost). If recording fails after
      the paid call (e.g. `MissingPriceException`), keep the files and assets, mark the step `failed` with the error.
   4. Non-retryable error or retries exhausted → step `failed` with a pt_BR message (never the key); video stays `producing`.
