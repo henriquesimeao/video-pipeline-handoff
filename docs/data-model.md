@@ -66,6 +66,7 @@ erDiagram
 
 Implementações por renderizador ficam no código (adaptadores), indexadas por `key`.
 `key` única por canal e única entre os globais; o template do canal substitui o global de mesma `key` (decisão 34).
+Coluna gerada `global_key` (= `key` quando `channel_id` é nulo) com índice único implementa a unicidade entre os globais.
 
 ### scripts
 | Coluna | Tipo | Nota |
@@ -84,7 +85,7 @@ Implementações por renderizador ficam no código (adaptadores), indexadas por 
 | revision | int | |
 | schema_version | string | ex.: 1.0.0 |
 | payload | json | JSON importado, imutável |
-| checksum | string | sha256 do payload |
+| checksum | char(64), único | sha256 do payload canônico; único em todos os roteiros (decisão 36) |
 | imported_at | datetime | |
 | warnings | json, nullable | avisos do import (decisão 35) |
 

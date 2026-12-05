@@ -6,6 +6,7 @@ use App\Enums\ScriptFormat;
 use App\Exceptions\ImmutableRecordException;
 use App\Models\Script;
 use App\Models\ScriptRevision;
+use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 
 it('casts the script format', function (): void {
@@ -28,6 +29,21 @@ it('allows the same revision number in different scripts', function (): void {
     ScriptRevision::factory()->create(['revision' => 1]);
 
     expect(ScriptRevision::query()->where('revision', 1)->count())->toBe(2);
+});
+
+it('rejects the same checksum in any script (decision 36)', function (): void {
+    $checksum = hash('sha256', 'same canonical payload');
+    ScriptRevision::factory()->create(['checksum' => $checksum]);
+
+    expect(fn () => ScriptRevision::factory()->create(['checksum' => $checksum]))
+        ->toThrow(UniqueConstraintViolationException::class);
+});
+
+it('refuses to delete a script that has revisions (FK restrict)', function (): void {
+    $revision = ScriptRevision::factory()->create();
+
+    expect(fn () => Script::query()->whereKey($revision->script_id)->delete())
+        ->toThrow(QueryException::class);
 });
 
 it('refuses to update a revision', function (): void {

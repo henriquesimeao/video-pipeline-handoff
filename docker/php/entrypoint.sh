@@ -64,6 +64,10 @@ if [ "$1" = "php-fpm" ]; then
         sleep 3
     done
 
+    # Idempotent: global templates and reference prices everywhere; demo channel only in local.
+    log "bootstrap: seeding"
+    php artisan db:seed --force --no-interaction
+
     touch "$BOOTSTRAP_MARKER"
     log "bootstrap: done, starting php-fpm"
 fi

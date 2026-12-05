@@ -17,7 +17,7 @@ return new class extends Migration
             $table->string('schema_version');
             $table->json('payload');
             // sha256 hex of the canonical payload; the importer looks it up across all scripts (decision 36).
-            $table->char('checksum', 64)->index();
+            $table->char('checksum', 64)->unique(); // decision 36: the same canonical payload is never imported twice
             $table->dateTime('imported_at');
             $table->json('warnings')->nullable();
             $table->timestamps();

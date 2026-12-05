@@ -13,9 +13,16 @@ any migration change (if T02's schema seems wrong, stop and report).
 - Dates shown in `config('app.display_timezone')` (America/Sao_Paulo).
 - Soft-deleted records: `TrashedFilter`, restore and force-delete actions only where the DB allows (FK restrict makes
   force-delete fail when referenced — catch it and show a friendly notification instead of a 500).
+- JSON columns: the model `array` casts turn `{}` into `[]` (T02 review M4). Fill the form from
+  `json_encode(json_decode($record->getRawOriginal('<column>')), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)`
+  and save `json_decode($text)` (objects, **not** `true`), so `{}` survives an edit. Test it with `"properties": {}`.
 - JSON columns edited as a **validated JSON text field** (must parse to an object; pretty-printed when loaded). Use a
   Filament 5 code-editor field if it exists in the installed version (check with search-docs), else a monospace textarea.
 - One Filament Resource per model, in `app/Filament/Resources/…`, following the Filament 5 generator structure (`make:filament-resource`).
+
+Unique values held by soft-deleted records (decision 39): slug, voice and template key stay reserved. When validation fails because of
+a soft-deleted record, the message says so and tells the user to restore it (e.g. "Já existe um canal excluído com este slug — restaure-o
+na lista de excluídos").
 
 ## Resources
 
@@ -40,7 +47,10 @@ renderer badge, budgets. Default sort by name.
 Validation of decision 34: key unique among globals, and unique within the same channel. Table: key, scope (Global or channel name),
 filter by scope. Note in the form's helper text: a channel template with the same key overrides the global one for that channel.
 
-**Preços (`ProviderPrice`)** — **create and list only**: no edit, no delete actions anywhere (immutable; data model rule).
+**Preços (`ProviderPrice`)** — **create, list and delete; never edit** (decision 40). Delete is allowed while the price is unused: add
+`ProviderPrice::isInUse(): bool` delegating to an injectable `App\Domain\Costs\PriceUsage` interface (container-bound implementation
+returns false for now; Phase 2 checks `cost_ledger`) and show the delete action only when it is false. `ProviderPrice` is `final`, so tests
+swap the `PriceUsage` binding instead of mocking the model.
 Form: provider, sku, unit_type, unit_price_usd (≥ 0, up to 6 decimals), valid_from (date). Unique (provider, sku, valid_from) with a
 pt_BR message. Table: provider, sku, unit_type, unit_price_usd, valid_from, and a **"Vigente"** badge on the row that
 `ProviderPrice::currentFor()` returns for its provider+sku today. Filters by provider. Helper text: "Para mudar um preço, crie um novo
@@ -50,10 +60,12 @@ registro com nova data de vigência."
 
 For each resource: list page renders and shows records; create succeeds with valid data; required-field and format validation errors;
 edit succeeds (except prices); soft delete + restore (where applicable). Plus:
-- Channel voice select excludes voices already used by other channels; saving a channel with a taken voice fails validation.
+- Channel voice select excludes voices used by other channels **including soft-deleted channels** (decision 39; `Voice::channel()` hides
+  trashed ones, so query with `withTrashed`); saving a channel with a taken voice fails validation with a pt_BR message, never a DB error.
 - Channel table exposes the id for copying.
-- Template uniqueness (global duplicate, same-channel duplicate fail; channel + global same key passes).
-- Prices: no edit/delete action exists on the list or a record; "Vigente" badge on the right row.
+- Template uniqueness (global duplicate, same-channel duplicate fail; channel + global same key passes), counting soft-deleted rows,
+  **also on edit**: changing the key, or switching a channel template to Global when a global with that key exists, fails validation.
+- Prices: no edit action exists anywhere; delete works for an unused price and is hidden when `PriceUsage` says it is in use (swap the binding); "Vigente" badge on the right row.
 - Force-deleting a voice used by a channel shows a notification and keeps the record.
 - Invalid JSON in a JSON field shows a validation error.
 

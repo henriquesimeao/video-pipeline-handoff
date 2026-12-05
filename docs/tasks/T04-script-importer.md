@@ -56,6 +56,17 @@ Pipeline (collect **all** errors of a stage before returning; do not stop at the
    - `ScriptRevision`: `revision`, `schema_version`, `payload` (the decoded JSON exactly as imported), `checksum`, `imported_at = now()`,
      `warnings` (array of the warning issues, or null when none).
 
+**JSON objects vs arrays (note from T02):** the model `array` casts turn `{}` into `[]`. Always validate with objects decoded from
+JSON text (`json_decode($json)` without `true`): for the script use the raw input; for a template use
+`json_decode($template->getRawOriginal('params_schema'))`, never the cast array. Test a template whose `params_schema` contains `{}`
+(e.g. `"properties": {}`) and a script with `"params": {}`.
+
+**Concurrency:** `script_revisions.checksum` is UNIQUE in the database (decision 36). Two imports of the same new JSON can both pass
+the application check; catch the unique violation on insert and return `duplicate_payload` (roll back the new script). Test it.
+
+**Factory (T02 review L2):** switch `ScriptRevisionFactory` to your canonical checksum class and make its default payload a complete,
+**contract-valid** script (based on the example), with a test that validates the factory payload against the schema.
+
 **Checksum:** sha256 hex of the *canonical* JSON — decode, sort object keys recursively (lists keep their order), encode with
 `JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRESERVE_ZERO_FRACTION`. Whitespace or key-order differences must not change it.
 Put it in its own small class so T05 and later phases reuse it.
