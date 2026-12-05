@@ -104,7 +104,7 @@ final readonly class SeoBuilder
             }
 
             $position += $scenes->pauseBeforeMs($scene, $style);
-            $starts[] = ['title' => $scene->section ?? '', 'start_ms' => $position];
+            $starts[] = ['title' => $scene->section, 'start_ms' => $position];
             $position += $durationMs;
         }
 

@@ -39,7 +39,7 @@ it('seeds templates and prices but no user or demo data outside local, and is id
         'characters' => 0,
         'channels' => 0,
         'templates' => 2,
-        'provider_prices' => 6,
+        'provider_prices' => 7,
     ])->and(domainRowCounts())->toBe($afterFirstRun);
 });
 
@@ -131,7 +131,7 @@ it('seeds the demo channel of the contract example in local, once', function ():
         'characters' => 1,
         'channels' => 1,
         'templates' => 2,
-        'provider_prices' => 6,
+        'provider_prices' => 7,
     ])->and(domainRowCounts())->toBe($afterFirstRun)
         ->and($channel->getKey())->toBe($example['channel_id'])
         ->and($channel->language)->toBe($example['language'])
