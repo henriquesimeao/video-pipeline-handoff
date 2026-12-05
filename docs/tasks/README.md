@@ -44,7 +44,7 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 | T04d | concluída, revisada e integrada (com T04e; tema encerrado, decisão 65) |
 | T07 | concluída, revisada e integrada (com T07b) |
 | T08 | concluída, revisada e integrada (com T08b) |
-| T09 | implementada; em revisão (main já mesclada no branch, 1205 testes) |
+| T09 | revisada; correções + ligação das legendas na T09b (em execução) |
 | T08c | concluída e integrada (teste de modelos em 24 kHz, decisão 66) |
 | T10 | concluída, revisada e integrada (com T10b); falta ligar ao evento da T09 |
 
