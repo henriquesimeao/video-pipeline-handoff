@@ -1,3 +1,5 @@
+> **Incorporada à T04c (seção 4).** Mantida só como histórico.
+
 # T06 — Validate `params_schema` when saving a template (decision 46)
 
 Phase 1. Depends on T03b and T04b (both merged). Agent `laravel-dev` on the main checkout (nothing else runs in parallel).

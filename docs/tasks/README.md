@@ -23,6 +23,7 @@ T01 Docker + Laravel 13 + pacotes base
 | T03 | concluída e revisada (correções na T03b) |
 | T04 | concluída e revisada (correções na T04b) |
 | T03b | concluída e revisada |
-| T04b | em execução (worktree `t04b`) |
+| T04b | concluída e revisada (correções na T04c) |
 | T05 | em execução (worktree `t05`) |
-| T06 | especificada (após T03b e T04b) |
+| T06 | incorporada à T04c |
+| T04c | em execução (worktree `t04c`) |
