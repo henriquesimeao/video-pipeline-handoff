@@ -44,8 +44,8 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 | T04d | implementada; em revisão |
 | T07 | implementada; em revisão |
 | T08 | implementada; em revisão |
-| T09 | a especificar (depois de T07 e T08) |
-| T10 | a especificar (depois de T08) |
+| T09 | especificada; aguarda T07 e T08 integradas |
+| T10 | especificada; aguarda T07 e T08 integradas |
 
 ## Verificação de clone do zero (05/12/2026)
 
