@@ -11,6 +11,8 @@ use App\Domain\Audio\ElevenLabs\ElevenLabsInvalidRequest;
 use App\Domain\Audio\ElevenLabs\ElevenLabsRateLimited;
 use App\Domain\Audio\ElevenLabs\ElevenLabsServerError;
 use App\Domain\Audio\ElevenLabs\TtsRequest;
+use App\Domain\Audio\ElevenLabs\TtsResult;
+use App\Domain\Audio\Wav;
 use App\Models\Voice;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
@@ -82,6 +84,7 @@ it('calls with-timestamps with the key, pcm_44100 and the request body, and deco
 
     expect($result->pcm)->toBe($pcm)
         ->and($result->durationMs)->toBe(1000)
+        ->and($result->sampleRate)->toBe(44_100)
         ->and($result->requestId)->toBe('req_new')
         ->and($result->billedCharacters)->toBe(19)
         ->and($result->alignment)->toBeInstanceOf(Alignment::class)
@@ -375,4 +378,41 @@ it('cuts long API messages to 300 characters', function (): void {
     $exception = exceptionWithFullTrace(fn () => elevenLabs()->synthesize(sceneRequest()));
 
     expect($exception->getMessage())->toBe('ElevenLabs HTTP 400: '.str_repeat('é', 299).'…');
+});
+
+it('asks for another PCM rate and measures the duration at that rate (decision 66)', function (int $rate): void {
+    // One second of audio at the requested rate.
+    $pcm = str_repeat(pack('v', 321), $rate);
+    Http::fake(['api.elevenlabs.io/*' => Http::response(['audio_base64' => base64_encode($pcm)])]);
+
+    $result = elevenLabs()->synthesize(sceneRequest(), $rate);
+
+    Http::assertSent(fn (Request $request): bool => $request->url() === "https://api.elevenlabs.io/v1/text-to-speech/voice_abc/with-timestamps?output_format=pcm_{$rate}");
+
+    $wav = Wav::fromPcm16Mono($result->pcm, $result->sampleRate);
+
+    expect($result->sampleRate)->toBe($rate)
+        ->and($result->durationMs)->toBe(1000)
+        ->and(unpack('V', substr($wav, 24, 4))[1])->toBe($rate)
+        ->and(Wav::durationMs($wav))->toBe(1000);
+})->with(['16 kHz' => [16_000], '22.05 kHz' => [22_050], '24 kHz' => [24_000], '44.1 kHz' => [44_100]]);
+
+it('refuses an unsupported PCM rate before sending anything', function (int $rate): void {
+    Http::fake();
+
+    expect(fn () => elevenLabs()->synthesize(sceneRequest(), $rate))
+        ->toThrow(InvalidArgumentException::class, "Unsupported PCM sample rate {$rate}");
+
+    Http::assertNothingSent();
+})->with(['48 kHz' => [48_000], '8 kHz' => [8_000], 'zero' => [0], 'negative' => [-24_000]]);
+
+it('keeps 44.1 kHz as the default of the result and of the duration helper', function (): void {
+    $pcm = str_repeat("\0\0", 22_050);
+
+    $result = new TtsResult($pcm, null, null, null, 1, 1, TtsResult::pcmDurationMs($pcm));
+
+    expect($result->sampleRate)->toBe(TtsResult::SAMPLE_RATE)
+        ->and($result->durationMs)->toBe(500)
+        ->and(TtsResult::pcmDurationMs($pcm, 24_000))->toBe(919)
+        ->and(ElevenLabsClient::outputFormat(TtsResult::SAMPLE_RATE))->toBe(ElevenLabsClient::OUTPUT_FORMAT);
 });

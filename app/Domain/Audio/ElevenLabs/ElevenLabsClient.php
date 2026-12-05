@@ -8,6 +8,7 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as HttpFactory;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Response;
+use InvalidArgumentException;
 
 /**
  * ElevenLabs HTTP API (decision 61: Laravel HTTP client, no SDK).
@@ -19,7 +20,16 @@ use Illuminate\Http\Client\Response;
  */
 final class ElevenLabsClient
 {
+    /** Production output format (decision 53). */
     public const string OUTPUT_FORMAT = 'pcm_44100';
+
+    /**
+     * PCM rates accepted by {@see synthesize()} (`output_format=pcm_<rate>`). 44 100 needs the Pro plan or above;
+     * the lower ones are for the voice spike on the free plan (decision 66).
+     *
+     * @var list<int>
+     */
+    public const array SAMPLE_RATES = [16_000, 22_050, 24_000, 44_100];
 
     private readonly ?string $apiKey;
 
@@ -44,14 +54,33 @@ final class ElevenLabsClient
     }
 
     /**
-     * `POST /v1/text-to-speech/{voice_id}/with-timestamps?output_format=pcm_44100`.
+     * `output_format` value for a PCM rate, e.g. `pcm_24000`.
      *
+     * @throws InvalidArgumentException when the rate is not one of {@see SAMPLE_RATES}
+     */
+    public static function outputFormat(int $sampleRate): string
+    {
+        if (! in_array($sampleRate, self::SAMPLE_RATES, true)) {
+            throw new InvalidArgumentException(sprintf(
+                'Unsupported PCM sample rate %d; use one of %s.', $sampleRate, implode(', ', self::SAMPLE_RATES),
+            ));
+        }
+
+        return 'pcm_'.$sampleRate;
+    }
+
+    /**
+     * `POST /v1/text-to-speech/{voice_id}/with-timestamps?output_format=pcm_<rate>` (default `pcm_44100`).
+     *
+     * @throws InvalidArgumentException when the rate is not one of {@see SAMPLE_RATES} (nothing is sent)
      * @throws ElevenLabsException
      */
-    public function synthesize(TtsRequest $request): TtsResult
+    public function synthesize(TtsRequest $request, int $sampleRate = TtsResult::SAMPLE_RATE): TtsResult
     {
+        $outputFormat = self::outputFormat($sampleRate);
+
         $response = $this->send(static fn (PendingRequest $http): Response => $http
-            ->withQueryParameters(['output_format' => self::OUTPUT_FORMAT])
+            ->withQueryParameters(['output_format' => $outputFormat])
             ->post('/v1/text-to-speech/'.rawurlencode($request->providerVoiceId).'/with-timestamps', $request->body()));
 
         $data = $response->json();
@@ -75,7 +104,8 @@ final class ElevenLabsClient
             requestId: $requestId !== '' ? $requestId : null,
             billedCharacters: $request->characterCount(),
             billedCredits: $request->credits,
-            durationMs: TtsResult::pcmDurationMs($pcm),
+            durationMs: TtsResult::pcmDurationMs($pcm, $sampleRate),
+            sampleRate: $sampleRate,
         );
     }
 
