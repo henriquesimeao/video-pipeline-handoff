@@ -143,7 +143,8 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 > Decidida em 05/12/2026 (decisões 49–60).
 - [x] Fuso de `provider_prices.valid_from` → São Paulo (decisão 58).
 - [x] `PriceUsage` consulta o `cost_ledger` (T07).
-- [ ] Cadastrar a voz real da ElevenLabs (o `DemoSeeder` usa `demo-voice-id` como placeholder) e pôr `ELEVENLABS_API_KEY` no `.env` (o dono faz; nunca no chat).
+- [x] Voz real cadastrada (VozTeste) e `ELEVENLABS_API_KEY` no `.env`.
+- [ ] Assinar o plano Pro da ElevenLabs antes do primeiro vídeo de produção (hoje free: sem 44,1 kHz e sem uso comercial; decisão 66).
 - [x] Modelo da ElevenLabs → teste comparativo com a voz real (decisão 50); formato WAV/PCM 44,1 kHz (decisão 53).
 - [x] `previous_text`/`next_text` → sim, e `previous_request_ids` quando suportado (decisão 51).
 - [x] Campo `delivery` → audio tags quando suportado (decisão 52).
