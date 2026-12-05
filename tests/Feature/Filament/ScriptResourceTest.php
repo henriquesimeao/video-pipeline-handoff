@@ -9,14 +9,18 @@ use App\Filament\Resources\Scripts\Pages\ListScripts;
 use App\Filament\Resources\Scripts\Pages\ViewScript;
 use App\Filament\Resources\Scripts\RelationManagers\RevisionsRelationManager;
 use App\Filament\Resources\Scripts\ScriptResource;
+use App\Filament\Resources\Scripts\Support\RevisionAttributes;
 use App\Models\Channel;
 use App\Models\Script;
 use App\Models\ScriptRevision;
+use App\Models\Template;
 use App\Models\User;
 use Filament\Actions\Testing\TestAction;
 use Filament\Tables\Columns\TextColumn;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Testing\TestResponse;
 use Livewire\Livewire;
+use Livewire\Mechanisms\HandleRequests\HandleRequests;
 use Tests\Support\ScriptFixtures;
 
 beforeEach(function (): void {
@@ -296,3 +300,189 @@ describe('view page', function (): void {
             ->assertFileDownloaded('why-elevators-almost-never-fall.r1.json');
     });
 });
+
+describe('fixes from the T05 review', function (): void {
+    it('falls back to the latest revision for a non-numeric ?revision', function (): void {
+        $script = importedExample();
+        importSecondRevision($script);
+
+        $this->get(ScriptResource::getUrl('view', ['record' => $script, 'revision' => 'abc']))
+            ->assertOk()
+            ->assertSee('Revisão 2 (atual)')
+            ->assertSee('Baixar JSON (revisão 2)');
+
+        Livewire::withQueryParams(['revision' => 'abc'])
+            ->test(ViewScript::class, ['record' => $script->getKey()])
+            ->callAction('downloadJson')
+            ->assertFileDownloaded('why-elevators-almost-never-fall.r2.json');
+    });
+
+    it('escapes every value of the script on the view page', function (): void {
+        ScriptFixtures::exampleChannel(poses: ['pointing']);
+
+        $script = importedExample(function (array $payload): array {
+            $payload['title'] = '<script>alert(1)</script> elevators';
+            $payload['scenes'][0]['section'] = '<img src=x onerror=alert(2)>';
+            $payload['scenes'][0]['narration'] .= ' <b>bold</b> <script>alert(3)</script>';
+            $payload['scenes'][4]['narration'] = '<script>alert(4)</script> short';
+            $payload['scenes'][2]['character']['pose'] = '<img src=x onerror=alert(5)>';
+            $payload['shorts'][0]['title'] = '<script>alert(6)</script> short title';
+            $payload['sources'][0]['title'] = '<img src=x onerror=alert(7)>';
+
+            return $payload;
+        });
+
+        expect(RevisionAttributes::warnings($script->revisions()->sole()))->not->toBe([]);
+
+        $response = $this->get(ScriptResource::getUrl('view', ['record' => $script]))->assertOk();
+
+        $response
+            ->assertSee('<script>alert(1)</script> elevators')
+            ->assertSee('<img src=x onerror=alert(2)>')
+            ->assertSee('<b>bold</b> <script>alert(3)</script>')
+            ->assertSee('<script>alert(4)</script> short')
+            // Pose column and the stored unknown_pose warning.
+            ->assertSee('Pose «<img src=x onerror=alert(5)>» não existe')
+            ->assertSee('<script>alert(6)</script> short title')
+            ->assertSee('<img src=x onerror=alert(7)>');
+
+        foreach (range(1, 7) as $i) {
+            $response
+                ->assertDontSee("<script>alert({$i})", false)
+                ->assertDontSee("<img src=x onerror=alert({$i})", false);
+        }
+
+        $response->assertDontSee('<b>bold</b>', false);
+    });
+
+    it('downloads a file with integral floats that keeps the checksum and is refused on re-import (decision 45)', function (): void {
+        Template::factory()->create([
+            'key' => 'zoom_card',
+            'params_schema' => [
+                'type' => 'object',
+                'additionalProperties' => false,
+                'properties' => ['zoom' => ['type' => 'number'], 'ratio' => ['type' => 'number']],
+            ],
+        ]);
+
+        $script = importedExample(function (array $payload): array {
+            $payload['scenes'][4]['visual'] = ['type' => 'template', 'template' => 'zoom_card', 'params' => ['zoom' => 1.0, 'ratio' => 0.5]];
+
+            return $payload;
+        });
+        $revision = $script->revisions()->sole();
+
+        $component = Livewire::test(ViewScript::class, ['record' => $script->getKey()])
+            ->callAction('downloadJson')
+            ->assertFileDownloaded('why-elevators-almost-never-fall.r1.json');
+
+        $contents = (string) base64_decode((string) data_get($component->effects, 'download.content'), true);
+
+        expect(data_get(json_decode($contents, true), 'scenes.4.visual.params'))->toEqual(['zoom' => 1, 'ratio' => 0.5])
+            ->and(ScriptChecksum::forJson($contents))->toBe($revision->checksum)
+            ->and(issueCodes(importScript($contents)))->toBe(['duplicate_payload']);
+    });
+
+    it('redirects guests from the list, the view page and the download', function (): void {
+        $user = auth()->user();
+        $script = importedExample();
+        $viewUrl = ScriptResource::getUrl('view', ['record' => $script]);
+
+        // A real Livewire request for "Baixar JSON", built from the page the signed-in user received.
+        $html = $this->get($viewUrl)->assertOk()->getContent();
+        $componentName = Livewire::test(ViewScript::class, ['record' => $script->getKey()])->snapshot['memo']['name'];
+        $download = function () use ($html, $componentName): TestResponse {
+            // Each call is a new HTTP request: Livewire skips persistent middleware already applied in the same one.
+            Livewire::flushState();
+
+            return $this->call(
+                'POST',
+                app(HandleRequests::class)->getUpdateUri(),
+                server: ['CONTENT_TYPE' => 'application/json', 'HTTP_X_LIVEWIRE' => '1'],
+                content: json_encode(['components' => [[
+                    'snapshot' => livewireSnapshot((string) $html, $componentName),
+                    'updates' => [],
+                    'calls' => [['path' => '', 'method' => 'mountAction', 'params' => ['downloadJson']]],
+                ]]], JSON_THROW_ON_ERROR),
+            );
+        };
+
+        auth()->logout();
+
+        $this->get(ScriptResource::getUrl('index'))->assertRedirect('/admin/login');
+        $this->get($viewUrl)->assertRedirect('/admin/login');
+        $download()->assertRedirect('/admin/login');
+
+        // Signed in again, the same request downloads the file (the request above was well-formed).
+        $this->actingAs($user);
+        $download()->assertOk()->assertJsonPath('components.0.effects.download.name', 'why-elevators-almost-never-fall.r1.json');
+    });
+
+    it('does not load the payload in the scripts list nor in the revisions table', function (): void {
+        $script = importedExample();
+        importSecondRevision($script);
+
+        $listed = Livewire::test(ListScripts::class)->instance()->getTableRecords()->sole();
+
+        expect($listed->latestRevision)->not->toBeNull()
+            ->and($listed->latestRevision?->revision)->toBe(2)
+            ->and(array_keys($listed->latestRevision?->getAttributes() ?? []))->toEqualCanonicalizing(RevisionAttributes::LIST_COLUMNS);
+
+        $revisions = Livewire::test(RevisionsRelationManager::class, ['ownerRecord' => $script, 'pageClass' => ViewScript::class])
+            ->instance()
+            ->getTableRecords();
+
+        expect($revisions)->toHaveCount(2);
+
+        foreach ($revisions as $revision) {
+            expect(array_keys($revision->getAttributes()))->toEqualCanonicalizing(RevisionAttributes::LIST_COLUMNS);
+        }
+    });
+
+    it('shows no pose when the channel has no character', function (): void {
+        ScriptFixtures::exampleChannel(poses: null);
+        $script = importedExample();
+
+        $this->get(ScriptResource::getUrl('view', ['record' => $script]))
+            ->assertOk()
+            ->assertSee('O canal não tem personagem (ou ele foi excluído): as poses do roteiro são ignoradas.')
+            ->assertDontSee('pointing')
+            ->assertDontSee('explaining');
+    });
+
+    it('shows no pose when the channel character was soft-deleted', function (): void {
+        $channel = ScriptFixtures::exampleChannel();
+        $script = importedExample();
+
+        $this->get(ScriptResource::getUrl('view', ['record' => $script]))
+            ->assertOk()
+            ->assertSeeInOrder(['s001', 'Intro', 'pointing'])
+            ->assertDontSee('as poses do roteiro são ignoradas');
+
+        $channel->character?->delete();
+
+        $this->get(ScriptResource::getUrl('view', ['record' => $script]))
+            ->assertOk()
+            ->assertSee('as poses do roteiro são ignoradas')
+            ->assertDontSee('pointing')
+            ->assertDontSee('waving');
+    });
+});
+
+/**
+ * The `wire:snapshot` JSON of the component named `$name` in a rendered page.
+ */
+function livewireSnapshot(string $html, string $name): string
+{
+    preg_match_all('/wire:snapshot="([^"]*)"/', $html, $matches);
+
+    foreach ($matches[1] as $attribute) {
+        $json = htmlspecialchars_decode($attribute, ENT_QUOTES);
+
+        if (data_get(json_decode($json, true), 'memo.name') === $name) {
+            return $json;
+        }
+    }
+
+    throw new RuntimeException("No snapshot for component {$name}.");
+}

@@ -44,6 +44,21 @@ final class ImportScript extends Page
 {
     public const int MAX_FILE_KILOBYTES = 2048;
 
+    /**
+     * Longest pasted text. The text travels in the Livewire request (and, after a failed attempt, in the snapshot too,
+     * where `json_encode` turns each accented letter into `\u00e9` and the request escapes it again), and Livewire
+     * refuses requests over `livewire.payload.max_size` (1 MB) before any validation runs. 150 000 characters keep the
+     * second attempt of a realistic pt-BR script under that limit; a request that still exceeds it gets a 413 with a
+     * pt_BR message (`bootstrap/app.php`).
+     */
+    public const int MAX_PASTE_CHARACTERS = 150_000;
+
+    /** Errors kept on the page (they also travel in the Livewire snapshot); the total is always shown. */
+    public const int MAX_SHOWN_ERRORS = 200;
+
+    /** Warnings listed in the success notification; the full list is on the script's page. */
+    public const int MAX_NOTIFIED_WARNINGS = 5;
+
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedArrowUpTray;
 
     protected static string|UnitEnum|null $navigationGroup = 'Roteiros';
@@ -68,6 +83,12 @@ final class ImportScript extends Page
      */
     #[Locked]
     public array $importErrors = [];
+
+    /**
+     * Number of errors of the last import attempt; only the first {@see MAX_SHOWN_ERRORS} are kept in `importErrors`.
+     */
+    #[Locked]
+    public int $importErrorTotal = 0;
 
     /**
      * What the last failed attempt imported: "arquivo x.json" or "texto colado".
@@ -101,7 +122,13 @@ final class ImportScript extends Page
                     ]),
                 Textarea::make('json')
                     ->label('Colar JSON')
+                    ->helperText('Até 150 KB. Para um roteiro maior, use o envio de arquivo.')
                     ->rows(20)
+                    // HTML `maxlength` in the browser plus the `max` rule on the server.
+                    ->maxLength(self::MAX_PASTE_CHARACTERS)
+                    ->validationMessages([
+                        'max' => 'Texto grande demais para colar (máx. 150 KB): use o envio de arquivo.',
+                    ])
                     ->extraInputAttributes([
                         'style' => 'font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.8125rem',
                         'spellcheck' => 'false',
@@ -120,7 +147,7 @@ final class ImportScript extends Page
                     ->footer([
                         Actions::make($this->getFormActions())->key('form-actions'),
                     ]),
-                Section::make(fn (): string => sprintf('A importação foi recusada: %d erro(s). Nada foi salvo.', count($this->importErrors)))
+                Section::make(fn (): string => sprintf('A importação foi recusada: %d erro(s). Nada foi salvo.', $this->importErrorTotal))
                     ->description(fn (): ?string => $this->importedFrom !== null ? "Origem: {$this->importedFrom}." : null)
                     ->icon(Heroicon::OutlinedExclamationTriangle)
                     ->iconColor('danger')
@@ -146,8 +173,19 @@ final class ImportScript extends Page
     public function import(ScriptImporter $importer): void
     {
         $this->importErrors = [];
+        $this->importErrorTotal = 0;
         $this->importedFrom = null;
 
+        try {
+            $this->runImport($importer);
+        } finally {
+            // Validation failures included: the upload is never kept on disk (it must be sent again).
+            $this->discardUploads();
+        }
+    }
+
+    private function runImport(ScriptImporter $importer): void
+    {
         $data = $this->form->getState();
         $file = $this->uploadedFile($data['file'] ?? null);
         $text = is_string($data['json'] ?? null) ? $data['json'] : '';
@@ -162,17 +200,14 @@ final class ImportScript extends Page
 
         if ($file !== null && $hasText) {
             throw ValidationException::withMessages([
-                'data.file' => 'Use só um modo: remova o arquivo ou apague o texto colado.',
-                'data.json' => 'Use só um modo: remova o arquivo ou apague o texto colado.',
+                'data.file' => 'Use só um modo: arquivo ou texto colado. O arquivo foi descartado; envie-o de novo se for usá-lo.',
+                'data.json' => 'Use só um modo: arquivo ou texto colado. Apague o texto para importar pelo arquivo.',
             ]);
         }
 
         if ($file !== null) {
             $json = (string) $file->get();
             $source = "arquivo {$file->getClientOriginalName()}";
-            $file->delete();
-            // The temporary file is gone: clear the field so the next attempt asks for the file again.
-            $this->form->fill(['file' => null, 'json' => null]);
         } else {
             $json = $text;
             $source = 'texto colado';
@@ -181,7 +216,11 @@ final class ImportScript extends Page
         $result = $importer->import($json);
 
         if (! $result->ok || $result->script === null || $result->revision === null) {
-            $this->importErrors = array_map(static fn (ImportIssue $issue): array => $issue->toArray(), $result->errors);
+            $this->importErrors = array_map(
+                static fn (ImportIssue $issue): array => $issue->toArray(),
+                array_slice($result->errors, 0, self::MAX_SHOWN_ERRORS),
+            );
+            $this->importErrorTotal = count($result->errors);
             $this->importedFrom = $source;
 
             Notification::make()
@@ -193,19 +232,17 @@ final class ImportScript extends Page
             return;
         }
 
+        // Titles and bodies are rendered as (sanitized) HTML: every value from the script is escaped.
         Notification::make()
             ->success()
-            ->title(sprintf('Roteiro importado: %s — revisão %d', $result->script->title, $result->revision->revision))
+            ->title(sprintf('Roteiro importado: %s — revisão %d', e($result->script->title), $result->revision->revision))
             ->send();
 
         if ($result->warnings !== []) {
             Notification::make()
                 ->warning()
                 ->title(sprintf('Importado com %d aviso(s)', count($result->warnings)))
-                ->body(implode("\n", array_map(
-                    static fn (ImportIssue $warning): string => ImportIssueGroups::locationOf($warning).': '.$warning->message,
-                    array_slice($result->warnings, 0, 5),
-                )).(count($result->warnings) > 5 ? "\n…" : '')."\nA lista completa está na página do roteiro.")
+                ->body(self::warningsBody($result->warnings))
                 ->persistent()
                 ->send();
         }
@@ -214,9 +251,49 @@ final class ImportScript extends Page
     }
 
     /**
+     * One escaped line per warning ("Cena s004: …"), at most {@see MAX_NOTIFIED_WARNINGS}, joined with `<br>`.
+     *
+     * @param  list<ImportIssue>  $warnings
+     */
+    public static function warningsBody(array $warnings): string
+    {
+        $lines = array_map(
+            static fn (ImportIssue $warning): string => e(ImportIssueGroups::locationOf($warning).': '.$warning->message),
+            array_slice($warnings, 0, self::MAX_NOTIFIED_WARNINGS),
+        );
+
+        $hidden = count($warnings) - self::MAX_NOTIFIED_WARNINGS;
+        if ($hidden > 0) {
+            $lines[] = sprintf('… e mais %d aviso(s).', $hidden);
+        }
+
+        $lines[] = 'A lista completa está na página do roteiro.';
+
+        return implode('<br>', $lines);
+    }
+
+    /**
+     * Deletes every temporary upload of the file field and empties it.
+     */
+    private function discardUploads(): void
+    {
+        $state = is_array($this->data) ? ($this->data['file'] ?? null) : null;
+
+        foreach (Arr::wrap($state) as $file) {
+            if ($file instanceof TemporaryUploadedFile && $file->exists()) {
+                $file->delete();
+            }
+        }
+
+        if (is_array($this->data)) {
+            $this->data['file'] = [];
+        }
+    }
+
+    /**
      * One block per group (general, then scenes, then shorts); each line is the message plus the JSON path.
      *
-     * @return list<Section>
+     * @return list<Section|Text>
      */
     private function errorComponents(): array
     {
@@ -240,6 +317,13 @@ final class ImportScript extends Page
                 ->compact()
                 ->secondary()
                 ->schema($lines);
+        }
+
+        $hidden = $this->importErrorTotal - count($this->importErrors);
+        if ($hidden > 0) {
+            $sections[] = Text::make(sprintf('… e mais %d erros. Corrija os erros acima e importe de novo para ver os demais.', $hidden))
+                ->color('danger')
+                ->key('import-errors-hidden');
         }
 
         return $sections;
