@@ -26,7 +26,7 @@ a partir de um roteiro aprovado em JSON. Planejamento feito em 05/12/2026.
 | Nomes | Inglês em código, tabelas e JSON |
 | Arquivos | Disco `local` agora; S3 depois (sempre via `disk` + `path`) |
 | Execução | Local agora, nuvem depois |
-| Render | HyperFrames **ou** Remotion, selecionável (ver abaixo) |
+| Render | HyperFrames **ou** Remotion, selecionável (ver abaixo); HyperFrames primeiro (decisão 70) |
 
 ## Pipeline do MVP
 
@@ -64,7 +64,9 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
   e pede aprovação no painel.
 - Referência de preços (conferidos em 05/12/2026): ElevenLabs Pro US$ 99/mês com 600 mil
   créditos (1 crédito por caractere); Storyblocks Unlimited All Access ~US$ 30/mês (anual);
-  Claude Opus 5.5 US$ 4/US$ 20 por milhão de tokens; Veo 3.1 Lite US$ 0,05/s.
+  Claude Opus 5.5 US$ 4/US$ 20 por milhão de tokens; Veo 3.1 Lite US$ 0,05/s; Gemini image
+  (`gemini-nano-banana-2.1`) ~US$ 0,034 por imagem 1K; ElevenLabs Music US$ 0,15/min. A conta da ElevenLabs está hoje no plano
+  free: assinar o Pro antes do primeiro vídeo de produção (decisão 66).
 - Estimativa MVP: ~US$ 9–15 por vídeo longo de 30 min; ~US$ 0,25–0,55 por Short.
 
 ## Restrições do YouTube (monetização)
