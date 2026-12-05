@@ -112,6 +112,8 @@ return [
         'image_tokens' => ['1K' => 1120, '2K' => 1680, '4K' => 3780],
         'estimated_thought_tokens' => 1300,
         'estimated_input_tokens' => 100,
+        // generation_config.thinking_level: minimal | medium | high; null = not sent (model default, medium on Nano Banana 2.1).
+        'thinking_level' => null,
     ],
 
 ];

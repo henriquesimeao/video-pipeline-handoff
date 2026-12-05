@@ -36,6 +36,9 @@ final class GeminiImageClient
     /** @var list<string> */
     public const array SIZES = ['1K', '2K', '4K'];
 
+    /** Thinking levels accepted by `generation_config.thinking_level` (Nano Banana 2.1: minimal, medium, high; default medium). */
+    public const array THINKING_LEVELS = ['minimal', 'medium', 'high'];
+
     /** Largest response body accepted (a 4K PNG in base64 is well below it). */
     public const int MAX_RESPONSE_BYTES = 20 * 1024 * 1024;
 
@@ -54,6 +57,9 @@ final class GeminiImageClient
 
     public readonly string $model;
 
+    /** `config('pipeline.visuals.thinking_level')` when valid; null = not sent (model default). */
+    public readonly ?string $thinkingLevel;
+
     public function __construct(private readonly HttpFactory $http)
     {
         $key = config('services.gemini.key');
@@ -61,12 +67,14 @@ final class GeminiImageClient
         $revision = config('services.gemini.api_revision');
         $timeout = config('services.gemini.timeout');
         $model = config('pipeline.visuals.model');
+        $thinking = config('pipeline.visuals.thinking_level');
 
         $this->apiKey = is_string($key) && trim($key) !== '' ? trim($key) : null;
         $this->baseUrl = is_string($baseUrl) && $baseUrl !== '' ? rtrim($baseUrl, '/') : 'https://generativelanguage.googleapis.com';
         $this->apiRevision = is_string($revision) && $revision !== '' ? $revision : '2026-05-20';
         $this->timeoutSeconds = is_int($timeout) && $timeout > 0 ? $timeout : 120;
         $this->model = is_string($model) && $model !== '' ? $model : self::DEFAULT_MODEL;
+        $this->thinkingLevel = is_string($thinking) && in_array($thinking, self::THINKING_LEVELS, true) ? $thinking : null;
     }
 
     public function hasApiKey(): bool
@@ -84,11 +92,18 @@ final class GeminiImageClient
      * @param  string  $aspectRatio  e.g. `16:9`, `9:16`
      * @param  string  $size  `1K`, `2K` or `4K`
      * @param  string|null  $model  model id; null = the configured one ({@see $model})
+     * @param  ?string  $thinkingLevel  `minimal|medium|high`; null = `config('pipeline.visuals.thinking_level')`, and when that is
+     *                                  null too the field is not sent (the model's default applies)
      *
-     * @throws GeminiException (invalid size, aspect ratio, model or empty prompt are refused before calling)
+     * @throws GeminiException (invalid size, aspect ratio, model, thinking level or empty prompt are refused before calling)
      */
-    public function generate(string $prompt, string $aspectRatio, string $size = '1K', ?string $model = null): GeneratedImage
+    public function generate(string $prompt, string $aspectRatio, string $size = '1K', ?string $model = null, ?string $thinkingLevel = null): GeneratedImage
     {
+        $thinkingLevel ??= $this->thinkingLevel;
+        if ($thinkingLevel !== null && ! in_array($thinkingLevel, self::THINKING_LEVELS, true)) {
+            throw GeminiInvalidRequest::withoutStatus('invalid_thinking_level', sprintf('thinking level must be one of %s.', implode(', ', self::THINKING_LEVELS)));
+        }
+
         if (trim($prompt) === '') {
             throw GeminiInvalidRequest::withoutStatus('empty_prompt', 'the prompt is empty.');
         }
@@ -105,7 +120,7 @@ final class GeminiImageClient
             throw GeminiInvalidRequest::withoutStatus('invalid_aspect_ratio', 'aspect ratio must look like 16:9.');
         }
 
-        $response = $this->send([
+        $body = [
             'model' => $model ?? $this->model,
             'input' => $prompt,
             'response_format' => [
@@ -114,7 +129,13 @@ final class GeminiImageClient
                 'aspect_ratio' => $aspectRatio,
                 'image_size' => $size,
             ],
-        ]);
+        ];
+
+        if ($thinkingLevel !== null) {
+            $body['generation_config'] = ['thinking_level' => $thinkingLevel];
+        }
+
+        $response = $this->send($body);
 
         $length = strlen($response->body());
         if ($length > self::MAX_RESPONSE_BYTES) {

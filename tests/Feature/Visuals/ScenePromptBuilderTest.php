@@ -130,3 +130,12 @@ it('tells which scenes need an image, whatever their prompt', function (array $s
     'template' => [sceneWith(['type' => 'template', 'template' => 'timeline']), false],
     'no scene id' => [['visual' => ['type' => 'ai_image', 'prompt' => 'A brake']], false],
 ]);
+
+it('keeps the hash without a thinking level and changes it when one is set', function (): void {
+    $channel = Channel::factory()->create();
+    $before = ScenePromptBuilder::for(sceneWith(['type' => 'ai_image', 'prompt' => 'A brake']), $channel)->inputHash();
+
+    config()->set('pipeline.visuals.thinking_level', 'minimal');
+
+    expect(ScenePromptBuilder::for(sceneWith(['type' => 'ai_image', 'prompt' => 'A brake']), $channel)->inputHash())->not->toBe($before);
+});

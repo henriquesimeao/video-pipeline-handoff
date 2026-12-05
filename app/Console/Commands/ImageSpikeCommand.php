@@ -42,6 +42,7 @@ final class ImageSpikeCommand extends Command
         {prompt : Prompt sent as is}
         {--aspect=16:9 : Aspect ratio, e.g. 16:9 or 9:16}
         {--size=1K : Image size: 1K, 2K or 4K}
+        {--thinking= : Thinking level: minimal, medium or high (default: config, else the model default)}
         {--force : Do not ask for confirmation before paying for the image}';
 
     /** @var string */
@@ -58,6 +59,13 @@ final class ImageSpikeCommand extends Command
         $prompt = trim((string) $this->argument('prompt'));
         $aspect = (string) $this->option('aspect');
         $size = (string) $this->option('size');
+        $thinking = is_string($this->option('thinking')) && $this->option('thinking') !== '' ? $this->option('thinking') : null;
+
+        if ($thinking !== null && ! in_array($thinking, GeminiImageClient::THINKING_LEVELS, true)) {
+            $this->error('--thinking deve ser minimal, medium ou high.');
+
+            return self::FAILURE;
+        }
 
         if ($prompt === '') {
             $this->error('Informe um prompt.');
@@ -77,7 +85,13 @@ final class ImageSpikeCommand extends Command
             return self::FAILURE;
         }
 
-        $this->info(sprintf('Modelo %s, proporção %s, tamanho %s.', $client->model, $aspect, $size));
+        $this->info(sprintf(
+            'Modelo %s, proporção %s, tamanho %s, raciocínio %s.',
+            $client->model,
+            $aspect,
+            $size,
+            $thinking ?? $client->thinkingLevel ?? 'padrão do modelo',
+        ));
         $this->showCost('Custo estimado', $cost, $client->model, GeminiUsage::estimate($size));
 
         if (! $this->option('force') && ! $this->confirm(self::CONFIRMATION, false)) {
@@ -89,7 +103,7 @@ final class ImageSpikeCommand extends Command
         $started = hrtime(true);
 
         try {
-            $image = $client->generate($prompt, $aspect, $size);
+            $image = $client->generate($prompt, $aspect, $size, null, $thinking);
         } catch (GeminiException $exception) {
             $this->error('Falha ao gerar a imagem: '.$exception->getMessage());
 

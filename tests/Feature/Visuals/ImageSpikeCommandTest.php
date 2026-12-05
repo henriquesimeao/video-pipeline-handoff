@@ -27,7 +27,7 @@ it('shows the estimate, generates after confirmation and saves the image with it
     $this->travelTo(now()->setDate(2026, 12, 5)->setTime(20, 30, 15)->utc());
 
     $this->artisan('pipeline:image-spike', ['prompt' => 'A tall elevator shaft', '--aspect' => '9:16'])
-        ->expectsOutput('Modelo gemini-nano-banana-2.1, proporção 9:16, tamanho 1K.')
+        ->expectsOutput('Modelo gemini-nano-banana-2.1, proporção 9:16, tamanho 1K, raciocínio padrão do modelo.')
         ->expectsOutput('Custo estimado: US$ 0.0406 (imagem 1120 tokens = US$ 0.0336; raciocínio + texto 900 tokens = US$ 0.0068; entrada 100 tokens = US$ 0.0002).')
         ->expectsConfirmation(ImageSpikeCommand::CONFIRMATION, 'yes')
         ->expectsOutput('Campos presentes na resposta: steps[model_output], steps[model_output].content[image], usage.')

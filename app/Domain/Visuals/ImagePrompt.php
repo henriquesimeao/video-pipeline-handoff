@@ -40,6 +40,8 @@ final readonly class ImagePrompt
             'model' => $this->model,
             'aspect_ratio' => $this->aspectRatio,
             'image_size' => $this->size,
+            // Only when set, so hashes from before the setting existed stay valid.
+            ...(is_string($thinking = config('pipeline.visuals.thinking_level')) ? ['thinking_level' => $thinking] : []),
         ]);
     }
 
