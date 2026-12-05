@@ -73,14 +73,14 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T12 | concluída, revisada e integrada (com T12b); 1380 testes na main; `pipeline:image-spike` disponível |
 | T12c | concluída e integrada (custo pelos tokens reais, decisão 88); 1637 testes |
 | T14a | implementada e revisada; correções na T14e (em execução) |
-| T14b | implementada e revisada; correções na T14d (em execução) |
+| T14b | concluída, revisada e integrada (com T14d); 1720 testes na main |
 | T14c | orquestração do render + modo teste (decisão 93) — aguardando T12c, T14a, T14b |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
 | T15 | a especificar |
 | T16 | a especificar |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
-- «Produzir»: depois de `AudioProduction::start()`, chamar `VisualProduction::start()` e `MusicProduction::start()`; somar as
+- ~~(feitos na T14b/T14d)~~ «Produzir»: depois de `AudioProduction::start()`, chamar `VisualProduction::start()` e `MusicProduction::start()`; somar as
   estimativas de imagem e música no modal; incluir `VisualProduction::blockers()` (falta `GEMINI_API_KEY`).
 - «Aprovar novo teto» / «Retomar»: retomar também etapas `visual` e `music` pausadas; visibilidade considera essas etapas.
 - Tela do vídeo: «Refazer imagem» e «Tentar de novo» por etapa `visual`; prévia de imagem (a rota de mídia hoje só serve áudio).
