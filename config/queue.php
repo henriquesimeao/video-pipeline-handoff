@@ -70,10 +70,13 @@ return [
             'driver' => 'redis',
             'connection' => env('REDIS_QUEUE_CONNECTION', 'default'),
             'queue' => env('REDIS_QUEUE', 'default'),
-            // Must exceed the longest job timeout (GenerateSceneAudio: 180 s), or a running job is handed out twice.
+            // Must exceed the longest job timeout (GenerateSceneAudio: 200 s), or a running job is handed out twice.
             'retry_after' => (int) env('REDIS_QUEUE_RETRY_AFTER', 240),
             'block_for' => null,
-            'after_commit' => false,
+            // A job dispatched inside a database transaction is pushed only after it commits (dropped on rollback):
+            // «Produzir» creates the video and every step in one transaction (T14b), and a worker must never pick a
+            // job whose step is not committed yet.
+            'after_commit' => true,
         ],
 
         // Long jobs (GenerateMusic, queue `music`: timeout 600 s, HTTP timeout 300 s). `retry_after` must exceed the
@@ -84,7 +87,7 @@ return [
             'queue' => 'music',
             'retry_after' => 660,
             'block_for' => null,
-            'after_commit' => false,
+            'after_commit' => true,
         ],
 
         'deferred' => [

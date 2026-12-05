@@ -10,6 +10,8 @@ use App\Domain\Costs\BudgetCheck;
 use App\Domain\Costs\QuotaGate;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
+use App\Domain\Seo\SeoWarning;
+use App\Domain\Seo\VideoSeo;
 use App\Enums\Renderer;
 use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
@@ -25,8 +27,9 @@ use Filament\Schemas\Schema;
 use Illuminate\Support\HtmlString;
 
 /**
- * Header of the video page: the video, its budget (decision 59), the ElevenLabs credits (decision 60) and the full
- * narration player. The per-scene steps are in {@see StepsRelationManager}.
+ * Header of the video page: the video, its budget (decision 59), the ElevenLabs credits (decision 60), the SEO
+ * (decisions 69, 81) and the full narration player. The steps (audio, images, music, captions, SEO) are in
+ * {@see StepsRelationManager}.
  */
 final class VideoInfolist
 {
@@ -94,6 +97,14 @@ final class VideoInfolist
                             ->label('Extras aprovados no ciclo')
                             ->state(fn (): string => self::creditsExtra()),
                     ]),
+                Section::make('SEO')
+                    ->description('Título, descrição (com os capítulos do áudio) e tags enviados ao YouTube (decisões 69 e 81). Use «Editar SEO» no topo da página.')
+                    ->columnSpanFull()
+                    ->schema([
+                        TextEntry::make('seo_summary')
+                            ->hiddenLabel()
+                            ->state(fn (Video $record): HtmlString|string => self::seo($record)),
+                    ]),
                 Section::make('Narração completa')
                     ->columnSpanFull()
                     ->schema([
@@ -122,6 +133,52 @@ final class VideoInfolist
     public static function budget(Video $video): BudgetCheck
     {
         return app(VideoBudget::class)->check($video, '0');
+    }
+
+    /**
+     * `videos.seo` as shown on the page: warnings ({@see SeoWarning::message()}), title, description and tags with
+     * the YouTube counters. Every value is escaped.
+     */
+    public static function seo(Video $video): HtmlString|string
+    {
+        $seo = $video->getAttribute('seo');
+
+        if (! is_array($seo)) {
+            return 'Ainda não gerado: aparece quando todas as cenas tiverem áudio.';
+        }
+
+        $title = is_string($seo['title'] ?? null) ? $seo['title'] : '';
+        $description = is_string($seo['description'] ?? null) ? $seo['description'] : '';
+        $tags = is_array($seo['tags'] ?? null) ? array_values(array_filter($seo['tags'], is_string(...))) : [];
+        $warnings = is_array($seo[VideoSeo::WARNINGS] ?? null) ? array_values(array_filter($seo[VideoSeo::WARNINGS], is_string(...))) : [];
+
+        $html = '';
+        foreach ($warnings as $code) {
+            $html .= sprintf('<p style="color: rgb(180 83 9); margin-bottom: 0.25rem">⚠ %s</p>', e(SeoWarning::message($code)));
+        }
+
+        $html .= sprintf(
+            '<p style="font-weight: 600; margin-top: 0.5rem">Título <small style="font-weight: 400">(%s)</small></p><p>%s</p>',
+            e(VideoFigures::titleCounter($title)),
+            e($title),
+        );
+        $html .= sprintf(
+            '<p style="font-weight: 600; margin-top: 0.75rem">Descrição <small style="font-weight: 400">(%s)</small></p>'
+            .'<div style="white-space: pre-wrap">%s</div>',
+            e(VideoFigures::descriptionCounter($description)),
+            e($description),
+        );
+        $html .= sprintf(
+            '<p style="font-weight: 600; margin-top: 0.75rem">Tags <small style="font-weight: 400">(%s)</small></p><p>%s</p>',
+            e(VideoFigures::tagsCounter($tags)),
+            $tags === [] ? '—' : e(implode(', ', $tags)),
+        );
+
+        if (VideoSeo::isEdited($seo)) {
+            $html .= '<p style="margin-top: 0.5rem; font-size: 0.875rem; color: rgb(107 114 128)">Editado no painel: um áudio novo só atualiza o bloco de capítulos.</p>';
+        }
+
+        return new HtmlString($html);
     }
 
     private static function limit(BudgetCheck $check): string

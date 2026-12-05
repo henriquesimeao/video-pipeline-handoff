@@ -87,7 +87,7 @@ it('creates a channel', function (): void {
         ->and($channel->style)->toBeJsonEquivalentTo([
             'colors' => ['primary' => '#1e40af'],
             'logo' => null,
-            'audio' => ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 700, 'burn_captions_long' => false],
+            'audio' => ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 700],
         ]);
 });
 
@@ -256,7 +256,7 @@ it('edits a channel keeping its voice and empty JSON objects in style', function
             'colors' => new stdClass,
             'fonts' => new stdClass,
             // The «Áudio» section is always saved into style.audio (T09).
-            'audio' => (object) ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 700, 'burn_captions_long' => false],
+            'audio' => (object) ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 700],
         ]);
 });
 

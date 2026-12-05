@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Music;
 
+use App\Domain\Audio\PauseReason;
 use App\Domain\Costs\CostEstimator;
 use App\Domain\Costs\CostMath;
 use App\Enums\PipelineStepName;
@@ -13,6 +14,10 @@ use App\Exceptions\MissingPriceException;
 use App\Jobs\Music\GenerateMusic;
 use App\Models\PipelineStep;
 use App\Models\Video;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Cache\Lock;
+use Illuminate\Contracts\Cache\Repository as CacheRepository;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use InvalidArgumentException;
 
@@ -22,7 +27,11 @@ use InvalidArgumentException;
  * the mix (T14).
  *
  * Steps are never deleted and recreated (assets, ledger rows and approvals point to them): starting again returns
- * the existing step, and resuming or retrying resets its status.
+ * the existing step, and resuming, retrying or redoing resets its status.
+ *
+ * {@see GenerateMusic} is unique per step: a dispatch made while its unique lock is held would be dropped silently,
+ * so «Refazer trilha», «Tentar de novo» and {@see resume()} check the lock first (read-only) and report `false`
+ * instead of queueing nothing.
  */
 final readonly class MusicProduction
 {
@@ -32,10 +41,10 @@ final readonly class MusicProduction
     ) {}
 
     /**
-     * Estimate in USD of the video's track: 0 when an earlier video of the channel has it (reuse), null without a
-     * usable `music-credit` price or when the revision has no `music`.
+     * What «Produzir» will do for the video's track; null when the revision has no `music` (no track, no cost:
+     * decision 83). The video may be unsaved (the plan shown before creating it).
      */
-    public function estimate(Video $video): ?string
+    public function plan(Video $video): ?MusicPlan
     {
         $track = MusicTrack::for($video);
 
@@ -43,17 +52,33 @@ final readonly class MusicProduction
             return null;
         }
 
-        if ($this->assets->findReusable($track->inputHash(), $track->channel, $video) !== null) {
-            return CostMath::amount('0');
-        }
+        $reused = $this->assets->findReusable($track->inputHash(), $track->channel, $video->exists ? $video : null) !== null;
 
-        try {
-            return $this->estimator->estimate(
-                MusicGenerator::PROVIDER, MusicGenerator::SKU, $track->credits(), expectedBase: MusicGenerator::UNIT_BASE,
-            );
-        } catch (MissingPriceException|InvalidArgumentException) {
-            return null;
-        }
+        return new MusicPlan(
+            lengthMs: $track->settings->lengthMs,
+            credits: $reused ? 0 : $track->credits(),
+            reused: $reused,
+            estimatedCostUsd: $reused ? CostMath::amount('0') : $this->estimateCredits($track->credits()),
+        );
+    }
+
+    /**
+     * Estimate in USD of the video's track: 0 when an earlier video of the channel has it (reuse), null without a
+     * usable `music-credit` price or when the revision has no `music`.
+     */
+    public function estimate(Video $video): ?string
+    {
+        return $this->plan($video)?->estimatedCostUsd;
+    }
+
+    /**
+     * Estimate of generating the step's track again (no reuse); null without a usable price or `music`.
+     */
+    public function redoEstimate(PipelineStep $step): ?string
+    {
+        $credits = MusicGenerator::creditsOfStep($step);
+
+        return $credits === 0 ? null : $this->estimateCredits($credits);
     }
 
     /**
@@ -88,31 +113,51 @@ final readonly class MusicProduction
     }
 
     /**
-     * After a budget or quota approval: a paused `music` step back to `pending`, the video back to `producing`, and
-     * queued again.
+     * After a budget or quota approval or «Retomar»: a paused `music` step (only when paused for `$reason`, if given)
+     * back to `pending`, the video back to `producing`, and queued again.
+     *
+     * The unique lock is checked first: while a job of the step holds it (e.g. the job that paused the step has not
+     * ended yet), a dispatch would be dropped silently, so nothing changes and false is returned. The flip is a
+     * conditional update (`paused` → `pending`): when the step changed meanwhile, nothing is queued either.
      *
      * @return bool whether a job was queued
      */
-    public function resume(Video $video): bool
+    public function resume(Video $video, ?PauseReason $reason = null): bool
     {
-        $step = DB::transaction(function () use ($video): ?PipelineStep {
-            $step = $this->step($video);
+        $step = $this->step($video);
 
-            if ($step === null || $step->status !== PipelineStepStatus::Paused) {
-                return null;
+        if ($step === null || $step->status !== PipelineStepStatus::Paused) {
+            return false;
+        }
+
+        if ($reason !== null && PauseReason::of($step->error) !== $reason) {
+            return false;
+        }
+
+        if ($this->isQueued($step)) {
+            return false;
+        }
+
+        $moved = DB::transaction(function () use ($video, $step): bool {
+            $changed = PipelineStep::query()
+                ->whereKey($step->getKey())
+                ->where('status', PipelineStepStatus::Paused->value)
+                ->where('error', $step->error)
+                ->update(['status' => PipelineStepStatus::Pending->value, 'error' => null]);
+
+            if ($changed !== 1) {
+                return false;
             }
-
-            $step->forceFill(['status' => PipelineStepStatus::Pending, 'error' => null])->save();
 
             $video->refresh();
             if ($video->status === VideoStatus::PausedBudget) {
                 $video->forceFill(['status' => VideoStatus::Producing])->save();
             }
 
-            return $step;
+            return true;
         });
 
-        if ($step === null) {
+        if (! $moved) {
             return false;
         }
 
@@ -122,26 +167,83 @@ final readonly class MusicProduction
     }
 
     /**
-     * «Tentar de novo» on a failed `music` step (reuse allowed: a track paid but not recorded records its cost now).
+     * Queues the video's `music` step when it is `pending` with no job holding its unique lock (a dispatch lost when
+     * the queue was unavailable; «Retomar», T14d M1).
+     *
+     * @return bool whether a job was queued
+     */
+    public function dispatch(Video $video): bool
+    {
+        $step = $this->step($video);
+
+        if ($step === null || $step->status !== PipelineStepStatus::Pending || $this->isQueued($step)) {
+            return false;
+        }
+
+        GenerateMusic::dispatch((string) $step->getKey());
+
+        return true;
+    }
+
+    /**
+     * Frees the unique lock of the step's {@see GenerateMusic} after its push failed (the queue refused it after the
+     * lock was taken), so the step can be queued again.
+     */
+    public function releaseQueued(PipelineStep $step): void
+    {
+        (new UniqueLock(app(CacheRepository::class)))->release(new GenerateMusic((string) $step->getKey()));
+    }
+
+    /**
+     * «Tentar de novo» on a failed `music` step (reuse allowed: a track paid but not recorded records its cost now;
+     * after a failed «Refazer trilha», the track is generated again).
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
      *
      * @throws InvalidArgumentException when the step is not a failed music step
      */
-    public function retry(PipelineStep $step): void
+    public function retry(PipelineStep $step): bool
     {
-        $step->refresh();
+        $this->assertMusicStep($step, PipelineStepStatus::Failed);
 
-        if ($step->step !== PipelineStepName::Music || $step->status !== PipelineStepStatus::Failed) {
-            throw new InvalidArgumentException(sprintf(
-                'Only a failed music step can be retried (step %s is %s "%s").',
-                $step->getKey(),
-                $step->step->value,
-                $step->status->value,
-            ));
+        if ($this->isQueued($step)) {
+            return false;
         }
 
         $step->forceFill(['status' => PipelineStepStatus::Pending, 'error' => null, 'finished_at' => null])->save();
 
         GenerateMusic::dispatch((string) $step->getKey());
+
+        return true;
+    }
+
+    /**
+     * «Refazer trilha»: generates the track again (never reused, also on a later «Tentar de novo», until a new
+     * track is stored); the video's old music asset is replaced (its file stays while another asset uses it).
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
+     *
+     * @throws InvalidArgumentException when the step is not a finished music step
+     */
+    public function redo(PipelineStep $step): bool
+    {
+        $this->assertMusicStep($step, PipelineStepStatus::Done);
+
+        if ($this->isQueued($step)) {
+            return false;
+        }
+
+        MusicGenerator::markRedo($step);
+        $step->forceFill([
+            'status' => PipelineStepStatus::Pending,
+            'error' => null,
+            'finished_at' => null,
+            'estimated_cost_usd' => $this->redoEstimate($step),
+        ])->save();
+
+        GenerateMusic::dispatch((string) $step->getKey(), true);
+
+        return true;
     }
 
     /**
@@ -155,5 +257,51 @@ final readonly class MusicProduction
             ->orderBy('created_at')
             ->orderBy('id')
             ->first();
+    }
+
+    /**
+     * Whether a {@see GenerateMusic} of the step holds its unique lock (queued, waiting a retry or running). Read
+     * without taking the lock, so a concurrent dispatch is never dropped because of this check.
+     */
+    public function isQueued(PipelineStep $step): bool
+    {
+        $lock = Cache::lock(UniqueLock::getKey(new GenerateMusic((string) $step->getKey())), 1);
+
+        if ($lock instanceof Lock) {
+            return $lock->isLocked();
+        }
+
+        // A lock driver without a read-only check: take it for an instant.
+        if (! $lock->get()) {
+            return true;
+        }
+
+        $lock->release();
+
+        return false;
+    }
+
+    private function estimateCredits(int $credits): ?string
+    {
+        try {
+            return $this->estimator->estimate(MusicGenerator::PROVIDER, MusicGenerator::SKU, $credits, expectedBase: MusicGenerator::UNIT_BASE);
+        } catch (MissingPriceException|InvalidArgumentException) {
+            return null;
+        }
+    }
+
+    private function assertMusicStep(PipelineStep $step, PipelineStepStatus $status): void
+    {
+        $step->refresh();
+
+        if ($step->step !== PipelineStepName::Music || $step->status !== $status) {
+            throw new InvalidArgumentException(sprintf(
+                'Only a music step with status "%s" can do that (step %s is %s "%s").',
+                $status->value,
+                $step->getKey(),
+                $step->step->value,
+                $step->status->value,
+            ));
+        }
     }
 }

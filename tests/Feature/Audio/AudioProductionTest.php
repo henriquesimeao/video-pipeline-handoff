@@ -13,6 +13,7 @@ use App\Domain\Audio\Wav;
 use App\Domain\Costs\CostMath;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
+use App\Domain\Production\VideoProduction;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -51,6 +52,11 @@ beforeEach(function (): void {
 function production(): AudioProduction
 {
     return app(AudioProduction::class);
+}
+
+function videoGates(): VideoProduction
+{
+    return app(VideoProduction::class);
 }
 
 /**
@@ -303,11 +309,11 @@ describe('budget gate (decision 59)', function (): void {
             ->and(collect(audioStepsOf($video))->pluck('status')->unique()->all())->toBe([PipelineStepStatus::Paused])
             ->and(PauseReason::of(audioStepsOf($video)[0]->error))->toBe(PauseReason::Budget)
             ->and(audioStepsOf($video)[0]->error)->toContain('passa do limite (US$ 0,05, orçamento do canal)')
-            ->and(production()->isPausedFor($video, PauseReason::Budget))->toBeTrue()
+            ->and(videoGates()->isPausedFor($video, PauseReason::Budget))->toBeTrue()
             ->and(AudioFakes::ttsRequests())->toBe([]);
 
-        $limit = production()->suggestedLimit($video);
-        $approval = production()->approveBudget($video, $limit, User::factory()->create(), 'ok');
+        $limit = videoGates()->suggestedLimit($video);
+        $approval = videoGates()->approveBudget($video, $limit, User::factory()->create(), 'ok');
 
         expect($approval)->toBeInstanceOf(BudgetApproval::class)
             ->and($approval->pipeline_step_id)->toBe(audioStepsOf($video)[0]->getKey())
@@ -323,10 +329,10 @@ describe('budget gate (decision 59)', function (): void {
         stepOf($video, 's001')->forceFill(['status' => PipelineStepStatus::Paused, 'error' => PauseReason::Budget->prefix().' teste'])->save();
         $projected = app(VideoBudget::class)->check($video, '0')->projectedTotalUsd;
 
-        expect(production()->suggestedLimit($video))->toBe(UsdFormat::ceilToCent($projected))
-            ->and(bccomp(production()->suggestedLimit($video), $projected, 4))->toBeGreaterThanOrEqual(0);
+        expect(videoGates()->suggestedLimit($video))->toBe(UsdFormat::ceilToCent($projected))
+            ->and(bccomp(videoGates()->suggestedLimit($video), $projected, 4))->toBeGreaterThanOrEqual(0);
 
-        production()->approveBudget($video, '0.01', User::factory()->create());
+        videoGates()->approveBudget($video, '0.01', User::factory()->create());
     })->throws(InvalidArgumentException::class, 'below the projected total');
 });
 
@@ -339,15 +345,15 @@ describe('quota gate (decision 60)', function (): void {
         expect($video->status)->toBe(VideoStatus::PausedBudget)
             ->and(collect(audioStepsOf($video))->pluck('status')->unique()->all())->toBe([PipelineStepStatus::Paused])
             ->and(PauseReason::of(audioStepsOf($video)[0]->error))->toBe(PauseReason::Quota)
-            ->and(production()->isPausedFor($video, PauseReason::Budget))->toBeFalse()
+            ->and(videoGates()->isPausedFor($video, PauseReason::Budget))->toBeFalse()
             ->and(AudioFakes::ttsRequests())->toBe([]);
 
-        $need = production()->quotaNeed($video);
+        $need = videoGates()->quotaNeed($video);
         $totalCredits = array_sum(array_map('mb_strlen', exampleNarrations()));
         expect($need->credits)->toBe($totalCredits)
             ->and($need->shortfall())->toBe(599_950 + $totalCredits - 600_000);
 
-        $approval = production()->approveQuota($video, $need->shortfall(), User::factory()->create());
+        $approval = videoGates()->approveQuota($video, $need->shortfall(), User::factory()->create());
 
         expect($approval)->toBeInstanceOf(ProviderQuotaApproval::class)
             ->and($approval->cycle_resets_at->getTimestamp())->toBe(AudioFakes::RESET_UNIX)
@@ -359,7 +365,7 @@ describe('quota gate (decision 60)', function (): void {
         AudioFakes::fakeApi(subscription: fn (): mixed => Http::response(AudioFakes::subscription(used: 599_950)));
         $video = production()->start(AudioFakes::revision());
 
-        production()->approveQuota($video, 1, User::factory()->create());
+        videoGates()->approveQuota($video, 1, User::factory()->create());
     })->throws(InvalidArgumentException::class, 'Libere ao menos');
 
     it('asks to check the plan when the cycle reset is unknown', function (): void {
@@ -367,9 +373,9 @@ describe('quota gate (decision 60)', function (): void {
         $video = production()->start(AudioFakes::revision());
 
         expect(audioStepsOf($video)[0]->error)->toContain('não informou a renovação do ciclo')
-            ->and(production()->quotaNeed($video)->quota)->toBeNull();
+            ->and(videoGates()->quotaNeed($video)->quota)->toBeNull();
 
-        production()->approveQuota($video, 10_000, User::factory()->create());
+        videoGates()->approveQuota($video, 10_000, User::factory()->create());
     })->throws(InvalidArgumentException::class, 'não é possível liberar créditos extras');
 
     it('counts the credits of other scenes being generated now', function (): void {

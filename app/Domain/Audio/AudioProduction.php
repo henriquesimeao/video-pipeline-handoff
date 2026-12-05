@@ -6,12 +6,9 @@ namespace App\Domain\Audio;
 
 use App\Domain\Audio\ElevenLabs\ElevenLabsAccount;
 use App\Domain\Audio\ElevenLabs\ElevenLabsInvalidRequest;
-use App\Domain\Costs\BudgetCheck;
 use App\Domain\Costs\CostEstimator;
 use App\Domain\Costs\CostMath;
-use App\Domain\Costs\QuotaGate;
-use App\Domain\Costs\UsdFormat;
-use App\Domain\Costs\VideoBudget;
+use App\Domain\Production\VideoProduction;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\Renderer;
@@ -19,34 +16,33 @@ use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Exceptions\MissingPriceException;
 use App\Jobs\Audio\GenerateSceneAudio;
-use App\Models\BudgetApproval;
 use App\Models\PipelineStep;
-use App\Models\ProviderQuotaApproval;
 use App\Models\ScriptRevision;
-use App\Models\User;
 use App\Models\Video;
-use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
+use Throwable;
 
 /**
- * Audio production of a video, as driven from the panel (decisions 49, 56, 59, 60):
- * «Produzir» ({@see start()}), «Retomar» ({@see resumeWithoutApproval()}), resuming after an approval,
- * «Refazer áudio» and «Tentar de novo».
+ * Audio production of a video (decisions 49, 56): the audio part of «Produzir», resuming the audio steps after an
+ * approval, «Refazer áudio» and «Tentar de novo».
  *
- * «Produzir» creates the video (`producing`), one `audio` step per scene (with its estimate, 0 when the audio will be
- * reused) and one `captions` step, then dispatches the scenes on queue `audio`: as a chain in script order when the
- * voice's model supports request stitching (decision 51), else as a batch in parallel. It is serialised per revision
- * (a double click never creates two videos at once).
+ * «Produzir» in the panel is {@see VideoProduction::start()}: it uses {@see blockers()}, {@see plan()},
+ * {@see createVideo()} and {@see dispatch()} together with the images, the music and the SEO. {@see start()} is the
+ * audio-only variant (video + audio/captions steps), kept for scripts and tests.
+ *
+ * The audio scenes are dispatched on queue `audio`: as a chain in script order when the voice's model supports request
+ * stitching (decision 51), else as a batch in parallel.
  *
  * Only `pending` steps that are not already queued or waiting a retry are dispatched ({@see AudioStepMarkers}), and a
- * video never runs two chains: while its chain runs, other pending steps go as single jobs. Approvals are serialised
- * (per video for the budget, per provider for the quota) and checked again under the lock, so a second submit writes
- * nothing ({@see ApprovalNotNeeded}).
+ * video never runs two chains: while its chain runs, other pending steps go as single jobs. When the queue refuses
+ * the push, the markers taken for it (and the chain marker) are removed before the exception goes up, so the steps
+ * can be queued again (T14d M1). Approvals, «Retomar» and the pause queries over every step type are in
+ * {@see VideoProduction}.
  *
  * Steps are never deleted and recreated (assets, ledger rows and approvals point to them): redoing resets the status.
  */
@@ -58,15 +54,9 @@ final readonly class AudioProduction
     /** Lifetime of the «Produzir» lock of a revision (creating the video and its steps takes well under it). */
     public const int PRODUCE_LOCK_SECONDS = 30;
 
-    public const int APPROVAL_LOCK_SECONDS = 30;
-
-    public const int APPROVAL_LOCK_WAIT_SECONDS = 10;
-
     public function __construct(
         private ElevenLabsAccount $account,
         private CostEstimator $estimator,
-        private VideoBudget $budget,
-        private QuotaGate $quotaGate,
         private SceneAudioAssets $assets,
         private SceneAudioGenerator $generator,
         private AudioStepMarkers $markers,
@@ -77,18 +67,8 @@ final readonly class AudioProduction
         return "produce:{$revisionId}";
     }
 
-    public static function budgetApprovalLockKey(string $videoId): string
-    {
-        return "budget-approval:{$videoId}";
-    }
-
-    public static function quotaApprovalLockKey(string $provider): string
-    {
-        return "quota-approval:{$provider}";
-    }
-
     /**
-     * Why «Produzir» is not possible for the revision now (pt_BR); empty when it is. Includes the account's plan
+     * Why the audio of the revision cannot be produced now (pt_BR); empty when it can. Includes the account's plan
      * when it can be read (the panel read is memoised per request): below Pro, `pcm_44100` is refused (decision 66).
      *
      * @return list<string>
@@ -130,7 +110,7 @@ final readonly class AudioProduction
     }
 
     /**
-     * Numbers of the «Produzir» confirmation. `$withSubscription` false skips the ElevenLabs call.
+     * Numbers of the audio part of the «Produzir» confirmation. `$withSubscription` false skips the ElevenLabs call.
      */
     public function plan(ScriptRevision $revision, bool $withSubscription = true): ProductionPlan
     {
@@ -166,8 +146,9 @@ final readonly class AudioProduction
     }
 
     /**
-     * «Produzir»: creates the video and its steps in one transaction, then dispatches the audio. Serialised per
-     * revision: a second call while one runs (double click) is refused.
+     * Audio only: creates the video with its audio and captions steps in one transaction, then dispatches the audio.
+     * Serialised per revision (same lock as {@see VideoProduction::start()}): a second call while one runs is
+     * refused. «Produzir» in the panel uses {@see VideoProduction::start()}.
      *
      * @throws ProductionBlocked when {@see blockers()} is not empty or another «Produzir» of the revision is running
      */
@@ -176,8 +157,7 @@ final readonly class AudioProduction
         $lock = Cache::lock(self::produceLockKey((string) $revision->getKey()), self::PRODUCE_LOCK_SECONDS);
 
         if (! $lock->get()) {
-            throw new ProductionBlocked(['Esta revisão já está sendo enviada para produção agora (clique duplo?): '
-                .'nenhum vídeo novo foi criado. Confira a lista de vídeos.']);
+            throw ProductionBlocked::alreadyStarting();
         }
 
         try {
@@ -195,40 +175,46 @@ final readonly class AudioProduction
         }
 
         $plan = $this->plan($revision, withSubscription: false);
-
-        $video = DB::transaction(function () use ($revision, $plan): Video {
-            $video = Video::query()->create([
-                'script_revision_id' => $revision->getKey(),
-                'kind' => $plan->kind,
-                'short_key' => null,
-                'renderer' => $plan->renderer,
-                'status' => VideoStatus::Producing,
-            ]);
-
-            foreach ($plan->scenes as $scene) {
-                PipelineStep::query()->create([
-                    'video_id' => $video->getKey(),
-                    'step' => PipelineStepName::Audio,
-                    'scene_key' => $scene->sceneId,
-                    'status' => PipelineStepStatus::Pending,
-                    'attempts' => 0,
-                    'estimated_cost_usd' => $scene->estimatedCostUsd,
-                ]);
-            }
-
-            PipelineStep::query()->create([
-                'video_id' => $video->getKey(),
-                'step' => PipelineStepName::Captions,
-                'scene_key' => null,
-                'status' => PipelineStepStatus::Pending,
-                'attempts' => 0,
-                'estimated_cost_usd' => null,
-            ]);
-
-            return $video;
-        });
+        $video = DB::transaction(fn (): Video => $this->createVideo($revision, $plan));
 
         $this->dispatch($video);
+
+        return $video;
+    }
+
+    /**
+     * Creates the video (`producing`), one `audio` step per scene of `$plan` (with its estimate) and the `captions`
+     * step, without dispatching anything. Call inside a transaction, then {@see dispatch()} after it commits.
+     */
+    public function createVideo(ScriptRevision $revision, ProductionPlan $plan): Video
+    {
+        $video = Video::query()->create([
+            'script_revision_id' => $revision->getKey(),
+            'kind' => $plan->kind,
+            'short_key' => null,
+            'renderer' => $plan->renderer,
+            'status' => VideoStatus::Producing,
+        ]);
+
+        foreach ($plan->scenes as $scene) {
+            PipelineStep::query()->create([
+                'video_id' => $video->getKey(),
+                'step' => PipelineStepName::Audio,
+                'scene_key' => $scene->sceneId,
+                'status' => PipelineStepStatus::Pending,
+                'attempts' => 0,
+                'estimated_cost_usd' => $scene->estimatedCostUsd,
+            ]);
+        }
+
+        PipelineStep::query()->create([
+            'video_id' => $video->getKey(),
+            'step' => PipelineStepName::Captions,
+            'scene_key' => null,
+            'status' => PipelineStepStatus::Pending,
+            'attempts' => 0,
+            'estimated_cost_usd' => null,
+        ]);
 
         return $video;
     }
@@ -264,7 +250,15 @@ final readonly class AudioProduction
             }
 
             $jobs = array_map(static fn (string $id): GenerateSceneAudio => new GenerateSceneAudio($id, false, $chainToken), $ids);
-            Bus::chain($jobs)->onQueue(GenerateSceneAudio::QUEUE)->dispatch();
+
+            try {
+                Bus::chain($jobs)->onQueue(GenerateSceneAudio::QUEUE)->dispatch();
+            } catch (Throwable $exception) {
+                $this->unclaim($ids);
+                $this->markers->endChain($videoId, $chainToken);
+
+                throw $exception;
+            }
 
             return count($jobs);
         }
@@ -277,35 +271,49 @@ final readonly class AudioProduction
 
         if ($script->stitching()) {
             // The video's chain is running: never a second chain.
-            foreach ($ids as $id) {
-                GenerateSceneAudio::dispatch($id);
+            foreach ($ids as $index => $id) {
+                try {
+                    GenerateSceneAudio::dispatch($id);
+                } catch (Throwable $exception) {
+                    $this->unclaim(array_slice($ids, $index));
+
+                    throw $exception;
+                }
             }
 
             return count($ids);
         }
 
-        Bus::batch(array_map(static fn (string $id): GenerateSceneAudio => new GenerateSceneAudio($id), $ids))
-            ->name('Áudio do vídeo '.$videoId)
-            ->allowFailures()
-            ->onQueue(GenerateSceneAudio::QUEUE)
-            ->dispatch();
+        try {
+            Bus::batch(array_map(static fn (string $id): GenerateSceneAudio => new GenerateSceneAudio($id), $ids))
+                ->name('Áudio do vídeo '.$videoId)
+                ->allowFailures()
+                ->onQueue(GenerateSceneAudio::QUEUE)
+                ->dispatch();
+        } catch (Throwable $exception) {
+            $this->unclaim($ids);
+
+            throw $exception;
+        }
 
         return count($ids);
     }
 
     /**
-     * After an approval: paused audio steps back to `pending`, the video back to `producing`, and dispatch.
+     * After an approval: paused audio steps back to `pending` (only those paused for `$reason` when given), the
+     * video back to `producing`, and dispatch.
      *
      * @return int number of jobs queued
      */
-    public function resume(Video $video): int
+    public function resume(Video $video, ?PauseReason $reason = null): int
     {
-        DB::transaction(function () use ($video): void {
+        DB::transaction(function () use ($video, $reason): void {
             PipelineStep::query()
                 ->where('video_id', $video->getKey())
                 ->where('step', PipelineStepName::Audio)
                 ->where('status', PipelineStepStatus::Paused)
                 ->get()
+                ->filter(static fn (PipelineStep $step): bool => $reason === null || PauseReason::of($step->error) === $reason)
                 ->each(fn (PipelineStep $step): bool => $step->forceFill([
                     'status' => PipelineStepStatus::Pending,
                     'error' => null,
@@ -318,208 +326,6 @@ final readonly class AudioProduction
         });
 
         return $this->dispatch($video);
-    }
-
-    /**
-     * Whether some audio step of the video is paused (budget or quota).
-     */
-    public function isPaused(Video $video): bool
-    {
-        return PipelineStep::query()
-            ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Audio)
-            ->where('status', PipelineStepStatus::Paused)
-            ->exists();
-    }
-
-    /**
-     * «Retomar» (T09b M3): checks both gates again now and resumes the paused scenes without writing any approval
-     * when they pass (e.g. the channel budget was raised or the credits renewed). Otherwise nothing changes and the
-     * reasons say which approval is still needed — or, when ElevenLabs gives no cycle date, that the plan must be
-     * checked.
-     */
-    public function resumeWithoutApproval(Video $video): ResumeAttempt
-    {
-        $paused = PipelineStep::query()
-            ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Audio)
-            ->where('status', PipelineStepStatus::Paused)
-            ->get();
-
-        if ($paused->isEmpty()) {
-            return new ResumeAttempt(false, 0, ['Nenhuma cena deste vídeo está pausada.']);
-        }
-
-        $reasons = [];
-        $budget = $this->budget->check($video, '0');
-
-        if (! $budget->allowed) {
-            $reasons[] = sprintf(
-                'O orçamento ainda não cobre o previsto (%s; limite %s, %s): use «Aprovar novo teto».',
-                UsdFormat::usd($budget->projectedTotalUsd, 4),
-                UsdFormat::usd($budget->limitUsd, 2),
-                $budget->limitSource === BudgetCheck::LIMIT_FROM_APPROVAL ? 'teto aprovado' : 'orçamento do canal',
-            );
-        }
-
-        $credits = (int) $paused->sum(fn (PipelineStep $step): int => $this->generator->creditsFor($step))
-            + $this->generator->runningCredits();
-        $quotaReason = $this->quotaResumeReason($credits);
-
-        if ($quotaReason !== null) {
-            $reasons[] = $quotaReason;
-        }
-
-        if ($reasons !== []) {
-            return new ResumeAttempt(false, 0, $reasons);
-        }
-
-        return new ResumeAttempt(true, $this->resume($video), []);
-    }
-
-    /**
-     * Why the account cannot cover `$credits` now (pt_BR), null when it can.
-     */
-    private function quotaResumeReason(int $credits): ?string
-    {
-        $subscription = $this->account->trySubscription(ElevenLabsAccount::JOB_MAX_AGE_SECONDS);
-
-        if ($subscription === null) {
-            return 'Não foi possível ler os créditos da ElevenLabs agora (indisponível): tente de novo em instantes.';
-        }
-
-        $quota = ElevenLabsAccount::quota($subscription);
-
-        if ($quota === null) {
-            $shortfall = max(0, $subscription->characterCount + $credits - $subscription->characterLimit);
-
-            return $shortfall === 0 ? null : sprintf(
-                'Faltam %s créditos da ElevenLabs (usados %s de %s) e o plano não informa a data de renovação do ciclo, '
-                .'então não há como liberar créditos extras: verifique o plano da conta.',
-                UsdFormat::credits($shortfall),
-                UsdFormat::credits($subscription->characterCount),
-                UsdFormat::credits($subscription->characterLimit),
-            );
-        }
-
-        $check = $this->quotaGate->check($quota, $credits);
-
-        return $check->allowed ? null : sprintf(
-            'Ainda faltam %s créditos da ElevenLabs no ciclo atual (usados %s de %s, extras aprovados %s): use «Liberar créditos extras».',
-            UsdFormat::credits($check->shortfall),
-            UsdFormat::credits($check->used),
-            UsdFormat::credits($check->limit),
-            UsdFormat::credits($check->approvedExtra),
-        );
-    }
-
-    /**
-     * Whether some audio step of the video is paused for `$reason`.
-     */
-    public function isPausedFor(Video $video, PauseReason $reason): bool
-    {
-        return PipelineStep::query()
-            ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Audio)
-            ->where('status', PipelineStepStatus::Paused)
-            ->pluck('error')
-            ->contains(fn (?string $error): bool => PauseReason::of($error) === $reason);
-    }
-
-    /**
-     * Limit prefilled in «Aprovar novo teto»: the projected total rounded up to the cent.
-     */
-    public function suggestedLimit(Video $video): string
-    {
-        return UsdFormat::ceilToCent($this->budget->check($video, '0')->projectedTotalUsd);
-    }
-
-    /**
-     * «Aprovar novo teto» (decision 59): records the approval (linked to the first step paused for the budget) and
-     * resumes the video. Serialised per video and checked again under the lock (T09b M4).
-     *
-     * @throws InvalidArgumentException when the limit is below the projected total or out of range
-     * @throws ApprovalNotNeeded when no scene is paused for the budget any more (e.g. a second submit); nothing written
-     * @throws LockTimeoutException when another approval of the video holds the lock for too long
-     */
-    public function approveBudget(Video $video, string $limitUsd, User $by, ?string $note = null): BudgetApproval
-    {
-        return Cache::lock(self::budgetApprovalLockKey((string) $video->getKey()), self::APPROVAL_LOCK_SECONDS)->block(
-            self::APPROVAL_LOCK_WAIT_SECONDS,
-            function () use ($video, $limitUsd, $by, $note): BudgetApproval {
-                $pausedStep = $this->pausedSteps($video, PauseReason::Budget)[0] ?? null;
-
-                if ($pausedStep === null) {
-                    throw ApprovalNotNeeded::budget();
-                }
-
-                $approval = $this->budget->approve($video, $limitUsd, $by, $pausedStep, $note);
-                $this->resume($video);
-
-                return $approval;
-            },
-        );
-    }
-
-    /**
-     * Credits the video needs from the account to resume (live reading, at most 30 s old).
-     */
-    public function quotaNeed(Video $video): QuotaNeed
-    {
-        $paused = $this->pausedSteps($video, PauseReason::Quota);
-        $credits = array_sum(array_map(fn (PipelineStep $step): int => $this->generator->creditsFor($step), $paused))
-            + $this->generator->runningCredits();
-
-        $subscription = $this->account->trySubscription(ElevenLabsAccount::JOB_MAX_AGE_SECONDS);
-        $quota = $subscription === null ? null : ElevenLabsAccount::quota($subscription);
-
-        return new QuotaNeed($subscription, $quota, $credits, $quota === null ? null : $this->quotaGate->check($quota, $credits));
-    }
-
-    /**
-     * «Liberar créditos extras» (decision 60): approves `$extraCredits` for the current cycle (valid for every video)
-     * and resumes this video. Serialised per provider and checked again under the lock (T09b M4).
-     *
-     * @throws InvalidArgumentException when the cycle is unknown or `$extraCredits` is below the shortfall
-     * @throws ApprovalNotNeeded when no scene is paused for the quota any more, or the extras already approved cover
-     *                           it (then the video is resumed); nothing written
-     * @throws LockTimeoutException when another quota approval holds the lock for too long
-     */
-    public function approveQuota(Video $video, int $extraCredits, User $by, ?string $note = null): ProviderQuotaApproval
-    {
-        return Cache::lock(self::quotaApprovalLockKey(ElevenLabsAccount::PROVIDER), self::APPROVAL_LOCK_SECONDS)->block(
-            self::APPROVAL_LOCK_WAIT_SECONDS,
-            function () use ($video, $extraCredits, $by, $note): ProviderQuotaApproval {
-                if (! $this->isPausedFor($video, PauseReason::Quota)) {
-                    throw ApprovalNotNeeded::quota();
-                }
-
-                $need = $this->quotaNeed($video);
-
-                if ($need->quota === null) {
-                    throw new InvalidArgumentException('A ElevenLabs não informou o ciclo atual da conta; não é possível liberar créditos extras.');
-                }
-
-                if ($need->check?->allowed === true) {
-                    $this->resume($video);
-
-                    throw ApprovalNotNeeded::quotaCovered();
-                }
-
-                if ($extraCredits < $need->shortfall()) {
-                    throw new InvalidArgumentException(sprintf(
-                        'Libere ao menos %s créditos (o que falta para as cenas pausadas).',
-                        UsdFormat::credits($need->shortfall()),
-                    ));
-                }
-
-                $approval = $this->quotaGate->approve($need->quota, $extraCredits, $by, $note);
-                $this->account->forget();
-                $this->resume($video);
-
-                return $approval;
-            },
-        );
     }
 
     /**
@@ -594,6 +400,19 @@ final readonly class AudioProduction
         }
 
         return $ids;
+    }
+
+    /**
+     * Removes the queued markers of steps whose job could not be pushed (the queue refused it), so they can be
+     * queued again.
+     *
+     * @param  list<string>  $ids
+     */
+    private function unclaim(array $ids): void
+    {
+        foreach ($ids as $id) {
+            $this->markers->release($id);
+        }
     }
 
     private function scenePlan(AudioScript $script, ScriptScene $scene, bool $hasPrice): ScenePlan
@@ -681,19 +500,6 @@ final readonly class AudioProduction
             ->get();
 
         return $steps->sortBy(fn (PipelineStep $step): int => $order[(string) $step->scene_key] ?? PHP_INT_MAX)->values()->all();
-    }
-
-    /**
-     * @return list<PipelineStep>
-     */
-    private function pausedSteps(Video $video, PauseReason $reason): array
-    {
-        $script = AudioScript::for(ScriptRevision::query()->findOrFail($video->script_revision_id));
-
-        return array_values(array_filter(
-            $this->audioSteps($video, $script, PipelineStepStatus::Paused),
-            static fn (PipelineStep $step): bool => PauseReason::of($step->error) === $reason,
-        ));
     }
 
     private function assertSceneStep(PipelineStep $step, PipelineStepStatus $status): void

@@ -25,6 +25,8 @@ use App\Models\PipelineStep;
 use App\Models\ProviderPrice;
 use App\Models\User;
 use App\Models\Video;
+use Illuminate\Bus\UniqueLock;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Http\Client\Request;
 use Illuminate\Queue\MaxAttemptsExceededException;
 use Illuminate\Queue\TimeoutExceededException;
@@ -52,10 +54,12 @@ function musicStepOf(Video $video): PipelineStep
     return PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Music)->sole();
 }
 
-function runMusicJob(PipelineStep $step): GenerateMusic
+function runMusicJob(PipelineStep $step, bool $force = false): GenerateMusic
 {
-    $job = (new GenerateMusic((string) $step->getKey()))->withFakeQueueInteractions();
+    $job = (new GenerateMusic((string) $step->getKey(), $force))->withFakeQueueInteractions();
     $job->handle(app(MusicGenerator::class));
+    // As the worker does when the job ends: the unique lock taken at dispatch is released.
+    (new UniqueLock(app(Repository::class)))->release($job);
 
     return $job;
 }
@@ -674,7 +678,7 @@ describe('errors and retries', function (): void {
         $step = music()->start(MusicFakes::video());
 
         music()->retry($step);
-    })->throws(InvalidArgumentException::class, 'Only a failed music step can be retried');
+    })->throws(InvalidArgumentException::class, 'Only a music step with status "failed" can do that');
 
     it('skips a step that is already done', function (): void {
         Bus::fake();

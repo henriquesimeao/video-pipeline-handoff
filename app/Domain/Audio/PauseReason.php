@@ -5,8 +5,9 @@ declare(strict_types=1);
 namespace App\Domain\Audio;
 
 /**
- * Why an audio step is `paused` (decisions 59 and 60). The reason is the start of the step's `error` text, so the
- * panel knows which approval resumes it: a new video limit, or extra ElevenLabs credits for the cycle.
+ * Why a paid step (`audio`, `visual` or `music`) is `paused` (decisions 59 and 60). The reason is the start of the
+ * step's `error` text, so the panel knows which approval resumes it: a new video limit, or extra ElevenLabs credits
+ * for the cycle. Images pause only for the budget.
  */
 enum PauseReason: string
 {

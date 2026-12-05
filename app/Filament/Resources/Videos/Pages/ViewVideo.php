@@ -5,16 +5,21 @@ declare(strict_types=1);
 namespace App\Filament\Resources\Videos\Pages;
 
 use App\Domain\Audio\ApprovalNotNeeded;
-use App\Domain\Audio\AudioProduction;
 use App\Domain\Audio\PauseReason;
 use App\Domain\Costs\CostMath;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
+use App\Domain\Production\VideoProduction;
+use App\Domain\Seo\SeoEditConflict;
+use App\Domain\Seo\VideoSeo;
+use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\VideoResource;
 use App\Models\User;
 use App\Models\Video;
 use Closure;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Hidden;
+use Filament\Forms\Components\TagsInput;
 use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
@@ -25,8 +30,9 @@ use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
 
 /**
- * Video page: status, budget, credits, steps per scene, players, and the approvals that resume a paused video
- * (decisions 59 and 60).
+ * Video page: status, budget, credits, SEO, every step with its media, and the approvals that resume a paused video
+ * (decisions 59 and 60) — for any paused audio, image or music step ({@see VideoProduction}). «Editar SEO» saves the
+ * owner's title, description and tags ({@see VideoSeo::edit()}, decision 81).
  *
  * @extends ViewRecord<Video>
  */
@@ -40,12 +46,14 @@ final class ViewVideo extends ViewRecord
             $this->resumeAction(),
             $this->approveBudgetAction(),
             $this->approveCreditsAction(),
+            $this->editSeoAction(),
         ];
     }
 
     /**
-     * «Retomar» (T09b M3): shown while a scene is paused; checks both gates again and resumes without an approval
-     * when they pass now (budget raised in the channel, credits renewed…).
+     * «Retomar» (T09b M3, T14d M1): shown while a step is paused, or a paid step has no job that will pick it up
+     * (lost dispatch, or refused by the queue at «Produzir»). Queues those again, then checks both gates and resumes
+     * the paused steps without an approval when they pass now (budget raised in the channel, credits renewed…).
      */
     private function resumeAction(): Action
     {
@@ -53,14 +61,20 @@ final class ViewVideo extends ViewRecord
             ->label('Retomar')
             ->icon(Heroicon::OutlinedPlay)
             ->color('gray')
-            ->visible(fn (): bool => app(AudioProduction::class)->isPaused($this->video()))
+            ->visible(function (): bool {
+                $production = app(VideoProduction::class);
+                $video = $this->video();
+
+                return $production->isPaused($video) || $production->hasStuckSteps($video);
+            })
             ->requiresConfirmation()
             ->modalHeading('Retomar o vídeo')
-            ->modalDescription('Confere de novo o orçamento e os créditos da ElevenLabs agora. Se os dois cobrirem as cenas pausadas, '
-                .'elas voltam para a fila sem registrar aprovação.')
+            ->modalDescription('Põe de volta na fila as etapas paradas sem job (por exemplo, quando a fila estava indisponível). '
+                .'Depois confere de novo o orçamento e os créditos da ElevenLabs: se os dois cobrirem as etapas pausadas '
+                .'(áudio, imagens, trilha), elas voltam para a fila sem registrar aprovação.')
             ->modalSubmitActionLabel('Conferir e retomar')
             ->action(function (): void {
-                $attempt = app(AudioProduction::class)->resumeWithoutApproval($this->video());
+                $attempt = app(VideoProduction::class)->resumeWithoutApproval($this->video());
 
                 if (! $attempt->resumed) {
                     Notification::make()->warning()->title('Ainda não dá para retomar')
@@ -71,13 +85,13 @@ final class ViewVideo extends ViewRecord
                 }
 
                 Notification::make()->success()->title('Vídeo retomado')
-                    ->body(sprintf('%d cena(s) voltaram para a fila.', $attempt->queued))
+                    ->body(sprintf('%d etapa(s) voltaram para a fila.', $attempt->queued))
                     ->send();
             });
     }
 
     /**
-     * «Aprovar novo teto»: shown while a scene is paused by the budget gate.
+     * «Aprovar novo teto»: shown while a step (audio, image or music) is paused by the budget gate.
      */
     private function approveBudgetAction(): Action
     {
@@ -85,7 +99,7 @@ final class ViewVideo extends ViewRecord
             ->label('Aprovar novo teto')
             ->icon(Heroicon::OutlinedBanknotes)
             ->color('warning')
-            ->visible(fn (): bool => app(AudioProduction::class)->isPausedFor($this->video(), PauseReason::Budget))
+            ->visible(fn (): bool => app(VideoProduction::class)->isPausedFor($this->video(), PauseReason::Budget))
             ->modalHeading('Aprovar novo teto do vídeo')
             ->modalDescription(function (): string {
                 $check = app(VideoBudget::class)->check($this->video(), '0');
@@ -98,7 +112,7 @@ final class ViewVideo extends ViewRecord
                     UsdFormat::usd($check->limitUsd),
                 );
             })
-            ->fillForm(fn (): array => ['limit_usd' => app(AudioProduction::class)->suggestedLimit($this->video())])
+            ->fillForm(fn (): array => ['limit_usd' => app(VideoProduction::class)->suggestedLimit($this->video())])
             ->schema([
                 TextInput::make('limit_usd')
                     ->label('Novo teto')
@@ -121,7 +135,7 @@ final class ViewVideo extends ViewRecord
             ->modalSubmitActionLabel('Aprovar e retomar')
             ->action(function (array $data): void {
                 try {
-                    app(AudioProduction::class)->approveBudget($this->video(), (string) $data['limit_usd'], $this->user(), self::note($data));
+                    app(VideoProduction::class)->approveBudget($this->video(), (string) $data['limit_usd'], $this->user(), self::note($data));
                 } catch (ApprovalNotNeeded $notNeeded) {
                     Notification::make()->info()->title('Já aprovado')->body(e($notNeeded->getMessage()))->send();
 
@@ -136,13 +150,13 @@ final class ViewVideo extends ViewRecord
                     return;
                 }
 
-                Notification::make()->success()->title('Novo teto aprovado: '.UsdFormat::usd((string) $data['limit_usd']))->body('As cenas pausadas voltaram para a fila.')->send();
+                Notification::make()->success()->title('Novo teto aprovado: '.UsdFormat::usd((string) $data['limit_usd']))->body('As etapas pausadas voltaram para a fila.')->send();
                 $this->video();
             });
     }
 
     /**
-     * «Liberar créditos extras»: shown while a scene is paused by the ElevenLabs quota gate.
+     * «Liberar créditos extras»: shown while an audio or music step is paused by the ElevenLabs quota gate.
      */
     private function approveCreditsAction(): Action
     {
@@ -150,19 +164,19 @@ final class ViewVideo extends ViewRecord
             ->label('Liberar créditos extras')
             ->icon(Heroicon::OutlinedSparkles)
             ->color('warning')
-            ->visible(fn (): bool => app(AudioProduction::class)->isPausedFor($this->video(), PauseReason::Quota))
-            ->disabled(fn (): bool => app(AudioProduction::class)->quotaNeed($this->video())->quota === null)
-            ->tooltip(fn (): ?string => app(AudioProduction::class)->quotaNeed($this->video())->quota === null
+            ->visible(fn (): bool => app(VideoProduction::class)->isPausedFor($this->video(), PauseReason::Quota))
+            ->disabled(fn (): bool => app(VideoProduction::class)->quotaNeed($this->video())->quota === null)
+            ->tooltip(fn (): ?string => app(VideoProduction::class)->quotaNeed($this->video())->quota === null
                 ? 'A conta da ElevenLabs está indisponível ou não informou a renovação do ciclo: verifique o plano.'
                 : null)
             ->modalHeading('Liberar créditos extras da ElevenLabs')
             ->modalDescription(function (): string {
-                $need = app(AudioProduction::class)->quotaNeed($this->video());
+                $need = app(VideoProduction::class)->quotaNeed($this->video());
                 $check = $need->check;
 
                 return $check === null ? '' : sprintf(
                     'O excedente é cobrado à parte e vale para todos os vídeos até a renovação do ciclo (%s). '
-                    .'Usados %s de %s, extras já aprovados %s; as cenas pausadas precisam de %s; faltam %s.',
+                    .'Usados %s de %s, extras já aprovados %s; as etapas pausadas (voz e trilha) e as em geração precisam de %s; faltam %s.',
                     $need->quota?->resetsAt->setTimezone((string) config('app.display_timezone'))->format('d/m/Y H:i') ?? '—',
                     UsdFormat::credits($check->used),
                     UsdFormat::credits($check->limit),
@@ -171,13 +185,13 @@ final class ViewVideo extends ViewRecord
                     UsdFormat::credits($check->shortfall),
                 );
             })
-            ->fillForm(fn (): array => ['extra_credits' => max(1, app(AudioProduction::class)->quotaNeed($this->video())->shortfall())])
+            ->fillForm(fn (): array => ['extra_credits' => max(1, app(VideoProduction::class)->quotaNeed($this->video())->shortfall())])
             ->schema([
                 TextInput::make('extra_credits')
                     ->label('Créditos extras')
                     ->integer()
                     ->required()
-                    ->minValue(fn (): int => max(1, app(AudioProduction::class)->quotaNeed($this->video())->shortfall()))
+                    ->minValue(fn (): int => max(1, app(VideoProduction::class)->quotaNeed($this->video())->shortfall()))
                     ->maxValue(4_294_967_295),
                 Textarea::make('note')
                     ->label('Observação')
@@ -187,7 +201,7 @@ final class ViewVideo extends ViewRecord
             ->modalSubmitActionLabel('Liberar e retomar')
             ->action(function (array $data): void {
                 try {
-                    app(AudioProduction::class)->approveQuota($this->video(), (int) $data['extra_credits'], $this->user(), self::note($data));
+                    app(VideoProduction::class)->approveQuota($this->video(), (int) $data['extra_credits'], $this->user(), self::note($data));
                 } catch (ApprovalNotNeeded $notNeeded) {
                     Notification::make()->info()->title('Já aprovado')->body(e($notNeeded->getMessage()))->send();
 
@@ -202,7 +216,81 @@ final class ViewVideo extends ViewRecord
                     return;
                 }
 
-                Notification::make()->success()->title('Créditos extras liberados: '.UsdFormat::credits((int) $data['extra_credits']))->body('As cenas pausadas voltaram para a fila.')->send();
+                Notification::make()->success()->title('Créditos extras liberados: '.UsdFormat::credits((int) $data['extra_credits']))->body('As etapas pausadas voltaram para a fila.')->send();
+                $this->video();
+            });
+    }
+
+    /**
+     * «Editar SEO» (decision 81): the owner's title, description and tags, with counters as YouTube counts them
+     * ({@see VideoFigures::titleCounter()} and siblings). Nothing is truncated (decision 83): over a limit is a warning shown on the page; the upload
+     * (Phase 5) refuses it. After an edit, new audio only refreshes the chapters block of the description. The form
+     * carries the fingerprint of the chapters block it was filled with: when new audio changed the block while the
+     * form was open, the save is refused (T14d L5).
+     */
+    private function editSeoAction(): Action
+    {
+        return Action::make('editSeo')
+            ->label('Editar SEO')
+            ->icon(Heroicon::OutlinedPencilSquare)
+            ->color('gray')
+            ->visible(fn (): bool => is_array($this->video()->getAttribute('seo')))
+            ->modalHeading('Editar o SEO do vídeo')
+            ->modalDescription('Título, descrição e tags enviados ao YouTube. Depois de editar, um áudio novo só atualiza o bloco de capítulos da descrição.')
+            ->modalWidth('3xl')
+            ->fillForm(function (): array {
+                $seo = $this->video()->getAttribute('seo');
+                $seo = is_array($seo) ? $seo : [];
+
+                return [
+                    'title' => is_string($seo['title'] ?? null) ? $seo['title'] : '',
+                    'description' => is_string($seo['description'] ?? null) ? $seo['description'] : '',
+                    'tags' => is_array($seo['tags'] ?? null) ? array_values(array_filter($seo['tags'], is_string(...))) : [],
+                    'chapters_hash' => VideoSeo::chaptersHash($seo),
+                ];
+            })
+            ->schema([
+                Hidden::make('chapters_hash'),
+                TextInput::make('title')
+                    ->label('Título')
+                    ->required()
+                    ->live(debounce: 500)
+                    ->hint(fn (?string $state): string => VideoFigures::titleCounter((string) $state)),
+                Textarea::make('description')
+                    ->label('Descrição')
+                    ->rows(14)
+                    ->live(debounce: 500)
+                    ->hint(fn (?string $state): string => VideoFigures::descriptionCounter((string) $state)),
+                TagsInput::make('tags')
+                    ->label('Tags')
+                    ->live()
+                    ->hint(fn (mixed $state): string => VideoFigures::tagsCounter(is_array($state) ? array_values(array_filter($state, is_string(...))) : [])),
+            ])
+            ->modalSubmitActionLabel('Salvar SEO')
+            ->action(function (array $data): void {
+                $tags = is_array($data['tags'] ?? null) ? array_values(array_filter($data['tags'], is_string(...))) : [];
+                $hash = $data['chapters_hash'] ?? null;
+
+                try {
+                    app(VideoSeo::class)->edit(
+                        $this->video(),
+                        (string) ($data['title'] ?? ''),
+                        (string) ($data['description'] ?? ''),
+                        $tags,
+                        // A form without the field (never filled by this page) is refused like a stale one.
+                        is_string($hash) ? $hash : '',
+                    );
+                } catch (SeoEditConflict $conflict) {
+                    Notification::make()->danger()->title('SEO não salvo')->body(e($conflict->getMessage()))->send();
+
+                    return;
+                } catch (InvalidArgumentException) {
+                    Notification::make()->danger()->title('SEO não salvo')->body('O título não pode ficar vazio.')->send();
+
+                    return;
+                }
+
+                Notification::make()->success()->title('SEO salvo')->send();
                 $this->video();
             });
     }

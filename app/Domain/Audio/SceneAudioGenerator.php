@@ -17,12 +17,14 @@ use App\Domain\Costs\QuotaCheck;
 use App\Domain\Costs\QuotaGate;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
+use App\Domain\Production\ElevenLabsInFlight;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\VideoStatus;
 use App\Exceptions\MissingPriceException;
 use App\Jobs\Audio\GenerateSceneAudio;
+use App\Models\Asset;
 use App\Models\CostLedger;
 use App\Models\PipelineStep;
 use App\Models\ScriptRevision;
@@ -46,11 +48,13 @@ use InvalidArgumentException;
  *    `paused_budget`, reason in `error`;
  * 4. quota gate, serialised per provider with a lock around the check and marking the step `running`: the
  *    account's credits (cached 30 s, else read with a 10 s timeout) must cover this scene plus the credits of the
- *    other audio steps running now; not allowed → same pause with the quota reason;
+ *    other audio and music steps running now ({@see ElevenLabsInFlight}); not allowed → same pause with the quota
+ *    reason;
  * 5. the ElevenLabs call, then files first, and ledger row + assets + step `done` in one transaction
  *    (decision 64: credits at the `tts-credit` price; the audio asset keeps the ledger row's id in
  *    `meta.cost_ledger_id`). If recording the cost fails after the paid call, the files and assets are kept
- *    (`cost_ledger_id` null) and the step is `failed`; «Tentar de novo» then records the cost without calling again.
+ *    (`cost_ledger_id` null) and the step is `failed`; «Tentar de novo» then records the cost without calling again
+ *    ("already recorded" is the asset's own ledger row, see {@see completeOwnPair()}).
  *
  * Completion ({@see NarrationAssembler}) is run by the job after this, so a completion error never fails a scene.
  * ElevenLabs failures are thrown to the job, which retries the retryable ones and otherwise calls {@see fail()}.
@@ -103,6 +107,7 @@ final readonly class SceneAudioGenerator
         private QuotaGate $quotaGate,
         private SceneAudioAssets $assets,
         private AudioStepMarkers $markers,
+        private ElevenLabsInFlight $inFlight,
     ) {}
 
     /**
@@ -201,35 +206,16 @@ final readonly class SceneAudioGenerator
      */
     public function creditsFor(PipelineStep $step): int
     {
-        if ($step->scene_key === null) {
-            return 0;
-        }
-
-        $video = Video::query()->find($step->video_id);
-        $revision = $video === null ? null : ScriptRevision::query()->find($video->script_revision_id);
-        if ($revision === null) {
-            return 0;
-        }
-
-        $script = AudioScript::for($revision);
-        $scene = $script->scenes->find($step->scene_key);
-
-        return $scene === null ? 0 : $script->credits($scene);
+        return ElevenLabsInFlight::audioCredits($step);
     }
 
     /**
-     * Credits of the audio steps running now (calls in flight), except `$except`.
+     * Credits of the audio steps running now (calls in flight), except `$except`. The quota gate counts the music in
+     * flight too ({@see ElevenLabsInFlight::total()}).
      */
     public function runningCredits(?PipelineStep $except = null): int
     {
-        $steps = PipelineStep::query()
-            ->where('step', PipelineStepName::Audio)
-            ->where('status', PipelineStepStatus::Running)
-            ->where('started_at', '>=', now()->subSeconds(self::staleRunningSeconds()))
-            ->when($except !== null, fn ($query) => $query->whereKeyNot($except?->getKey()))
-            ->get();
-
-        return (int) $steps->sum(fn (PipelineStep $step): int => $this->creditsFor($step));
+        return $this->inFlight->audio($except);
     }
 
     /**
@@ -328,18 +314,18 @@ final readonly class SceneAudioGenerator
 
     /**
      * The video already has this scene's files (e.g. the cost could not be recorded after the call): the step is
-     * done, recording the cost first when this step generated them and that generation has no ledger row yet
-     * (`meta.cost_ledger_id` null — also after a «Refazer áudio», whose earlier generation does have one).
+     * done, recording the cost first when this step generated them and that generation has no ledger row of its own
+     * yet. "Recorded" is decided by the audio asset's own `meta.cost_ledger_id` pointing to an existing ledger row of
+     * the step that generated it (as the images do, T12b M3), never by any other ledger row of the step: after a
+     * «Refazer áudio» the earlier generation's row does not cover the new files. An asset without that id (missing
+     * or null) counts as not recorded.
      */
     private function completeOwnPair(Video $video, PipelineStep $step, AudioScript $script, SceneAssetPair $pair): bool
     {
         $meta = SceneAudioAssets::meta($pair->audio);
         $generatedHere = $pair->audio->pipeline_step_id === $step->getKey() && ($meta['reused_from_asset_id'] ?? null) === null;
         $credits = $meta['billed_credits'] ?? null;
-        $unrecorded = array_key_exists('cost_ledger_id', $meta)
-            ? $meta['cost_ledger_id'] === null
-            // Assets written before T09b have no `cost_ledger_id`: any ledger row of the step counts.
-            : CostLedger::query()->where('pipeline_step_id', $step->getKey())->doesntExist();
+        $unrecorded = ! self::costRecordedFor($pair->audio, $meta);
 
         try {
             DB::transaction(function () use ($video, $step, $script, $pair, $meta, $generatedHere, $credits, $unrecorded): void {
@@ -356,6 +342,20 @@ final readonly class SceneAudioGenerator
         }
 
         return true;
+    }
+
+    /**
+     * Whether the generation behind the audio asset has its ledger row: `meta.cost_ledger_id` pointing to an existing
+     * row of the step that generated the asset.
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    private static function costRecordedFor(Asset $audio, array $meta): bool
+    {
+        $ledgerId = $meta['cost_ledger_id'] ?? null;
+
+        return is_string($ledgerId) && $ledgerId !== ''
+            && CostLedger::query()->whereKey($ledgerId)->where('pipeline_step_id', $audio->pipeline_step_id)->exists();
     }
 
     /**
@@ -397,7 +397,8 @@ final readonly class SceneAudioGenerator
                 $this->assertNotInFlight($step);
 
                 $subscription = $this->account->subscription(ElevenLabsAccount::JOB_MAX_AGE_SECONDS, ElevenLabsAccount::JOB_TIMEOUT_SECONDS);
-                $others = $this->runningCredits($step);
+                // Audio and music calls in flight spend the same account credits (decision 80).
+                $others = $this->inFlight->total($step);
                 $reason = $this->quotaReason($subscription, $credits, $others);
 
                 if ($reason !== null) {

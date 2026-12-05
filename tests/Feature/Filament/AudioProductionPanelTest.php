@@ -6,6 +6,7 @@ use App\Domain\Audio\AudioProduction;
 use App\Domain\Audio\NarrationAssembler;
 use App\Domain\Audio\ScenePlan;
 use App\Domain\Costs\CostMath;
+use App\Domain\Production\VideoProduction;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepStatus;
 use App\Enums\VideoStatus;
@@ -46,6 +47,8 @@ beforeEach(function (): void {
     Storage::fake('local');
     Event::fake([VideoAudioCompleted::class]);
     config()->set('services.elevenlabs.key', 'sk_test_panel');
+    // «Produzir» also needs the Gemini key: the example has an image scene (s005, stock).
+    config()->set('services.gemini.key', 'AIza-test-panel');
     AudioFakes::price();
     // A Pro account by default («Produzir» reads the plan); tests call fakeApi() again to change the answers.
     AudioFakes::fakeApi();
@@ -219,7 +222,7 @@ describe('videos resource', function (): void {
     it('approves a new limit from the page and resumes the scenes', function (): void {
         $video = producedVideo(AudioFakes::revision(channel: ['budget_long_usd' => '0.05']));
         expect($video->status)->toBe(VideoStatus::PausedBudget);
-        $suggested = app(AudioProduction::class)->suggestedLimit($video);
+        $suggested = app(VideoProduction::class)->suggestedLimit($video);
 
         Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
             ->assertActionVisible('approveBudget')
@@ -243,7 +246,7 @@ describe('videos resource', function (): void {
     it('releases extra credits from the page and resumes the scenes', function (): void {
         AudioFakes::fakeApi(subscription: fn (): mixed => Http::response(AudioFakes::subscription(used: 599_950)));
         $video = app(AudioProduction::class)->start(AudioFakes::revision())->refresh();
-        $shortfall = app(AudioProduction::class)->quotaNeed($video)->shortfall();
+        $shortfall = app(VideoProduction::class)->quotaNeed($video)->shortfall();
 
         Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
             ->assertActionHidden('approveBudget')
@@ -378,12 +381,12 @@ describe('channel form «Áudio»', function (): void {
             ->assertSchemaStateSet([
                 'audio_style.pause_between_scenes_ms' => 300,
                 'audio_style.pause_section_change_ms' => 700,
-                'audio_style.burn_captions_long' => false,
             ])
+            ->assertFormFieldDoesNotExist('audio_style.burn_captions_long')
+            ->assertDontSee('Queimar legendas')
             ->fillForm([
                 'audio_style.pause_between_scenes_ms' => 250,
                 'audio_style.pause_section_change_ms' => 1200,
-                'audio_style.burn_captions_long' => true,
             ])
             ->call('save')
             ->assertHasNoFormErrors();
@@ -391,13 +394,24 @@ describe('channel form «Áudio»', function (): void {
         $channel->refresh();
         expect($channel->style)->toBeJsonEquivalentTo([
             'colors' => ['primary' => '#000000'],
-            'audio' => ['custom' => 'kept', 'pause_between_scenes_ms' => 250, 'pause_section_change_ms' => 1200, 'burn_captions_long' => true],
+            'audio' => ['custom' => 'kept', 'pause_between_scenes_ms' => 250, 'pause_section_change_ms' => 1200],
         ])
-            ->and($channel->audioStyle()->pauseSectionChangeMs)->toBe(1200)
-            ->and($channel->audioStyle()->burnCaptionsLong)->toBeTrue();
+            ->and($channel->audioStyle()->pauseSectionChangeMs)->toBe(1200);
 
         Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
-            ->assertSchemaStateSet(['audio_style.pause_between_scenes_ms' => 250, 'audio_style.burn_captions_long' => true]);
+            ->assertSchemaStateSet(['audio_style.pause_between_scenes_ms' => 250]);
+    });
+
+    it('keeps an old burn_captions_long key in style without using it (decision 82)', function (): void {
+        $channel = Channel::factory()->create(['style' => ['audio' => ['burn_captions_long' => true]]]);
+
+        Livewire::test(EditChannel::class, ['record' => $channel->getRouteKey()])
+            ->call('save')
+            ->assertHasNoFormErrors();
+
+        expect($channel->refresh()->style['audio'] ?? null)->toBeJsonEquivalentTo([
+            'burn_captions_long' => true, 'pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 700,
+        ]);
     });
 
     it('validates the pauses from 0 to 5000 ms', function (mixed $value): void {
@@ -424,7 +438,7 @@ describe('channel form «Áudio»', function (): void {
 
         expect(Channel::query()->where('slug', 'canal-novo')->sole()->style)->toBeJsonEquivalentTo([
             'logo' => null,
-            'audio' => ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 900, 'burn_captions_long' => false],
+            'audio' => ['pause_between_scenes_ms' => 300, 'pause_section_change_ms' => 900],
         ]);
     });
 });

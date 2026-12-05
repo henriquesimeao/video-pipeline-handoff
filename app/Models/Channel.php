@@ -19,11 +19,11 @@ use Illuminate\Database\Eloquent\SoftDeletes;
  * YouTube channel. Owns the voice (fixed), the optional character, templates, default renderer and budgets.
  *
  * `style` holds colors, fonts and logo, e.g. `{"colors": {"primary": "#1e40af"}, "fonts": {"heading": "Inter"}, "logo": null}`,
- * and the audio settings under `audio` (read through {@see self::audioStyle()}; decisions 54 and 55):
+ * and the audio settings under `audio` (read through {@see self::audioStyle()}; decision 55):
  * - `pause_between_scenes_ms` (int, 0–5000, default 300): silence between two scenes of the same section;
- * - `pause_section_change_ms` (int, 0–5000, default 700): silence when the section changes;
- * - `burn_captions_long` (bool, default false): burn captions into the long video.
- * A missing or invalid value falls back to its default.
+ * - `pause_section_change_ms` (int, 0–5000, default 700): silence when the section changes.
+ * A missing or invalid value falls back to its default. Captions are never burned into a video (decision 82): an old
+ * `burn_captions_long` key is ignored.
  */
 #[Fillable([
     'name',
