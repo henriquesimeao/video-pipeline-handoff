@@ -1,0 +1,199 @@
+<?php
+
+declare(strict_types=1);
+
+use App\Domain\Costs\PriceUsage;
+use App\Filament\Resources\ProviderPrices\Pages\CreateProviderPrice;
+use App\Filament\Resources\ProviderPrices\Pages\ListProviderPrices;
+use App\Filament\Resources\ProviderPrices\ProviderPriceResource;
+use App\Models\ProviderPrice;
+use App\Models\User;
+use Filament\Actions\Testing\TestAction;
+use Illuminate\Support\Facades\Route;
+use Livewire\Livewire;
+
+beforeEach(function (): void {
+    $this->actingAs(User::factory()->create());
+});
+
+/**
+ * @return array<string, mixed>
+ */
+function validPriceForm(array $overrides = []): array
+{
+    return [
+        'provider' => 'elevenlabs',
+        'sku' => 'tts-pro-credit',
+        'unit_type' => '1k chars',
+        'unit_price_usd' => '0.165',
+        'valid_from' => '2026-12-05',
+        ...$overrides,
+    ];
+}
+
+/**
+ * Binds a PriceUsage that reports the given prices as used by recorded costs.
+ */
+function pricesInUse(ProviderPrice ...$prices): void
+{
+    $keys = array_map(fn (ProviderPrice $price): string => $price->getKey(), $prices);
+
+    app()->instance(PriceUsage::class, new readonly class($keys) implements PriceUsage
+    {
+        /**
+         * @param  list<string>  $keys
+         */
+        public function __construct(private array $keys) {}
+
+        public function isInUse(ProviderPrice $price): bool
+        {
+            return in_array($price->getKey(), $this->keys, true);
+        }
+    });
+}
+
+it('lists prices', function (): void {
+    $price = ProviderPrice::factory()->create([
+        'unit_price_usd' => '0.165000',
+        'valid_from' => '2026-12-05',
+    ]);
+
+    Livewire::test(ListProviderPrices::class)
+        ->assertOk()
+        ->assertCanSeeTableRecords([$price])
+        ->assertTableColumnStateSet('unit_price_usd', '0.165000', $price)
+        ->assertTableColumnFormattedStateSet('valid_from', '05/12/2026', $price);
+});
+
+it('filters prices by provider', function (): void {
+    $elevenlabs = ProviderPrice::factory()->create(['provider' => 'elevenlabs']);
+    $anthropic = ProviderPrice::factory()->create(['provider' => 'anthropic']);
+
+    Livewire::test(ListProviderPrices::class)
+        ->filterTable('provider', 'anthropic')
+        ->assertCanSeeTableRecords([$anthropic])
+        ->assertCanNotSeeTableRecords([$elevenlabs]);
+});
+
+it('marks the price in force today with the "Vigente" badge', function (): void {
+    $this->travelTo('2026-12-10 12:00:00');
+
+    $old = ProviderPrice::factory()->create(['provider' => 'anthropic', 'sku' => 'opus-input', 'valid_from' => '2026-01-01']);
+    $current = ProviderPrice::factory()->create(['provider' => 'anthropic', 'sku' => 'opus-input', 'valid_from' => '2026-12-05']);
+    $future = ProviderPrice::factory()->create(['provider' => 'anthropic', 'sku' => 'opus-input', 'valid_from' => '2027-01-01']);
+    $otherSku = ProviderPrice::factory()->create(['provider' => 'anthropic', 'sku' => 'opus-output', 'valid_from' => '2026-01-01']);
+
+    Livewire::test(ListProviderPrices::class)
+        ->assertTableColumnStateSet('current', 'Vigente', $current)
+        ->assertTableColumnStateSet('current', 'Vigente', $otherSku)
+        ->assertTableColumnStateSet('current', null, $old)
+        ->assertTableColumnStateSet('current', null, $future);
+});
+
+it('creates a price', function (): void {
+    Livewire::test(CreateProviderPrice::class)
+        ->fillForm(validPriceForm())
+        ->call('create')
+        ->assertHasNoFormErrors()
+        ->assertRedirect(ProviderPriceResource::getUrl('index'));
+
+    $price = ProviderPrice::query()->sole();
+
+    expect($price->unit_price_usd)->toBe('0.165000')
+        ->and($price->valid_from->toDateString())->toBe('2026-12-05');
+});
+
+it('validates required fields and formats', function (array $data, array $errors): void {
+    Livewire::test(CreateProviderPrice::class)
+        ->fillForm(validPriceForm($data))
+        ->call('create')
+        ->assertHasFormErrors($errors);
+
+    expect(ProviderPrice::query()->count())->toBe(0);
+})->with([
+    'provider is required' => [['provider' => null], ['provider' => 'required']],
+    'sku is required' => [['sku' => null], ['sku' => 'required']],
+    'unit type is required' => [['unit_type' => null], ['unit_type' => 'required']],
+    'price is required' => [['unit_price_usd' => null], ['unit_price_usd' => 'required']],
+    'price is numeric' => [['unit_price_usd' => 'abc'], ['unit_price_usd' => 'numeric']],
+    'price not negative' => [['unit_price_usd' => '-0.01'], ['unit_price_usd' => 'min']],
+    'price up to 6 decimals' => [['unit_price_usd' => '0.1234567'], ['unit_price_usd' => 'decimal']],
+    'valid from is required' => [['valid_from' => null], ['valid_from' => 'required']],
+]);
+
+it('rejects a duplicate provider, sku and valid_from with a pt_BR message', function (): void {
+    ProviderPrice::factory()->create(validPriceForm());
+
+    $errors = Livewire::test(CreateProviderPrice::class)
+        ->fillForm(validPriceForm(['unit_price_usd' => '0.2']))
+        ->call('create')
+        ->assertHasFormErrors(['valid_from'])
+        ->errors();
+
+    expect($errors->first('data.valid_from'))
+        ->toBe('Já existe um preço deste provedor e SKU com esta data de vigência.')
+        ->and(ProviderPrice::query()->count())->toBe(1);
+});
+
+it('allows the same provider and sku with a new valid_from', function (): void {
+    ProviderPrice::factory()->create(validPriceForm());
+
+    Livewire::test(CreateProviderPrice::class)
+        ->fillForm(validPriceForm(['valid_from' => '2027-01-01']))
+        ->call('create')
+        ->assertHasNoFormErrors();
+
+    expect(ProviderPrice::query()->count())->toBe(2);
+});
+
+describe('never editable (decision 40)', function (): void {
+    it('has no edit page or route', function (): void {
+        $price = ProviderPrice::factory()->create();
+
+        expect(ProviderPriceResource::getPages())->not->toHaveKey('edit')
+            ->and(ProviderPriceResource::hasPage('edit'))->toBeFalse()
+            ->and(ProviderPriceResource::canEdit($price))->toBeFalse()
+            ->and(Route::has('filament.admin.resources.provider-prices.edit'))->toBeFalse();
+    });
+
+    it('has no edit action in the table and no bulk actions', function (): void {
+        $price = ProviderPrice::factory()->create();
+
+        $component = Livewire::test(ListProviderPrices::class)
+            ->assertActionDoesNotExist(TestAction::make('edit')->table($price));
+
+        $table = $component->instance()->getTable();
+
+        expect($table->getBulkActions())->toBe([])
+            ->and($table->isSelectionEnabled())->toBeFalse();
+    });
+});
+
+describe('delete', function (): void {
+    it('deletes an unused price', function (): void {
+        $price = ProviderPrice::factory()->create();
+
+        Livewire::test(ListProviderPrices::class)
+            ->assertActionVisible(TestAction::make('delete')->table($price))
+            ->callAction(TestAction::make('delete')->table($price));
+
+        expect(ProviderPrice::query()->find($price->getKey()))->toBeNull();
+    });
+
+    it('hides delete for a price in use', function (): void {
+        $used = ProviderPrice::factory()->create();
+        $unused = ProviderPrice::factory()->create();
+        pricesInUse($used);
+
+        expect($used->isInUse())->toBeTrue()
+            ->and($unused->isInUse())->toBeFalse();
+
+        Livewire::test(ListProviderPrices::class)
+            ->assertActionHidden(TestAction::make('delete')->table($used))
+            ->assertActionVisible(TestAction::make('delete')->table($unused));
+    });
+
+    it('reports prices as unused by default', function (): void {
+        expect(ProviderPrice::factory()->create()->isInUse())->toBeFalse();
+    });
+});
