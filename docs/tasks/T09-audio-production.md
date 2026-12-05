@@ -12,12 +12,12 @@ Read decisions 49–63 and the T07/T08 code (`app/Domain/Costs/**`, `app/Domain/
 - Alignment file (UTF-8 JSON), exactly:
   ```json
   {"version": 1, "scene_id": "s001", "section": "Hook", "narration": "plain narration", "text_sent": "[curious] plain narration",
-   "duration_ms": 4210, "request_id": "abc" ,
+   "tag_prefix_length": 10, "duration_ms": 4210, "request_id": "abc",
    "alignment": {"characters": [], "character_start_times_seconds": [], "character_end_times_seconds": []},
    "normalized_alignment": null}
   ```
 - Assets per video and scene: one `audio` asset and one `alignment` asset (`scene_key` = scene id, `input_hash`, `checksum` sha256 of
-  the file, `meta`: audio → `duration_ms`, `sample_rate`, `request_id`, `billed_characters`, `model_id`, `reused_from_asset_id` (nullable);
+  the file, `meta`: audio → `duration_ms`, `sample_rate`, `request_id`, `billed_characters`, `billed_credits`, `model_id`, `reused_from_asset_id` (nullable);
   alignment → `has_alignment`). The narration is an `audio` asset with `scene_key` null.
 - **Pause rule** (decision 55; T10 uses the same): before scene *i* > 0, `pause_section_change_ms` when its `section` differs from
   scene *i−1*'s, else `pause_between_scenes_ms` (`Channel::audioStyle()`). `videos.duration_ms` = sum of scene durations + pauses.
@@ -44,17 +44,22 @@ Header action on the script view page for the **selected revision**:
   audio was generated less than 2 h ago (decision 63); otherwise `Bus::batch` in parallel. `previous_text`/`next_text` always.
 - **`GenerateSceneAudio` job** (unique per step id, `tries` 5, backoff 10/30/60/120 s, retry only `isRetryable()` exceptions;
   release on 429 respecting a `Retry-After` header when present):
-  1. Skip if step already `done`. Budget gate: `VideoBudget::check($video, '0')` (the step is still `pending`, so its estimate is
-     counted). Not allowed → step `paused`, video `paused_budget`, `error` = pt_BR reason; stop (other jobs pause the same way).
-  2. Quota gate: subscription (cached 30 s) → `ProviderQuota` → `QuotaGate::check($quota, $chars + in-flight chars of `running` audio
-     steps)`. Not allowed → same pause with the quota reason.
+  1. Skip if step already `done`. Budget gate: `VideoBudget::checkStep($step, $estimate)` (T07b; the step is counted once). Not allowed → step `paused`, video `paused_budget`, `error` = pt_BR reason; stop (other jobs pause the same way).
+  2. Quota gate, serialised per provider with `Cache::lock('quota:elevenlabs')` around check + marking the step `running`:
+     subscription (cached 30 s) → `ProviderQuota` → `QuotaGate::check($quota, $credits + predicted credits of other `running` audio
+     steps)`. `resetsAt` null → treat as no approvals possible (pause asks to check the plan). Not allowed → same pause, quota reason.
   3. Step `running`, `attempts`+1, `started_at`. Call `ElevenLabsClient::synthesize()`. Write WAV + alignment file, assets,
-     `CostRecorder::record('elevenlabs', 'tts-pro-credit', 'tts', billedCharacters, channel, video, step)`. Step `done`, `finished_at`.
+     `CostRecorder::record('elevenlabs', 'tts-pro-credit', 'tts', billedCredits, channel, video, step)` (decision 64). Files first, then
+     **assets + ledger row + step `done` in one DB transaction** (a step is counted once: estimate or cost). If recording fails after
+     the paid call (e.g. `MissingPriceException`), keep the files and assets, mark the step `failed` with the error.
   4. Non-retryable error or retries exhausted → step `failed` with a pt_BR message (never the key); video stays `producing`.
 - **Completion:** when every `audio` step of the video is `done` (check under a lock so it runs once): build `narration.wav`
   (`Wav::concat` with the pause rule), set `videos.duration_ms`, and dispatch the event `App\Events\VideoAudioCompleted` (`$video`).
   T10 listens to it (wired at merge). Do not change the video status here.
-- Horizon: supervisor for queue `audio` with `maxProcesses` 3 (local) in `config/horizon.php`; `default` unchanged.
+- Horizon: supervisor for queue `audio` with `maxProcesses` 3 (local) and job `timeout` 180 s (HTTP timeout is 120 s); `default` unchanged.
+- Steps are **never deleted and recreated** (FKs from assets, ledger and approvals pin them): redo = reset status.
+- Drop `previous_request_ids` older than 2 h before building the request (decision 63).
+- `narration.wav` with `Wav::concatToFile()` (streaming; a 40-min narration does not fit in memory).
 
 ## 4. Video page (Filament, group «Produção»)
 

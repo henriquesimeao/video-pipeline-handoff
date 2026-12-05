@@ -15,10 +15,11 @@ null, distribute the words of `narration` over `duration_ms` proportionally to t
 ## 2. Words
 
 `WordTimings::fromScene(SceneAlignmentFile $scene): list<Word>` (`text`, `startMs`, `endMs`, scene-relative):
-- walk `text_sent` characters with their times; skip audio tags (`[...]`, decision 52) and the whitespace after them;
+- walk `text_sent` characters with their times, skipping the first `tag_prefix_length` characters (the audio tag prefix, decision 52).
+  Never strip other brackets: narration may contain legitimate ones (`in [1854]`);
 - a word is a maximal run of non-whitespace characters; punctuation stays attached (`elevator,`); start = first char start, end = last
   char end (ms, rounded); zero-length or inverted times are clamped (end ≥ start, monotonic within the scene);
-- the concatenated words (single spaces) must equal `DeliveryTags::strip(text_sent)` normalised for whitespace — assert it in tests.
+- the concatenated words (single spaces) must equal `narration` normalised for whitespace — assert it in tests.
 
 ## 3. Timeline
 
@@ -47,7 +48,7 @@ pause rule of T09 §1 (scene offset = previous scenes' `duration_ms` + pauses). 
 
 ## 6. Tests
 
-Unit: tags skipped; punctuation; numbers kept as written; fallback distribution; clamping; long sentence split into ≤ 2 lines of ≤ 42
+Unit: tag prefix skipped and legitimate brackets kept; punctuation; numbers kept as written; fallback distribution; clamping; long sentence split into ≤ 2 lines of ≤ 42
 chars; 7 s cap; silence break; no cue across scenes; pause rule offsets (300/700 ms); exact SRT and VTT output for a small fixture.
 Feature (Storage::fake, factories): job creates the three assets and files, replaces old ones, marks the step, fails on a missing scene.
 
