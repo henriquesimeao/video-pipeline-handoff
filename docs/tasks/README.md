@@ -69,7 +69,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 |---|---|
 | T11 | em execução |
 | T12 | implementada; em revisão |
-| T13 | em execução |
+| T13 | implementada; em revisão |
 | T14 | a especificar |
 | T15 | a especificar |
 | T16 | a especificar |
@@ -83,3 +83,5 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 - Remover a opção «Queimar legendas no vídeo longo» e `burnCaptionsLong` (decisão 82).
 - Reiniciar o Horizon (supervisores `audio` e `visual`).
 - Conflito esperado: `ProviderPriceSeeder`/`SeederTest` entre T12 e T13 (7 preços).
+- Cota compartilhada: `SceneAudioGenerator::runningCredits()` deve somar também `MusicGenerator::runningCredits()`; `quotaNeed()`/`isPausedFor()` considerar a etapa `music`.
+- Listener de `VideoAudioCompleted` também despacha `BuildSeo`; ação «Tentar de novo» da música.
