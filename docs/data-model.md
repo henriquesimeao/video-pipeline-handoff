@@ -16,6 +16,7 @@ erDiagram
   VIDEOS ||--o{ ASSETS : produz
   PIPELINE_STEPS ||--o{ COST_LEDGER : custa
   VIDEOS ||--o{ BUDGET_APPROVALS : libera
+  USERS ||--o{ PROVIDER_QUOTA_APPROVALS : aprova
   PROVIDER_PRICES ||--o{ COST_LEDGER : precifica
 ```
 
@@ -125,7 +126,8 @@ Coluna gerada `global_key` (= `key` quando `channel_id` é nulo) com índice ún
 | scene_key | string, nullable | |
 | disk, path | string | |
 | meta | json | duração, dimensões etc. |
-| checksum | string | |
+| checksum | string | sha256 do arquivo |
+| input_hash | char(64), nullable, indexado | hash das entradas (áudio: `scene_id`, narração, `delivery`, voz, modelo, settings) para reuso (decisão 56) |
 
 ### budget_approvals
 | Coluna | Tipo | Nota |
@@ -137,6 +139,18 @@ Coluna gerada `global_key` (= `key` quando `channel_id` é nulo) com índice ún
 | estimated_total_usd | decimal(10,4) | total estimado que estourou o orçamento |
 | approved_limit_usd | decimal(10,4) | novo limite liberado |
 | approved_by | FK → users | usuário do painel |
+| approved_at | datetime | |
+| note | text, nullable | |
+
+### provider_quota_approvals
+Excedente de cota de um provedor liberado para um ciclo de cobrança (decisão 60). Imutável.
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| provider | string | ex.: elevenlabs |
+| cycle_resets_at | datetime | fim do ciclo (`next_character_count_reset_unix` da ElevenLabs) |
+| extra_units | int | unidades extras liberadas no ciclo (créditos) |
+| approved_by | FK → users | |
 | approved_at | datetime | |
 | note | text, nullable | |
 
@@ -160,4 +174,4 @@ Coluna gerada `global_key` (= `key` quando `channel_id` é nulo) com índice ún
 | provider, sku | string | ex.: anthropic / claude-opus-5-5-output |
 | unit_type | string | ex.: 1M tokens, 1k chars, second |
 | unit_price_usd | decimal(12,6) | |
-| valid_from | date | nunca editar preço antigo: criar novo registro |
+| valid_from | date | no fuso America/Sao_Paulo (decisão 58); nunca editar preço antigo: criar novo registro |
