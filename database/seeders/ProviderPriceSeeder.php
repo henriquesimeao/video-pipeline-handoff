@@ -43,6 +43,8 @@ final class ProviderPriceSeeder extends Seeder
             ['anthropic', 'claude-opus-5-5-input', '1M tokens', '4.000000'],
             ['anthropic', 'claude-opus-5-5-output', '1M tokens', '20.000000'],
             ['google', 'veo-3-1-lite', 'second', '0.050000'],
+            // Decision 72: Gemini image, 1K, per image (batch is half; not used yet).
+            ['google', 'gemini-nano-banana-2.1-1k', 'image', '0.033600'],
         ];
     }
 }

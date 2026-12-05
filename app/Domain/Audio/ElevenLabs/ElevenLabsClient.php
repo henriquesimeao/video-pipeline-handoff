@@ -112,11 +112,17 @@ final class ElevenLabsClient
     /**
      * `GET /v1/user/subscription`.
      *
+     * @param  int|null  $timeoutSeconds  HTTP timeout of this call (default: `services.elevenlabs.timeout`). The audio
+     *                                    jobs read it inside the quota lock with 10 s, the panel with 5 s.
+     *
      * @throws ElevenLabsException
      */
-    public function subscription(): Subscription
+    public function subscription(?int $timeoutSeconds = null): Subscription
     {
-        return Subscription::fromApi($this->send(static fn (PendingRequest $http): Response => $http->get('/v1/user/subscription'))->json());
+        return Subscription::fromApi($this->send(
+            static fn (PendingRequest $http): Response => $http->get('/v1/user/subscription'),
+            $timeoutSeconds,
+        )->json());
     }
 
     /**
@@ -139,10 +145,11 @@ final class ElevenLabsClient
 
     /**
      * @param  callable(PendingRequest): Response  $call
+     * @param  int|null  $timeoutSeconds  overrides the configured timeout for this call
      *
      * @throws ElevenLabsException
      */
-    private function send(#[\SensitiveParameter] callable $call): Response
+    private function send(#[\SensitiveParameter] callable $call, ?int $timeoutSeconds = null): Response
     {
         if ($this->apiKey === null) {
             throw ElevenLabsAuthFailed::withoutStatus('missing_api_key', 'ELEVENLABS_API_KEY is not set.');
@@ -152,7 +159,7 @@ final class ElevenLabsClient
             ->baseUrl($this->baseUrl)
             ->withHeaders(['xi-api-key' => $this->apiKey])
             ->acceptJson()
-            ->timeout($this->timeoutSeconds);
+            ->timeout($timeoutSeconds !== null && $timeoutSeconds > 0 ? $timeoutSeconds : $this->timeoutSeconds);
 
         try {
             $response = $call($http);

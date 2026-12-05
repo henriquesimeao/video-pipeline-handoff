@@ -20,7 +20,8 @@ use Carbon\CarbonInterface;
  * file is deleted only when no asset row references it any more.
  *
  * Audio meta: `duration_ms`, `sample_rate`, `request_id`, `billed_characters`, `billed_credits`, `model_id`,
- * `reused_from_asset_id` (nullable). Alignment meta: `has_alignment`.
+ * `reused_from_asset_id` (nullable), `cost_ledger_id` (the `cost_ledger` row of this generation; null when reused or
+ * not recorded yet). Alignment meta: `has_alignment`.
  */
 final class SceneAudioAssets
 {
@@ -136,6 +137,8 @@ final class SceneAudioAssets
     {
         $audioMeta = self::meta($source->audio);
         $audioMeta['reused_from_asset_id'] = self::rootId($source->audio);
+        // A reused pair costs nothing of its own.
+        $audioMeta['cost_ledger_id'] = null;
 
         return $this->attach($video, $step, $sceneKey, (string) $source->audio->input_hash, [
             'path' => $source->audio->path,

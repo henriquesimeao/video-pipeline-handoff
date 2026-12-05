@@ -100,11 +100,20 @@ final class VideoInfolist
                         TextEntry::make('narration_player')
                             ->hiddenLabel()
                             ->state(function (Video $record): HtmlString|string {
-                                $player = VideoFigures::player(app(NarrationAssembler::class)->narration($record));
+                                $assembler = app(NarrationAssembler::class);
+                                $player = VideoFigures::player($assembler->narration($record));
+                                $problem = $assembler->problem($record);
+                                $problemHtml = $problem === null
+                                    ? ''
+                                    : '<p style="color: rgb(185 28 28); margin-bottom: 0.5rem">'.e($problem).'</p>';
 
-                                return $player === null
-                                    ? 'Ainda não gerada: aparece quando todas as cenas tiverem áudio.'
-                                    : new HtmlString($player);
+                                if ($player === null) {
+                                    return $problem === null
+                                        ? 'Ainda não gerada: aparece quando todas as cenas tiverem áudio.'
+                                        : new HtmlString($problemHtml);
+                                }
+
+                                return new HtmlString($problemHtml.$player);
                             }),
                     ]),
             ]);

@@ -18,7 +18,8 @@ use RuntimeException;
  *   `audio/<input_hash>/<ulid>.alignment.json` next to it;
  * - a video's full narration: `videos/<video_id>/narration.wav`.
  *
- * Alignment file (version 1): `scene_id`, `section`, `narration` (plain), `text_sent` (tag prefix + narration),
+ * Alignment file (version 1): `scene_id`, `section` (`''` when the scene has none), `narration` (plain), `text_sent`
+ * (tag prefix + narration),
  * `tag_prefix_length`, `duration_ms`, `request_id`, and `alignment` / `normalized_alignment` as
  * `{characters, character_start_times_seconds, character_end_times_seconds}` or null.
  */
@@ -48,7 +49,7 @@ final class SceneAudioFiles
     public static function write(ScriptScene $scene, TtsRequest $request, TtsResult $result): WrittenSceneAudio
     {
         $base = 'audio/'.$request->inputHash().'/'.Str::lower((string) Str::ulid());
-        $wav = Wav::fromPcm16Mono($result->pcm, TtsResult::SAMPLE_RATE);
+        $wav = Wav::fromPcm16Mono($result->pcm, $result->sampleRate);
         $alignment = self::alignmentJson($scene, $request, $result);
 
         $disk = self::disk();

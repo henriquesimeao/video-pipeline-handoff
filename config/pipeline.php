@@ -89,4 +89,21 @@ return [
         'timeout' => 300,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Scene images (Gemini)
+    |--------------------------------------------------------------------------
+    |
+    | Images of the ai_image, stock and ai_video scenes (decisions 72, 76, 77).
+    | The price sku is "<model>-<size in lowercase>", e.g.
+    | gemini-nano-banana-2.1-1k, priced per image in provider_prices.
+    | image_size: 1K, 2K or 4K (uppercase K, as the API expects).
+    |
+    */
+
+    'visuals' => [
+        'model' => 'gemini-nano-banana-2.1',
+        'image_size' => '1K',
+    ],
+
 ];

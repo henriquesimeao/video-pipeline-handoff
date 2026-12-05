@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\Videos\Pages;
 
+use App\Domain\Audio\ApprovalNotNeeded;
 use App\Domain\Audio\AudioProduction;
 use App\Domain\Audio\PauseReason;
 use App\Domain\Costs\CostMath;
@@ -19,6 +20,7 @@ use Filament\Forms\Components\TextInput;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\ViewRecord;
 use Filament\Support\Icons\Heroicon;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Auth;
 use InvalidArgumentException;
 
@@ -35,9 +37,43 @@ final class ViewVideo extends ViewRecord
     protected function getHeaderActions(): array
     {
         return [
+            $this->resumeAction(),
             $this->approveBudgetAction(),
             $this->approveCreditsAction(),
         ];
+    }
+
+    /**
+     * «Retomar» (T09b M3): shown while a scene is paused; checks both gates again and resumes without an approval
+     * when they pass now (budget raised in the channel, credits renewed…).
+     */
+    private function resumeAction(): Action
+    {
+        return Action::make('resume')
+            ->label('Retomar')
+            ->icon(Heroicon::OutlinedPlay)
+            ->color('gray')
+            ->visible(fn (): bool => app(AudioProduction::class)->isPaused($this->video()))
+            ->requiresConfirmation()
+            ->modalHeading('Retomar o vídeo')
+            ->modalDescription('Confere de novo o orçamento e os créditos da ElevenLabs agora. Se os dois cobrirem as cenas pausadas, '
+                .'elas voltam para a fila sem registrar aprovação.')
+            ->modalSubmitActionLabel('Conferir e retomar')
+            ->action(function (): void {
+                $attempt = app(AudioProduction::class)->resumeWithoutApproval($this->video());
+
+                if (! $attempt->resumed) {
+                    Notification::make()->warning()->title('Ainda não dá para retomar')
+                        ->body(implode('<br>', array_map(static fn (string $reason): string => e($reason), $attempt->reasons)))
+                        ->send();
+
+                    return;
+                }
+
+                Notification::make()->success()->title('Vídeo retomado')
+                    ->body(sprintf('%d cena(s) voltaram para a fila.', $attempt->queued))
+                    ->send();
+            });
     }
 
     /**
@@ -86,8 +122,16 @@ final class ViewVideo extends ViewRecord
             ->action(function (array $data): void {
                 try {
                     app(AudioProduction::class)->approveBudget($this->video(), (string) $data['limit_usd'], $this->user(), self::note($data));
+                } catch (ApprovalNotNeeded $notNeeded) {
+                    Notification::make()->info()->title('Já aprovado')->body(e($notNeeded->getMessage()))->send();
+
+                    return;
                 } catch (InvalidArgumentException $exception) {
                     Notification::make()->danger()->title('Teto não aprovado')->body(e($exception->getMessage()))->send();
+
+                    return;
+                } catch (LockTimeoutException) {
+                    Notification::make()->warning()->title('Teto não aprovado')->body('Outra aprovação deste vídeo está em andamento: tente de novo em instantes.')->send();
 
                     return;
                 }
@@ -144,8 +188,16 @@ final class ViewVideo extends ViewRecord
             ->action(function (array $data): void {
                 try {
                     app(AudioProduction::class)->approveQuota($this->video(), (int) $data['extra_credits'], $this->user(), self::note($data));
+                } catch (ApprovalNotNeeded $notNeeded) {
+                    Notification::make()->info()->title('Já aprovado')->body(e($notNeeded->getMessage()))->send();
+
+                    return;
                 } catch (InvalidArgumentException $exception) {
                     Notification::make()->danger()->title('Créditos não liberados')->body(e($exception->getMessage()))->send();
+
+                    return;
+                } catch (LockTimeoutException) {
+                    Notification::make()->warning()->title('Créditos não liberados')->body('Outra liberação de créditos está em andamento: tente de novo em instantes.')->send();
 
                     return;
                 }

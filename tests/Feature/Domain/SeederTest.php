@@ -97,6 +97,7 @@ it('seeds the reference prices valid from 2026-12-05', function (): void {
     expect($prices)->toBe([
         ['anthropic', 'claude-opus-5-5-input', '1M tokens', '4.000000', '2026-12-05'],
         ['anthropic', 'claude-opus-5-5-output', '1M tokens', '20.000000', '2026-12-05'],
+        ['google', 'gemini-nano-banana-2.1-1k', 'image', '0.033600', '2026-12-05'],
         ['elevenlabs', 'music-credit', '1k credits', '0.165000', '2026-12-05'],
         ['elevenlabs', 'tts-credit', '1k credits', '0.165000', '2026-12-05'],
         ['elevenlabs', 'tts-pro-credit', '1k chars', '0.165000', '2026-12-05'],

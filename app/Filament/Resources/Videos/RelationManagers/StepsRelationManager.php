@@ -6,6 +6,7 @@ namespace App\Filament\Resources\Videos\RelationManagers;
 
 use App\Domain\Audio\AudioProduction;
 use App\Domain\Audio\AudioScript;
+use App\Domain\Audio\AudioStepAlreadyQueued;
 use App\Domain\Audio\SceneAudioAssets;
 use App\Domain\Costs\UsdFormat;
 use App\Enums\AssetType;
@@ -16,6 +17,7 @@ use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\ScriptRevision;
 use App\Models\Video;
+use Closure;
 use Filament\Actions\Action;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
@@ -24,6 +26,7 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\HtmlString;
+use InvalidArgumentException;
 
 /**
  * The video's pipeline steps: one `audio` step per scene, in script order, then the others (captions).
@@ -118,8 +121,7 @@ final class StepsRelationManager extends RelationManager
                     })
                     ->modalSubmitActionLabel('Refazer')
                     ->action(function (PipelineStep $record): void {
-                        app(AudioProduction::class)->redo($record);
-                        Notification::make()->success()->title("Áudio da cena {$record->scene_key} na fila")->send();
+                        self::run(fn () => app(AudioProduction::class)->redo($record), "Áudio da cena {$record->scene_key} na fila", 'Áudio não refeito');
                     }),
                 Action::make('retryStep')
                     ->label('Tentar de novo')
@@ -132,10 +134,32 @@ final class StepsRelationManager extends RelationManager
                     ->modalHeading(fn (PipelineStep $record): string => "Tentar de novo a cena {$record->scene_key}")
                     ->modalSubmitActionLabel('Tentar de novo')
                     ->action(function (PipelineStep $record): void {
-                        app(AudioProduction::class)->retry($record);
-                        Notification::make()->success()->title("Cena {$record->scene_key} na fila")->send();
+                        self::run(fn () => app(AudioProduction::class)->retry($record), "Cena {$record->scene_key} na fila", 'Cena não enfileirada');
                     }),
             ]);
+    }
+
+    /**
+     * Runs «Refazer áudio» / «Tentar de novo» and always answers with a notification, never a 500 (T09b L7): the
+     * step changed meanwhile (e.g. a double click) or a job for it is already queued.
+     *
+     * @param  Closure(): void  $action
+     */
+    private static function run(Closure $action, string $success, string $refused): void
+    {
+        try {
+            $action();
+        } catch (AudioStepAlreadyQueued $queued) {
+            Notification::make()->warning()->title($refused)->body(e($queued->getMessage()))->send();
+
+            return;
+        } catch (InvalidArgumentException) {
+            Notification::make()->warning()->title($refused)->body('A etapa mudou de status enquanto a página estava aberta: atualize a página.')->send();
+
+            return;
+        }
+
+        Notification::make()->success()->title(e($success))->send();
     }
 
     /**

@@ -44,9 +44,9 @@ T08  Cliente ElevenLabs, WAV, audio tags, teste de modelos       ┘
 | T04d | concluída, revisada e integrada (com T04e; tema encerrado, decisão 65) |
 | T07 | concluída, revisada e integrada (com T07b) |
 | T08 | concluída, revisada e integrada (com T08b) |
-| T09 | revisada; correções + ligação das legendas na T09b (em execução) |
+| T09 | concluída, revisada e integrada (com T09b: correções + ligação `VideoAudioCompleted` → `BuildCaptions`); 1250 testes na main |
 | T08c | concluída e integrada (teste de modelos em 24 kHz, decisão 66) |
-| T10 | concluída, revisada e integrada (com T10b); falta ligar ao evento da T09 |
+| T10 | concluída, revisada e integrada (com T10b); ligada ao evento da T09 (T09b) |
 
 ## Verificação de clone do zero (05/12/2026)
 
@@ -67,8 +67,8 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 
 | Tarefa | Status |
 |---|---|
-| T11 | em execução |
-| T12 | revisada; correções na T12b (em execução) |
+| T11 | implementada e revisada; correções na T11b (decisão 86: 1 worker) |
+| T12 | concluída, revisada e integrada (com T12b); 1380 testes na main; `pipeline:image-spike` disponível |
 | T13 | revisada; correções na T13b (em execução) |
 | T14 | a especificar |
 | T15 | a especificar |
