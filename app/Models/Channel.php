@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Domain\Channels\ChannelAudioStyle;
 use App\Enums\Renderer;
 use Database\Factories\ChannelFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -17,7 +18,12 @@ use Illuminate\Database\Eloquent\SoftDeletes;
 /**
  * YouTube channel. Owns the voice (fixed), the optional character, templates, default renderer and budgets.
  *
- * `style` holds colors, fonts and logo, e.g. `{"colors": {"primary": "#1e40af"}, "fonts": {"heading": "Inter"}, "logo": null}`.
+ * `style` holds colors, fonts and logo, e.g. `{"colors": {"primary": "#1e40af"}, "fonts": {"heading": "Inter"}, "logo": null}`,
+ * and the audio settings under `audio` (read through {@see self::audioStyle()}; decisions 54 and 55):
+ * - `pause_between_scenes_ms` (int, 0–5000, default 300): silence between two scenes of the same section;
+ * - `pause_section_change_ms` (int, 0–5000, default 700): silence when the section changes;
+ * - `burn_captions_long` (bool, default false): burn captions into the long video.
+ * A missing or invalid value falls back to its default.
  */
 #[Fillable([
     'name',
@@ -69,6 +75,26 @@ final class Channel extends Model
     public function scripts(): HasMany
     {
         return $this->hasMany(Script::class);
+    }
+
+    /**
+     * @return HasMany<CostLedger, $this>
+     */
+    public function costLedger(): HasMany
+    {
+        return $this->hasMany(CostLedger::class);
+    }
+
+    /**
+     * Audio settings from `style.audio`, with defaults for missing or invalid values.
+     */
+    public function audioStyle(): ChannelAudioStyle
+    {
+        /** @var mixed $style */
+        $style = $this->getAttribute('style');
+        $audio = is_array($style) ? ($style['audio'] ?? null) : null;
+
+        return ChannelAudioStyle::fromArray(is_array($audio) ? $audio : []);
     }
 
     /**

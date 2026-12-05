@@ -55,7 +55,7 @@ describe('currentFor', function (): void {
     });
 
     it('picks the row with the greatest valid_from not after the date', function (string $at, string $expected): void {
-        $price = ProviderPrice::currentFor('anthropic', 'claude-opus-5-5-output', Carbon::parse($at));
+        $price = ProviderPrice::currentFor('anthropic', 'claude-opus-5-5-output', Carbon::parse($at, 'America/Sao_Paulo'));
 
         expect($price?->unit_price_usd)->toBe($expected);
     })->with([
@@ -65,8 +65,43 @@ describe('currentFor', function (): void {
         'after the last price' => ['2027-03-10', '3.000000'],
     ]);
 
+    it('compares valid_from with the date in São Paulo, not in UTC (decision 58)', function (string $utc, string $expected): void {
+        $price = ProviderPrice::currentFor('anthropic', 'claude-opus-5-5-output', Carbon::parse($utc, 'UTC'));
+
+        expect($price?->unit_price_usd)->toBe($expected);
+    })->with([
+        // 22:30 on 2026-11-30 in São Paulo: the price valid from 2026-12-01 is not in force yet.
+        '2026-12-01 01:30 UTC' => ['2026-12-01 01:30:00', '2.000000'],
+        // 00:00 on 2026-12-01 in São Paulo.
+        '2026-12-01 03:00 UTC' => ['2026-12-01 03:00:00', '3.000000'],
+    ]);
+
+    it('applies the São Paulo date to the task example (2026-12-10 01:30 UTC)', function (): void {
+        ProviderPrice::factory()->create([
+            'provider' => 'elevenlabs', 'sku' => 'tts-pro-credit', 'valid_from' => '2026-12-05', 'unit_price_usd' => '0.165000',
+        ]);
+        ProviderPrice::factory()->create([
+            'provider' => 'elevenlabs', 'sku' => 'tts-pro-credit', 'valid_from' => '2026-12-10', 'unit_price_usd' => '0.200000',
+        ]);
+
+        $this->travelTo(Carbon::parse('2026-12-10 01:30:00', 'UTC'));
+
+        expect(ProviderPrice::currentFor('elevenlabs', 'tts-pro-credit')?->unit_price_usd)->toBe('0.165000');
+
+        $this->travelTo(Carbon::parse('2026-12-10 03:00:00', 'UTC'));
+
+        expect(ProviderPrice::currentFor('elevenlabs', 'tts-pro-credit')?->unit_price_usd)->toBe('0.200000');
+    });
+
+    it('takes the date of an instant given in another timezone in São Paulo too', function (): void {
+        // 2026-12-01 00:30 in Lisbon (UTC+0 in December) = 2026-11-30 21:30 in São Paulo.
+        $price = ProviderPrice::currentFor('anthropic', 'claude-opus-5-5-output', Carbon::parse('2026-12-01 00:30:00', 'Europe/Lisbon'));
+
+        expect($price?->unit_price_usd)->toBe('2.000000');
+    });
+
     it('returns null before the first price', function (): void {
-        expect(ProviderPrice::currentFor('anthropic', 'claude-opus-5-5-output', Carbon::parse('2025-12-31')))->toBeNull();
+        expect(ProviderPrice::currentFor('anthropic', 'claude-opus-5-5-output', Carbon::parse('2025-12-31', 'America/Sao_Paulo')))->toBeNull();
     });
 
     it('returns null for an unknown sku', function (): void {
