@@ -20,4 +20,4 @@ T01 Docker + Laravel 13 + pacotes base
 | T02 | em execução (worktree `t02`) |
 | T03 | especificada |
 | T04 | especificada |
-| T05 | a especificar após T03 e T04 |
+| T05 | especificada |
