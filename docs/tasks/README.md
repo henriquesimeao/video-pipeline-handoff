@@ -67,7 +67,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 
 | Tarefa | Status |
 |---|---|
-| T11 | implementada (imagem 1,7 GB, smoke 1080p30 H.264 High ok, 91 testes Node + 1169 Pest); em revisão |
+| T11 | implementada e revisada; correções na T11b (decisão 86: 1 worker) |
 | T12 | concluída, revisada e integrada (com T12b); 1380 testes na main; `pipeline:image-spike` disponível |
 | T13 | revisada; correções na T13b (em execução) |
 | T14 | a especificar |
