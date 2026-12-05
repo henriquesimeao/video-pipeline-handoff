@@ -122,6 +122,27 @@ it('rejects settings that are not a JSON object', function (string $settings): v
         ->assertHasFormErrors(['settings']);
 })->with(['list' => '[1, 2]', 'scalar' => '"text"', 'null' => 'null']);
 
+it('rejects a number out of range in settings with a field error (review L1)', function (string $settings): void {
+    $errors = Livewire::test(CreateVoice::class)
+        ->fillForm(validVoiceForm(['settings' => $settings]))
+        ->call('create')
+        ->assertHasFormErrors(['settings'])
+        ->errors();
+
+    expect($errors->get('data.settings'))->toBe(['Número fora do intervalo suportado.'])
+        ->and(Voice::query()->count())->toBe(0);
+
+    $voice = Voice::factory()->create()->refresh();
+    $before = $voice->getRawOriginal('settings');
+
+    Livewire::test(EditVoice::class, ['record' => $voice->getRouteKey()])
+        ->fillForm(['settings' => $settings])
+        ->call('save')
+        ->assertHasFormErrors(['settings']);
+
+    expect($voice->refresh()->getRawOriginal('settings'))->toBe($before);
+})->with(['positive' => '{"stability": 1e400}', 'negative, nested in a list' => '{"curve": [0.5, -1e400]}']);
+
 it('edits a voice and keeps empty JSON objects', function (): void {
     $voice = Voice::factory()->create(['settings' => ['stability' => 0.5]]);
 

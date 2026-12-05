@@ -61,6 +61,19 @@ describe('cycles through each same-value keyword', function (): void {
             '{"$defs": {"n": {"$id": "https://example.com/n", "anyOf": [{"type": "string"}, {"$ref": "#"}]}}, "$ref": "#/$defs/n"}',
             '/$defs/n',
         ],
+        'anyOf at the document root' => ['{"anyOf": [{"type": "string"}, {"$ref": "#"}]}', ''],
+        'anchor whose name has percent signs, referenced raw' => [
+            '{"$defs": {"x": {"$anchor": "a%62", "allOf": [{"$ref": "#a%62"}]}}, "$ref": "#a%62"}',
+            '/$defs/x',
+        ],
+        'anchor reached through the URL-decoded reference' => [
+            '{"$defs": {"x": {"$anchor": "ab", "allOf": [{"$ref": "#a%62"}]}}, "$ref": "#a%62"}',
+            '/$defs/x',
+        ],
+        '$anchor on the $defs map itself, whose "allOf" entry closes the cycle' => [
+            '{"$defs": {"$anchor": "m", "allOf": [{"$ref": "#m"}]}, "$ref": "#m"}',
+            '/$defs',
+        ],
     ]);
 
     it('rejects a cycle in a definition nothing uses, on purpose', function (): void {
