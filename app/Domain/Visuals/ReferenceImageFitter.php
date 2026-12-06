@@ -10,6 +10,10 @@ namespace App\Domain\Visuals;
  * longest side at most {@see LONGEST_SIDE} px (quality {@see QUALITY}; transparency over white). The downscale is part
  * of the image's input hash ({@see ImagePrompt::inputHash()}) together with the original sha256, so a change in these
  * settings never reuses an image made with other ones.
+ *
+ * Request budget: when the references of one request add up to more than `pipeline.visuals.max_reference_total_bytes`
+ * (default 12 MB) every one of them is downscaled the same way, not only the big ones (see
+ * {@see ImageGeneration}); the budget is part of the hash too.
  */
 final class ReferenceImageFitter
 {
@@ -18,6 +22,8 @@ final class ReferenceImageFitter
     public const int QUALITY = 90;
 
     public const int DEFAULT_MAX_BYTES = 7_340_032;
+
+    public const int DEFAULT_MAX_TOTAL_BYTES = 12_582_912;
 
     /**
      * Largest size in bytes sent as it is.
@@ -30,21 +36,38 @@ final class ReferenceImageFitter
     }
 
     /**
-     * The downscale parameters, for the input hash.
-     *
-     * @return array{max_bytes: int, longest_side: int, quality: int}
+     * Largest sum in bytes of all the reference images of one request (Gemini takes about 20 MB inline per request).
+     * Above it every reference is downscaled; if the downscaled sum is still above it the request is not sent.
      */
-    public static function parameters(): array
+    public static function maxTotalBytes(): int
     {
-        return ['max_bytes' => self::maxBytes(), 'longest_side' => self::LONGEST_SIDE, 'quality' => self::QUALITY];
+        $configured = config('pipeline.visuals.max_reference_total_bytes');
+
+        return is_numeric($configured) && (int) $configured > 0 ? (int) $configured : self::DEFAULT_MAX_TOTAL_BYTES;
     }
 
     /**
-     * @return array{bytes: string, mime: string}|null the image to send; null when a bigger image cannot be decoded
+     * The downscale parameters, for the input hash.
+     *
+     * @return array{max_bytes: int, max_total_bytes: int, longest_side: int, quality: int}
      */
-    public static function fit(string $bytes, string $mime): ?array
+    public static function parameters(): array
     {
-        if (strlen($bytes) <= self::maxBytes()) {
+        return [
+            'max_bytes' => self::maxBytes(),
+            'max_total_bytes' => self::maxTotalBytes(),
+            'longest_side' => self::LONGEST_SIDE,
+            'quality' => self::QUALITY,
+        ];
+    }
+
+    /**
+     * @param  bool  $always  downscale even an image within {@see maxBytes()} (the request is over the total budget)
+     * @return array{bytes: string, mime: string}|null the image to send; null when an image that must be downscaled cannot be decoded
+     */
+    public static function fit(string $bytes, string $mime, bool $always = false): ?array
+    {
+        if (! $always && strlen($bytes) <= self::maxBytes()) {
             return ['bytes' => $bytes, 'mime' => $mime];
         }
 

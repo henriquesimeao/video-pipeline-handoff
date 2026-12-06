@@ -99,7 +99,9 @@ final readonly class ThumbnailProduction
      */
     public function plan(Video $video): ScenePlan
     {
-        $prompt = ThumbnailScript::for($video)->prompt();
+        $script = ThumbnailScript::for($video);
+        $character = $script->character();
+        $prompt = $script->prompt();
         $hash = $prompt->inputHash();
         $reused = $this->assets->findReusable($hash, $video) !== null;
 
@@ -108,6 +110,7 @@ final readonly class ThumbnailProduction
             inputHash: $hash,
             reused: $reused,
             estimatedCostUsd: $reused ? CostMath::amount('0') : $this->estimateOrNull($video),
+            characterName: $character === null ? null : $character->name,
         );
     }
 

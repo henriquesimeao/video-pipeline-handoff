@@ -4,9 +4,12 @@ declare(strict_types=1);
 
 namespace App\Domain\Thumbnails;
 
+use App\Domain\Visuals\CharacterPromptBuilder;
 use App\Domain\Visuals\ImagePrompt;
 use App\Domain\Visuals\ScenePromptBuilder;
+use App\Enums\CharacterImageRole;
 use App\Models\Channel;
+use App\Models\Character;
 use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\Video;
@@ -22,6 +25,11 @@ use App\Models\Video;
  * alone without a topic) takes its place. Always 16:9, 1K, the model of `pipeline.visuals` (the thinking level of
  * `pipeline.visuals.thinking_level` is sent by the client and is part of the input hash). The prompt's scene id is
  * {@see SCENE_ID}, so its input hash never meets a scene image's.
+ *
+ * With the character (decision 105, `character()` method): when the channel's character is a ready `reference`
+ * character, the prompt asks for it large in the right third, in its setting, with the left half free for the
+ * headline, and carries the approved sheet, 16:9 portrait (if any) and set as reference images, whose sha256s (and
+ * the downscale settings) are part of the input hash. Without one the prompt and hash are the ones above, unchanged.
  *
  * The text on the thumbnail ({@see defaultText()}): `seo.thumbnail.text`, else the title. Only an edited text is
  * limited to {@see MAX_EDITED_TEXT} characters; the title may be longer (the template shrinks it).
@@ -72,11 +80,27 @@ final readonly class ThumbnailScript
         );
     }
 
+    /**
+     * The channel's character when the art shows it (decision 105): a `reference` character that is ready (approved
+     * sheet and set), not soft-deleted. Null for a channel without a character, with a `sprites` one or one that is
+     * not ready: the art is then made as before.
+     */
+    public function character(): ?Character
+    {
+        return CharacterPromptBuilder::readyCharacter($this->channel);
+    }
+
     public function prompt(): ImagePrompt
     {
         $subject = $this->concept !== ''
             ? $this->concept
             : ($this->topic !== '' ? $this->title.' — '.$this->topic : $this->title);
+
+        $character = $this->character();
+
+        if ($character !== null) {
+            return $this->characterPrompt($character, $subject);
+        }
 
         $text = rtrim($subject, ' .').'. Background art for a YouTube thumbnail about "'.$this->title.'": '.self::SUFFIX
             .'. Style: '.rtrim(ScenePromptBuilder::imageStyle($this->channel), ' .');
@@ -90,6 +114,41 @@ final readonly class ThumbnailScript
             size: self::SIZE,
             model: ScenePromptBuilder::model(),
             channelId: (string) $this->channel->getKey(),
+        );
+    }
+
+    /**
+     * The art prompt with the character (decision 105): the approved sheet, the 16:9 portrait (when there is one) and
+     * the set go as reference images, in that order, and the text asks for the character large in the right third,
+     * in the setting of the last reference, with the left half free for the headline. The character's `prompt_suffix`
+     * is not used (it is written for video clips, decision 104).
+     */
+    private function characterPrompt(Character $character, string $subject): ImagePrompt
+    {
+        $text = rtrim($subject, ' .').'. YouTube thumbnail background art about "'.$this->title.'" featuring '
+            .ScenePromptBuilder::clean($character->name)
+            .', exactly the same character as the reference images (face, hair, clothes, colours, proportions), '
+            .'large in the right third of the frame, expressive face readable at small size, '
+            .'inside the setting of the last reference image. '
+            .'Keep the left half calm and uncluttered for a headline. '
+            .'Bold composition, strong contrast. '
+            .'No text, no letters, no labels, no logos, no watermark'
+            .'. Style: '.rtrim(ScenePromptBuilder::imageStyle($this->channel), ' .');
+
+        return new ImagePrompt(
+            sceneId: self::SCENE_ID,
+            sourceType: self::SOURCE_TYPE,
+            basePrompt: $subject,
+            text: $text,
+            aspectRatio: self::ASPECT_RATIO,
+            size: self::SIZE,
+            model: ScenePromptBuilder::model(),
+            channelId: (string) $this->channel->getKey(),
+            references: CharacterPromptBuilder::references($character, [
+                CharacterImageRole::Sheet,
+                CharacterImageRole::PortraitWide,
+                CharacterImageRole::Set,
+            ]),
         );
     }
 

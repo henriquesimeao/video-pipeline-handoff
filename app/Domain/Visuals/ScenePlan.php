@@ -12,6 +12,8 @@ namespace App\Domain\Visuals;
  * a bank clip (no cost, counted as reused; the slot is estimated from the narration until the audio exists, so the
  * scene may still become an image: `imageFallbackUsd` is what that image would cost, null without a usable price),
  * else the reference image prompt.
+ *
+ * `characterName` is set for the thumbnail art when it is drawn with the channel's character (decision 105).
  */
 final readonly class ScenePlan
 {
@@ -23,6 +25,7 @@ final readonly class ScenePlan
         public ?string $clipId = null,
         public bool $character = false,
         public ?string $imageFallbackUsd = null,
+        public ?string $characterName = null,
     ) {}
 
     public function sceneId(): string

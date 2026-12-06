@@ -245,11 +245,13 @@ final class ProduceAction
     {
         $plan = $summary->thumbnail;
 
+        $with = $plan?->characterName === null ? '' : ' (com o personagem '.$plan->characterName.')';
+
         return match (true) {
             $plan === null && $summary->audio->kind === VideoKind::Short => 'sem thumbnail (Shorts, decisão 101)',
             $plan === null => '—',
-            $plan->reused => '1, reaproveitada de outro vídeo do canal (sem custo)',
-            default => '1, '.self::usdOr($plan->estimatedCostUsd, 'sem preço vigente'),
+            $plan->reused => '1'.$with.', reaproveitada de outro vídeo do canal (sem custo)',
+            default => '1'.$with.', '.self::usdOr($plan->estimatedCostUsd, 'sem preço vigente'),
         };
     }
 
