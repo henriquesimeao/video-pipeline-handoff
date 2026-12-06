@@ -74,6 +74,7 @@ final class ViewScript extends ViewRecord
     {
         return [
             ProduceAction::make(fn (): ?ScriptRevision => $this->getSelectedRevision()),
+            ProduceAction::testMode(fn (): ?ScriptRevision => $this->getSelectedRevision()),
             Action::make('downloadJson')
                 ->label(fn (): string => sprintf('Baixar JSON (revisão %d)', $this->getSelectedRevision()->revision ?? 0))
                 ->icon(Heroicon::OutlinedArrowDownTray)

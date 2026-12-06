@@ -1,0 +1,304 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Render;
+
+use App\Enums\PipelineStepName;
+use App\Enums\PipelineStepStatus;
+use App\Models\PipelineStep;
+use App\Models\Video;
+use Carbon\CarbonImmutable;
+use DateTimeInterface;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\DB;
+
+/**
+ * The `render` steps of a video (decision 92): one per scene (`scene_key` = scene id) and one without scene for the
+ * assembly. Steps are never deleted and recreated (assets point to them): «Renderizar de novo» resets them.
+ *
+ * While a step's job polls the render service, the submitted job (id, output, frames, `submitted_at`…) is kept in the
+ * cache ({@see stateKey()}) and its last progress too ({@see progressKey()}); a lost entry only makes the next poll
+ * submit again with the same id, which the service answers with the current status. The last submitted job is also
+ * kept apart ({@see lastKey()}), past a failure of the step, so «Renderizar de novo» can attach to a job the service
+ * is still running instead of queueing a second one (there is no cancel endpoint).
+ *
+ * Deadlines (T14f M2): a job fails after {@see maxWaitSeconds()} of running in the service (from the service's
+ * `started_at`) or after {@see maxQueueWaitSeconds()} queued in the service (from the submit). When the service cannot
+ * be reached at all, the step fails once it has been running here for longer than both together
+ * ({@see pastHardDeadline()}). The queue keeps a job until {@see retryUntilSeconds()} after its dispatch.
+ */
+final class RenderSteps
+{
+    public const int DEFAULT_POLL_SECONDS = 10;
+
+    public const int DEFAULT_MAX_WAIT_SECONDS = 7_200;
+
+    public const int DEFAULT_MAX_QUEUE_WAIT_SECONDS = 21_600;
+
+    /** Wait before polling again after a retryable error (service restarting, connection refused). */
+    public const int ERROR_POLL_SECONDS = 30;
+
+    public static function pollSeconds(): int
+    {
+        $seconds = config('pipeline.render.poll_seconds');
+
+        return is_int($seconds) && $seconds >= 1 ? $seconds : self::DEFAULT_POLL_SECONDS;
+    }
+
+    public static function maxWaitSeconds(): int
+    {
+        $seconds = config('pipeline.render.max_wait_seconds');
+
+        return is_int($seconds) && $seconds >= 60 ? $seconds : self::DEFAULT_MAX_WAIT_SECONDS;
+    }
+
+    public static function maxQueueWaitSeconds(): int
+    {
+        $seconds = config('pipeline.render.max_queue_wait_seconds');
+
+        return is_int($seconds) && $seconds >= 60 ? $seconds : self::DEFAULT_MAX_QUEUE_WAIT_SECONDS;
+    }
+
+    /**
+     * How long the queue keeps a render job after its dispatch (both deadlines plus half an hour of margin).
+     */
+    public static function retryUntilSeconds(): int
+    {
+        return self::maxQueueWaitSeconds() + self::maxWaitSeconds() + 1_800;
+    }
+
+    /**
+     * Lifetime of the unique lock and of the cached states (longer than {@see retryUntilSeconds()}).
+     */
+    public static function jobLifetimeSeconds(): int
+    {
+        return self::maxQueueWaitSeconds() + self::maxWaitSeconds() + 3_600;
+    }
+
+    public static function stateKey(PipelineStep|string $step): string
+    {
+        return 'render-state:'.self::id($step);
+    }
+
+    public static function progressKey(PipelineStep|string $step): string
+    {
+        return 'render-progress:'.self::id($step);
+    }
+
+    public static function lastKey(PipelineStep|string $step): string
+    {
+        return 'render-last:'.self::id($step);
+    }
+
+    /**
+     * Progress of a running step, 0–1, as last read from the service; null when unknown.
+     */
+    public static function progress(PipelineStep $step): ?float
+    {
+        $progress = Cache::get(self::progressKey($step));
+
+        return is_float($progress) || is_int($progress) ? max(0.0, min(1.0, (float) $progress)) : null;
+    }
+
+    public static function putProgress(PipelineStep $step, float $progress): void
+    {
+        Cache::put(self::progressKey($step), $progress, self::jobLifetimeSeconds());
+    }
+
+    /**
+     * Forgets the polling state (the last submitted job is kept, see {@see lastSubmitted()}).
+     */
+    public static function forgetState(PipelineStep|string $step): void
+    {
+        Cache::forget(self::stateKey($step));
+        Cache::forget(self::progressKey($step));
+    }
+
+    /**
+     * Stores the polling state; the submitted job is also remembered as the step's last one.
+     *
+     * @param  array<string, mixed>  $state  at least `id`; `submitted_at` (unix time) is added when missing
+     */
+    public static function putState(PipelineStep $step, array $state): void
+    {
+        $state['submitted_at'] ??= CarbonImmutable::now()->getTimestamp();
+
+        Cache::put(self::stateKey($step), $state, self::jobLifetimeSeconds());
+        Cache::put(self::lastKey($step), $state, self::jobLifetimeSeconds());
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    public static function state(PipelineStep $step): ?array
+    {
+        $state = Cache::get(self::stateKey($step));
+
+        /** @var array<string, mixed>|null */
+        return is_array($state) && is_string($state['id'] ?? null) ? $state : null;
+    }
+
+    /**
+     * The last job submitted for the step (also after the step failed or was reset); null once it finished.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function lastSubmitted(PipelineStep $step): ?array
+    {
+        $state = Cache::get(self::lastKey($step));
+
+        /** @var array<string, mixed>|null */
+        return is_array($state) && is_string($state['id'] ?? null) ? $state : null;
+    }
+
+    public static function forgetLast(PipelineStep|string $step): void
+    {
+        Cache::forget(self::lastKey($step));
+    }
+
+    /**
+     * The video's scene render steps (any order).
+     *
+     * @return list<PipelineStep>
+     */
+    public static function sceneSteps(Video $video): array
+    {
+        return PipelineStep::query()
+            ->where('video_id', $video->getKey())
+            ->where('step', PipelineStepName::Render)
+            ->whereNotNull('scene_key')
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->get()
+            ->all();
+    }
+
+    /**
+     * The video's assembly step (`render` without scene), if it was created.
+     */
+    public static function assemblyStep(Video $video): ?PipelineStep
+    {
+        return PipelineStep::query()
+            ->where('video_id', $video->getKey())
+            ->where('step', PipelineStepName::Render)
+            ->whereNull('scene_key')
+            ->orderBy('created_at')
+            ->orderBy('id')
+            ->first();
+    }
+
+    /**
+     * `pending` → `running` (attempts + 1, `started_at` now), only when still `pending`.
+     *
+     * @return bool whether this call claimed the step
+     */
+    public static function claim(PipelineStep $step): bool
+    {
+        $claimed = PipelineStep::query()
+            ->whereKey($step->getKey())
+            ->where('status', PipelineStepStatus::Pending->value)
+            ->update([
+                'status' => PipelineStepStatus::Running->value,
+                'attempts' => DB::raw('attempts + 1'),
+                'error' => null,
+                'started_at' => now(),
+                'finished_at' => null,
+                'updated_at' => now(),
+            ]);
+
+        $step->refresh();
+
+        return $claimed === 1;
+    }
+
+    /**
+     * Whether the step has been running here for longer than both deadlines together: the service never answered
+     * with a status that could be timed (it was unreachable the whole time).
+     */
+    public static function pastHardDeadline(PipelineStep $step): bool
+    {
+        $startedAt = $step->getAttribute('started_at');
+
+        return $startedAt instanceof DateTimeInterface
+            && CarbonImmutable::instance($startedAt)->addSeconds(self::maxQueueWaitSeconds() + self::maxWaitSeconds())->lt(CarbonImmutable::now());
+    }
+
+    /**
+     * Whether a job queued in the service since the state's `submitted_at` has waited too long to start.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    public static function queueTimedOut(array $state): bool
+    {
+        $submittedAt = $state['submitted_at'] ?? null;
+
+        return is_int($submittedAt) && $submittedAt + self::maxQueueWaitSeconds() < CarbonImmutable::now()->getTimestamp();
+    }
+
+    /**
+     * Whether a job the service started at `$startedAt` has been running too long.
+     */
+    public static function runTimedOut(?DateTimeInterface $startedAt): bool
+    {
+        return $startedAt !== null && CarbonImmutable::instance($startedAt)->addSeconds(self::maxWaitSeconds())->lt(CarbonImmutable::now());
+    }
+
+    /**
+     * Whether a job still in the service's queue (`$queued`) or running there has passed its deadline: the pt_BR
+     * failure message, or null. Queued: {@see maxQueueWaitSeconds()} from the state's `submitted_at`. Running:
+     * {@see maxWaitSeconds()} from the service's `started_at` (from `submitted_at` when the service did not send it).
+     *
+     * @param  array<string, mixed>  $state
+     */
+    public static function overdue(string $what, bool $queued, ?DateTimeInterface $startedAt, array $state): ?string
+    {
+        if ($queued) {
+            return self::queueTimedOut($state) ? RenderErrorMessage::queueTimedOut($what, self::maxQueueWaitSeconds()) : null;
+        }
+
+        $submittedAt = $state['submitted_at'] ?? null;
+        $startedAt ??= is_int($submittedAt) ? CarbonImmutable::createFromTimestamp($submittedAt) : null;
+
+        return self::runTimedOut($startedAt) ? RenderErrorMessage::timedOut($what, self::maxWaitSeconds()) : null;
+    }
+
+    /**
+     * Final failure of the step (the video stays as it is; «Renderizar de novo» resets it). The last submitted job
+     * is kept: the service may still be running it.
+     */
+    public static function fail(PipelineStep $step, string $message): void
+    {
+        $step->forceFill([
+            'status' => PipelineStepStatus::Failed,
+            'error' => $message,
+            'finished_at' => now(),
+        ])->save();
+
+        self::forgetState($step);
+    }
+
+    /**
+     * Render id of a scene (T14f M4): `scene-<first 40 hex of the input hash>-<step id without dashes>-a<attempt>`, at
+     * most 128 characters. One service job per step and attempt — never shared between videos (reuse across videos
+     * goes through the asset hash lookup) — and a new attempt gets a new id, since the service keeps a failed job
+     * under its id.
+     */
+    public static function sceneRenderId(string $inputHash, string $stepId, int $attempts): string
+    {
+        return sprintf('scene-%s-%s-a%d', substr($inputHash, 0, 40), str_replace('-', '', $stepId), max(1, $attempts));
+    }
+
+    /**
+     * Assembly id of a video: one per attempt of its assembly step.
+     */
+    public static function assemblyId(Video $video, int $attempts): string
+    {
+        return 'final-'.$video->getKey().'-'.max(1, $attempts);
+    }
+
+    private static function id(PipelineStep|string $step): string
+    {
+        return $step instanceof PipelineStep ? (string) $step->getKey() : $step;
+    }
+}

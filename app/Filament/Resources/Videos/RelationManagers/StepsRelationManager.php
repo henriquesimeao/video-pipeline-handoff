@@ -9,6 +9,8 @@ use App\Domain\Audio\AudioScript;
 use App\Domain\Audio\AudioStepAlreadyQueued;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Music\MusicProduction;
+use App\Domain\Render\RenderActivity;
+use App\Domain\Render\RenderInProgress;
 use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\VisualProduction;
 use App\Enums\AssetType;
@@ -45,6 +47,9 @@ final class StepsRelationManager extends RelationManager
 
     protected static bool $isLazy = false;
 
+    /** Whether the video's render is under way, read once per request. */
+    private ?bool $renderInProgress = null;
+
     /** Order of the step types in the table. */
     private const array ORDER = [
         PipelineStepName::Audio,
@@ -52,6 +57,7 @@ final class StepsRelationManager extends RelationManager
         PipelineStepName::Music,
         PipelineStepName::Captions,
         PipelineStepName::Seo,
+        PipelineStepName::Render,
     ];
 
     /** Asset type shown for each step type. */
@@ -125,11 +131,32 @@ final class StepsRelationManager extends RelationManager
                     })
                     ->placeholder('—'),
             ])
-            ->recordActions([
-                ...$this->audioActions(),
-                ...$this->imageActions(),
-                ...$this->musicActions(),
-            ]);
+            ->recordActions(array_map(
+                fn (Action $action): Action => $this->whileRendering($action),
+                [...$this->audioActions(), ...$this->imageActions(), ...$this->musicActions()],
+            ));
+    }
+
+    /**
+     * While the video's render is under way, redoing or retrying an input of it is disabled (T14f H1; the services
+     * refuse it too).
+     */
+    private function whileRendering(Action $action): Action
+    {
+        return $action
+            ->disabled(fn (): bool => $this->renderInProgress())
+            ->tooltip(fn (): ?string => $this->renderInProgress() ? RenderInProgress::MESSAGE : null);
+    }
+
+    private function renderInProgress(): bool
+    {
+        if ($this->renderInProgress === null) {
+            /** @var Video $video */
+            $video = $this->getOwnerRecord();
+            $this->renderInProgress = app(RenderActivity::class)->isInProgress($video);
+        }
+
+        return $this->renderInProgress;
     }
 
     /**
@@ -267,6 +294,10 @@ final class StepsRelationManager extends RelationManager
     {
         try {
             $queued = $action();
+        } catch (RenderInProgress $exception) {
+            Notification::make()->warning()->title($refused)->body(e($exception->getMessage()))->send();
+
+            return;
         } catch (AudioStepAlreadyQueued $exception) {
             Notification::make()->warning()->title($refused)->body(e($exception->getMessage()))->send();
 

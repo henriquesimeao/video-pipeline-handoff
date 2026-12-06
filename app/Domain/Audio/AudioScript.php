@@ -7,15 +7,18 @@ namespace App\Domain\Audio;
 use App\Domain\Audio\ElevenLabs\ElevenLabsInvalidRequest;
 use App\Domain\Audio\ElevenLabs\ModelCapabilities;
 use App\Domain\Audio\ElevenLabs\TtsRequest;
+use App\Domain\Audio\ElevenLabs\TtsResult;
 use App\Domain\Channels\ChannelAudioStyle;
 use App\Models\Channel;
 use App\Models\Script;
 use App\Models\ScriptRevision;
+use App\Models\Video;
 use App\Models\Voice;
 
 /**
  * What the audio of a script revision needs: its channel (soft-deleted included, for history), the channel's voice
- * (null when it is soft-deleted: the voice belongs to the channel and a deleted one is never used) and its scenes.
+ * (null when it is soft-deleted: the voice belongs to the channel and a deleted one is never used), its scenes and
+ * the PCM rate of the requests (44 100 in production, 24 000 for a test video; decision 93).
  */
 final readonly class AudioScript
 {
@@ -25,14 +28,23 @@ final readonly class AudioScript
         public Channel $channel,
         public ?Voice $voice,
         public ScriptScenes $scenes,
+        public int $sampleRate,
     ) {}
 
-    public static function for(ScriptRevision $revision): self
+    public static function for(ScriptRevision $revision, int $sampleRate = TtsResult::SAMPLE_RATE): self
     {
         $script = Script::query()->findOrFail($revision->script_id);
         $channel = Channel::withTrashed()->findOrFail($script->channel_id);
 
-        return new self($revision, $script, $channel, $channel->voice, ScriptScenes::fromRevision($revision));
+        return new self($revision, $script, $channel, $channel->voice, ScriptScenes::fromRevision($revision), $sampleRate);
+    }
+
+    /**
+     * The script of a video, at the video's PCM rate ({@see Video::audioSampleRate()}).
+     */
+    public static function forVideo(Video $video): self
+    {
+        return self::for(ScriptRevision::query()->findOrFail($video->script_revision_id), $video->audioSampleRate());
     }
 
     public function style(): ChannelAudioStyle
@@ -77,6 +89,7 @@ final readonly class AudioScript
             $this->scenes->previous($scene)?->narration,
             $this->scenes->next($scene)?->narration,
             $previousRequestIds,
+            sampleRate: $this->sampleRate,
         );
     }
 

@@ -117,8 +117,10 @@ describe('plan and start', function (): void {
 
     it('plans no image for a video with only template and character scenes', function (): void {
         Bus::fake();
-        // The example's Short sh01 has two template scenes.
-        $video = Video::factory()->producing()->short('sh01')->create();
+        // The example's Short sh01 has two template scenes; s003 (a `labeled_diagram`, which gets an illustration
+        // since decision 89) becomes a `timeline`.
+        $revision = VisualFakes::revision(visuals: ['s003' => ['type' => 'template', 'template' => 'timeline', 'params' => ['year' => '1853', 'label' => 'Brake']]]);
+        $video = Video::factory()->producing()->short('sh01')->create(['script_revision_id' => $revision->getKey()]);
 
         expect(visuals()->plan($video))->toBe([])
             ->and(visuals()->start($video))->toBe(0);

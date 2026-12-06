@@ -4,10 +4,15 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use Carbon\CarbonImmutable;
+use Throwable;
+
 /**
  * Status of a render job (`GET /renders/{id}`). `status` is one of the constants below. `output` is relative to
  * the `local` disk; `durationMs` is the MP4's duration (ffprobe) once done. `created` is true only for the answer
  * to a submit that queued a new job (HTTP 202); a submit of a known id (HTTP 200) and every status read give false.
+ * `errorCode` is the service's machine code of a failure (`interrupted`, …; null for other failures) and
+ * `startedAt` the time the service started running the job (null while it is queued).
  */
 final readonly class RenderStatus
 {
@@ -34,6 +39,8 @@ final readonly class RenderStatus
         public ?string $error,
         public array $logTail,
         public bool $created = false,
+        public ?string $errorCode = null,
+        public ?CarbonImmutable $startedAt = null,
     ) {}
 
     /**
@@ -61,6 +68,8 @@ final readonly class RenderStatus
             error: is_string($data['error'] ?? null) ? $data['error'] : null,
             logTail: is_array($tail) ? array_values(array_filter($tail, is_string(...))) : [],
             created: $created,
+            errorCode: self::code($data['error_code'] ?? null),
+            startedAt: self::time($data['started_at'] ?? null),
         );
     }
 
@@ -74,11 +83,40 @@ final readonly class RenderStatus
         return $this->status === self::FAILED;
     }
 
+    public function isQueued(): bool
+    {
+        return $this->status === self::QUEUED;
+    }
+
     /**
      * Done or failed: polling can stop.
      */
     public function isFinished(): bool
     {
         return $this->isDone() || $this->isFailed();
+    }
+
+    /**
+     * A machine code as sent by the service (`[a-z0-9_]`, at most 64 characters); anything else is dropped.
+     */
+    public static function code(mixed $value): ?string
+    {
+        return is_string($value) && preg_match('/^[a-z0-9_]{1,64}$/', $value) === 1 ? $value : null;
+    }
+
+    /**
+     * An ISO 8601 time of the service; null when absent or unreadable.
+     */
+    public static function time(mixed $value): ?CarbonImmutable
+    {
+        if (! is_string($value) || trim($value) === '') {
+            return null;
+        }
+
+        try {
+            return CarbonImmutable::parse($value);
+        } catch (Throwable) {
+            return null;
+        }
     }
 }

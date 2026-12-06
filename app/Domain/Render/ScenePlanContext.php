@@ -1,0 +1,47 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Domain\Render;
+
+use App\Domain\Audio\ScriptScene;
+use App\Models\Channel;
+use App\Models\Video;
+
+/**
+ * What {@see ScenePlanner} computes once per plan of a video (T14f M3): the scenes in script order, the timing of the
+ * whole video, the payload scenes by id, the channel's brand (colours, fonts, logo with its checksum), the render
+ * settings that enter the hash and the template-folder hashes (memoised here). Building one scene from it reads only
+ * that scene's image, so planning one scene of a long video costs the same as planning one of a short video.
+ *
+ * @internal
+ */
+final class ScenePlanContext
+{
+    /** @var array<string, string> template key → folder hash */
+    private array $folderHashes = [];
+
+    /**
+     * @param  list<ScriptScene>  $scenes
+     * @param  list<SceneTiming>  $timeline  same order as `$scenes`
+     * @param  array<string, array<array-key, mixed>>  $raw  payload scenes by id
+     * @param  array{variables: array<string, string>, media: array<string, array{disk: string, path: string, checksum: string}>}  $brand
+     * @param  array<string, string>  $renderSettings  quality, bitrate and HyperFrames version (in the input hash)
+     */
+    public function __construct(
+        public readonly Video $video,
+        public readonly Channel $channel,
+        public readonly array $scenes,
+        public readonly array $timeline,
+        public readonly array $raw,
+        public readonly array $brand,
+        public readonly int $fps,
+        public readonly array $renderSettings,
+        private readonly HyperFramesTemplates $templates,
+    ) {}
+
+    public function folderHash(string $template): string
+    {
+        return $this->folderHashes[$template] ??= $this->templates->folderHash($template);
+    }
+}

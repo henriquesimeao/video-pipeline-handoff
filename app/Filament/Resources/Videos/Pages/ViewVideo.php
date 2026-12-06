@@ -10,8 +10,14 @@ use App\Domain\Costs\CostMath;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
 use App\Domain\Production\VideoProduction;
+use App\Domain\Render\RenderAssets;
+use App\Domain\Render\RenderBlocked;
+use App\Domain\Render\RenderDispatchFailed;
+use App\Domain\Render\RenderProduction;
+use App\Domain\Render\ScenePlanException;
 use App\Domain\Seo\SeoEditConflict;
 use App\Domain\Seo\VideoSeo;
+use App\Filament\Resources\Videos\Support\RenderFigures;
 use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\VideoResource;
 use App\Models\User;
@@ -27,7 +33,10 @@ use Filament\Resources\Pages\ViewRecord;
 use Filament\Support\Icons\Heroicon;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\HtmlString;
 use InvalidArgumentException;
+use Throwable;
 
 /**
  * Video page: status, budget, credits, SEO, every step with its media, and the approvals that resume a paused video
@@ -40,14 +49,80 @@ final class ViewVideo extends ViewRecord
 {
     protected static string $resource = VideoResource::class;
 
+    /** @var list<string>|null blockers of «Renderizar» for this request */
+    private ?array $renderBlockers = null;
+
     protected function getHeaderActions(): array
     {
         return [
+            $this->renderAction(),
             $this->resumeAction(),
             $this->approveBudgetAction(),
             $this->approveCreditsAction(),
             $this->editSeoAction(),
         ];
+    }
+
+    /**
+     * «Renderizar» / «Renderizar de novo» (T14c, decision 91): enabled when every audio, image, music and captions
+     * step is done, the renderer answers and the video is a HyperFrames long video ({@see RenderProduction::blockers()}).
+     * The confirmation shows the scenes to render and to reuse, the estimated time and the disk space. Only the
+     * scenes whose inputs changed are rendered again, then the assembly.
+     */
+    private function renderAction(): Action
+    {
+        return Action::make('render')
+            ->label(fn (): string => app(RenderAssets::class)->final($this->video()) === null ? 'Renderizar' : 'Renderizar de novo')
+            ->icon(Heroicon::OutlinedFilm)
+            ->color('primary')
+            ->disabled(fn (): bool => $this->renderBlockers() !== [])
+            ->tooltip(fn (): ?string => $this->renderBlockers() === [] ? null : implode(' ', $this->renderBlockers()))
+            ->requiresConfirmation()
+            ->modalIcon(Heroicon::OutlinedFilm)
+            ->modalHeading('Renderizar o vídeo')
+            ->modalDescription('Renderiza no HyperFrames as cenas que mudaram (as outras são reaproveitadas) e monta o vídeo final '
+                .'com a narração e a trilha (−14 LUFS). O vídeo vai para «Em revisão» quando a montagem terminar.')
+            ->modalWidth('2xl')
+            ->modalContent(function (): HtmlString {
+                try {
+                    return RenderFigures::summary(app(RenderProduction::class)->plan($this->video()));
+                } catch (ScenePlanException $exception) {
+                    return new HtmlString(sprintf('<p style="color: rgb(185 28 28)">%s</p>', e($exception->getMessage())));
+                }
+            })
+            ->modalSubmitActionLabel('Renderizar')
+            ->action(function (): void {
+                try {
+                    $queued = app(RenderProduction::class)->start($this->video());
+                } catch (RenderBlocked $blocked) {
+                    Notification::make()->danger()->title('Render não iniciado')->body(e($blocked->getMessage()))->send();
+
+                    return;
+                } catch (RenderDispatchFailed $failed) {
+                    Notification::make()->danger()->title('A fila não aceitou o render')->body(e($failed->getMessage()))->persistent()->send();
+
+                    return;
+                } catch (Throwable $exception) {
+                    Log::error('«Renderizar» falhou com um erro inesperado.', ['video_id' => $this->getRecord()->getKey(), 'exception' => $exception]);
+                    Notification::make()->danger()->title('Render não iniciado')->body('Erro inesperado (registrado no log). Tente de novo em instantes.')->send();
+
+                    return;
+                } finally {
+                    $this->renderBlockers = null;
+                }
+
+                Notification::make()->success()->title('Render na fila')
+                    ->body(sprintf('%d cena(s) na fila de render; a montagem começa quando todas terminarem.', $queued))
+                    ->send();
+            });
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function renderBlockers(): array
+    {
+        return $this->renderBlockers ??= app(RenderProduction::class)->blockers($this->video());
     }
 
     /**

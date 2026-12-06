@@ -93,6 +93,34 @@ final class RendererClient
     }
 
     /**
+     * `POST /assemblies` (T14a/T14e): the final mix and delivery encode. Returns the job's status: new (`created`
+     * true, HTTP 202) or, for a known id, its current one (HTTP 200).
+     *
+     * @throws RendererException
+     */
+    public function assemble(Assembly $assembly): AssemblyStatus
+    {
+        $response = $this->send(static fn (PendingRequest $http): Response => $http->post('/assemblies', $assembly->toArray()));
+
+        return AssemblyStatus::fromApi($response->json(), created: $response->status() === 202);
+    }
+
+    /**
+     * `GET /assemblies/{id}`.
+     *
+     * @throws RenderNotFound when the service does not know the id
+     * @throws RendererException
+     */
+    public function assemblyStatus(string $id): AssemblyStatus
+    {
+        if (preg_match(RenderRequest::ID_PATTERN, $id) !== 1) {
+            throw RendererInvalidRequest::withoutStatus('invalid_id', 'assembly id must match '.RenderRequest::ID_PATTERN.'.');
+        }
+
+        return AssemblyStatus::fromApi($this->send(static fn (PendingRequest $http): Response => $http->get('/assemblies/'.rawurlencode($id)))->json());
+    }
+
+    /**
      * `POST /snapshots`: PNG stills at the given times, synchronously. Paths (in, and out: `<outputDir>/at-<s>s.png`)
      * are relative to the `local` disk. Only the composition folder's `index.html` can be captured.
      *

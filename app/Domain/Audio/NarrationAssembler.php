@@ -175,6 +175,9 @@ final readonly class NarrationAssembler
             return false;
         }
 
+        // Never rewritten in place (T14f H1): Wav::concatToFile() writes a temporary file next to it and renames it
+        // into place, so a reader (the assembly, the player) never sees a half-written narration, and a failure
+        // keeps the previous one intact.
         Wav::concatToFile($paths, $pauses, $disk->path($narrationPath));
         $checksum = (string) hash_file('sha256', $disk->path($narrationPath));
 

@@ -21,6 +21,9 @@ final readonly class TtsResult
     /** Production sample rate (decision 53). */
     public const int SAMPLE_RATE = 44_100;
 
+    /** Sample rate of test videos (decision 93): `pcm_24000`, available below the Pro plan. */
+    public const int TEST_SAMPLE_RATE = 24_000;
+
     public function __construct(
         public string $pcm,
         public ?Alignment $alignment,

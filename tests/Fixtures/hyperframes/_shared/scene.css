@@ -1,0 +1,2 @@
+/* Fixture of renderer/templates/hyperframes/_shared/scene.css for the Laravel tests (T14c). */
+#root { background: var(--color-background); }

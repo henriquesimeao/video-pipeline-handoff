@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Models;
 
+use App\Domain\Audio\ElevenLabs\TtsResult;
+use App\Domain\Render\RenderProduction;
 use App\Enums\Renderer;
 use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
@@ -20,15 +22,21 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * A video produced from a script revision: the long video, or a Short identified by `short_key` (e.g. `sh01`).
  * A revision may be produced more than once. `renderer` is resolved when production starts.
  *
+ * `test_mode` (decision 93): a test video, produced when the ElevenLabs plan cannot generate `pcm_44100`. Its
+ * narration is PCM 24 kHz ({@see audioSampleRate()}), it has a track only when the plan allows music, its costs are
+ * recorded as usual, and it can never be uploaded ({@see canUpload()}).
+ *
  * @property VideoKind $kind
  * @property VideoStatus $status
  * @property Renderer $renderer
+ * @property bool $test_mode
  */
 #[Fillable([
     'script_revision_id',
     'kind',
     'short_key',
     'renderer',
+    'test_mode',
     'status',
     'duration_ms',
     'youtube_video_id',
@@ -105,6 +113,23 @@ final class Video extends Model
     }
 
     /**
+     * Whether the video may be sent to YouTube (Phase 5): never for a test video (decision 93), nor while its final
+     * render is out of date with its scenes or narration ({@see RenderProduction::finalIsStale()}, T14f H1).
+     */
+    public function canUpload(): bool
+    {
+        return $this->test_mode !== true && ! app(RenderProduction::class)->finalIsStale($this);
+    }
+
+    /**
+     * PCM rate of the video's narration: 24 kHz for a test video, else the production 44.1 kHz (decisions 53, 93).
+     */
+    public function audioSampleRate(): int
+    {
+        return $this->test_mode === true ? TtsResult::TEST_SAMPLE_RATE : TtsResult::SAMPLE_RATE;
+    }
+
+    /**
      * @return array<string, string>
      */
     protected function casts(): array
@@ -112,6 +137,7 @@ final class Video extends Model
         return [
             'kind' => VideoKind::class,
             'renderer' => Renderer::class,
+            'test_mode' => 'boolean',
             'status' => VideoStatus::class,
             'duration_ms' => 'integer',
             'seo' => 'array',

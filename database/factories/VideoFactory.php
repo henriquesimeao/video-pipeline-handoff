@@ -28,6 +28,7 @@ final class VideoFactory extends Factory
             'kind' => VideoKind::Long,
             'short_key' => null,
             'renderer' => Renderer::HyperFrames,
+            'test_mode' => false,
             'status' => VideoStatus::Draft,
             'duration_ms' => null,
             'youtube_video_id' => null,
@@ -61,5 +62,13 @@ final class VideoFactory extends Factory
     public function pausedBudget(): static
     {
         return $this->status(VideoStatus::PausedBudget);
+    }
+
+    /**
+     * A test video (decision 93): narration at 24 kHz, never uploaded.
+     */
+    public function testMode(): static
+    {
+        return $this->state(['test_mode' => true]);
     }
 }

@@ -102,6 +102,7 @@ return [
         'redis:default' => 60,
         'redis:audio' => 300,
         'redis-long:music' => 900,
+        'redis:render' => 900,
     ],
 
     /*
@@ -258,6 +259,23 @@ return [
             'timeout' => 600,
             'nice' => 0,
         ],
+        // Scene renders and the final assembly (T14c, decision 92): one process. Each job only submits to the render
+        // service or reads a status (a few seconds, at most writing a composition folder), then releases itself for
+        // the next poll (`pipeline.render.poll_seconds`); it never blocks while the service renders. 120 s per
+        // attempt, below the Redis `retry_after` (240 s). `tries` 0: the jobs poll until their own deadline
+        // (`retryUntil`: `pipeline.render.max_queue_wait_seconds` + `max_wait_seconds` + margin, T14f M2).
+        'supervisor-render' => [
+            'connection' => 'redis',
+            'queue' => ['render'],
+            'balance' => 'simple',
+            'maxProcesses' => 1,
+            'maxTime' => 0,
+            'maxJobs' => 0,
+            'memory' => 256,
+            'tries' => 0,
+            'timeout' => 120,
+            'nice' => 0,
+        ],
     ],
 
     'environments' => [
@@ -276,6 +294,9 @@ return [
             'supervisor-music' => [
                 'maxProcesses' => 1,
             ],
+            'supervisor-render' => [
+                'maxProcesses' => 1,
+            ],
         ],
 
         'local' => [
@@ -289,6 +310,9 @@ return [
                 'maxProcesses' => 2,
             ],
             'supervisor-music' => [
+                'maxProcesses' => 1,
+            ],
+            'supervisor-render' => [
                 'maxProcesses' => 1,
             ],
         ],

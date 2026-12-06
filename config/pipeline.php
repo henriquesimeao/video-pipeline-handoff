@@ -116,4 +116,42 @@ return [
         'thinking_level' => 'minimal',
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Render (HyperFrames)
+    |--------------------------------------------------------------------------
+    |
+    | Scene renders and the final assembly (decisions 67, 75, 86, 90, 92).
+    | fps: frame rate of every scene and of the final video. Scenes are cut in
+    | the middle of each pause and aligned to whole frames; the fade of each
+    | side of a pause is half of it, at most max_fade_ms. The video goes on
+    | for tail_ms after the last word (the assembly pads the narration with
+    | silence); the last scene fades out over min(max_fade_ms, tail_ms).
+    | Scenes render at scene_quality / scene_video_bitrate (intermediate
+    | files; /assemblies does the delivery encode); both are part of the
+    | scene's input hash. The jobs poll the service every poll_seconds; a job
+    | fails after max_wait_seconds of running in the service (from its
+    | started_at) or max_queue_wait_seconds waiting in the service's queue
+    | (from the submit). seconds_per_video_second feeds the time estimate of
+    | «Renderizar» (measured ~2 s per second, T14a); health_cache_seconds
+    | caches the service's /health answer. min_free_gb mirrors the renderer's
+    | RENDER_MIN_FREE_GB (shown in the «Renderizar» modal; the service
+    | enforces it).
+    |
+    */
+
+    'render' => [
+        'fps' => 30,
+        'max_fade_ms' => 350,
+        'tail_ms' => (int) env('RENDER_TAIL_MS', 1_000),
+        'scene_quality' => 'high',
+        'scene_video_bitrate' => '20M',
+        'poll_seconds' => 10,
+        'max_wait_seconds' => 7_200,
+        'max_queue_wait_seconds' => 21_600,
+        'seconds_per_video_second' => 2,
+        'health_cache_seconds' => 30,
+        'min_free_gb' => (int) env('RENDER_MIN_FREE_GB', 10),
+    ],
+
 ];

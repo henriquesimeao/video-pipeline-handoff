@@ -17,6 +17,7 @@ use App\Domain\Costs\QuotaGate;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
 use App\Domain\Music\MusicProduction;
+use App\Domain\Render\RenderProduction;
 use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\ScenePlan as ImagePlan;
 use App\Domain\Visuals\VisualProduction;
@@ -84,6 +85,7 @@ final readonly class VideoProduction
         private QuotaGate $quotaGate,
         private ElevenLabsInFlight $inFlight,
         private AudioStepMarkers $markers,
+        private RenderProduction $render,
     ) {}
 
     public static function budgetApprovalLockKey(string $videoId): string
@@ -97,9 +99,10 @@ final readonly class VideoProduction
     }
 
     /**
-     * The video «Produzir» would create, unsaved (the long video, or the Short of a short script; no `short_key`).
+     * The video «Produzir» would create, unsaved (the long video, or the Short of a short script; no `short_key`), a
+     * test video when `$testMode` (decision 93).
      */
-    public function draft(ScriptRevision $revision): Video
+    public function draft(ScriptRevision $revision, bool $testMode = false): Video
     {
         $script = Script::query()->findOrFail($revision->script_id);
 
@@ -107,22 +110,24 @@ final readonly class VideoProduction
             'script_revision_id' => $revision->getKey(),
             'kind' => VideoKind::from($script->format->value),
             'short_key' => null,
+            'test_mode' => $testMode,
             'status' => VideoStatus::Draft,
         ]);
     }
 
     /**
      * Why «Produzir» is not possible for the revision now (pt_BR); empty when it is. `$draft` is the video to plan
-     * the images for (default: {@see draft()}).
+     * the images for (default: {@see draft()}). `$testMode`: «Produzir em modo teste» (decision 93), where a plan
+     * without `pcm_44100` does not block.
      *
      * @return list<string>
      */
-    public function blockers(ScriptRevision $revision, ?Video $draft = null): array
+    public function blockers(ScriptRevision $revision, ?Video $draft = null, bool $testMode = false): array
     {
-        $reasons = $this->audio->blockers($revision);
+        $reasons = $this->audio->blockers($revision, $testMode);
 
         try {
-            $images = $this->visuals->plan($draft ?? $this->draft($revision));
+            $images = $this->visuals->plan($draft ?? $this->draft($revision, $testMode));
         } catch (VisualScriptException $exception) {
             return [...$reasons, $exception->getMessage()];
         }
@@ -133,11 +138,38 @@ final readonly class VideoProduction
     }
 
     /**
-     * Numbers of the «Produzir» confirmation (reads the ElevenLabs account for the credits, memoised per request).
+     * Whether «Produzir em modo teste» is offered: the ElevenLabs plan was read and cannot produce `pcm_44100`
+     * (decision 93). When the plan cannot be read, only «Produzir» is shown, as before.
      */
-    public function plan(ScriptRevision $revision, ?Video $draft = null): ProductionSummary
+    public function testModeOffered(): bool
     {
-        $draft ??= $this->draft($revision);
+        return $this->audio->testModeOffered();
+    }
+
+    /**
+     * Why a test video gets no track (pt_BR, e.g. «sem trilha (plano free)»); null when the plan allows music. The
+     * Music API is for paid plans only; an unreadable plan counts as not allowed (nothing paid by surprise).
+     */
+    public function testMusicSkipped(): ?string
+    {
+        $subscription = $this->account->trySubscription();
+
+        if ($subscription === null) {
+            return 'sem trilha (plano da ElevenLabs não confirmado)';
+        }
+
+        return $subscription->canComposeMusic()
+            ? null
+            : sprintf('sem trilha (plano %s)', $subscription->tier !== null && $subscription->tier !== '' ? $subscription->tier : 'desconhecido');
+    }
+
+    /**
+     * Numbers of the «Produzir» confirmation (reads the ElevenLabs account for the credits, memoised per request).
+     * `$testMode`: «Produzir em modo teste» (audio at 24 kHz; music only when the plan allows it).
+     */
+    public function plan(ScriptRevision $revision, ?Video $draft = null, bool $testMode = false): ProductionSummary
+    {
+        $draft ??= $this->draft($revision, $testMode);
         $images = null;
         $problem = null;
 
@@ -147,22 +179,26 @@ final readonly class VideoProduction
             $problem = $exception->getMessage();
         }
 
+        $musicSkipped = $testMode ? $this->testMusicSkipped() : null;
+
         return new ProductionSummary(
-            audio: $this->audio->plan($revision),
+            audio: $this->audio->plan($revision, testMode: $testMode),
             images: $images,
             imagesProblem: $problem,
-            music: $this->music->plan($draft),
+            music: $musicSkipped === null ? $this->music->plan($draft) : null,
+            musicSkipped: $musicSkipped,
         );
     }
 
     /**
      * «Produzir»: creates the video and the steps of every part in one transaction, then dispatches. Serialised per
-     * revision: a second call while one runs (double click) is refused.
+     * revision: a second call while one runs (double click) is refused. `$testMode`: «Produzir em modo teste»
+     * (decision 93): a test video, narration at 24 kHz, no `music` step when the plan does not allow music.
      *
      * @throws ProductionBlocked when {@see blockers()} is not empty, the images cannot be planned or another
      *                           «Produzir» of the revision is running (nothing is created)
      */
-    public function start(ScriptRevision $revision): Video
+    public function start(ScriptRevision $revision, bool $testMode = false): Video
     {
         $lock = Cache::lock(AudioProduction::produceLockKey((string) $revision->getKey()), AudioProduction::PRODUCE_LOCK_SECONDS);
 
@@ -171,24 +207,25 @@ final readonly class VideoProduction
         }
 
         try {
-            return $this->startLocked($revision);
+            return $this->startLocked($revision, $testMode);
         } finally {
             $lock->release();
         }
     }
 
-    private function startLocked(ScriptRevision $revision): Video
+    private function startLocked(ScriptRevision $revision, bool $testMode): Video
     {
-        $blockers = $this->blockers($revision);
+        $blockers = $this->blockers($revision, testMode: $testMode);
         if ($blockers !== []) {
             throw new ProductionBlocked($blockers);
         }
 
-        $plan = $this->audio->plan($revision, withSubscription: false);
+        $plan = $this->audio->plan($revision, withSubscription: false, testMode: $testMode);
+        $withMusic = ! $testMode || $this->testMusicSkipped() === null;
         $created = null;
 
         try {
-            $video = DB::transaction(function () use ($revision, $plan, &$created): Video {
+            $video = DB::transaction(function () use ($revision, $plan, $withMusic, &$created): Video {
                 $video = $this->audio->createVideo($revision, $plan);
                 $created = $video;
 
@@ -201,8 +238,11 @@ final readonly class VideoProduction
                     'estimated_cost_usd' => null,
                 ]);
 
-                // Both create their steps and queue them; the push waits for the commit (`after_commit`).
-                $this->music->start($video);
+                // Both create their steps and queue them; the push waits for the commit (`after_commit`). A test video
+                // gets no track when the plan does not allow music (decision 93).
+                if ($withMusic) {
+                    $this->music->start($video);
+                }
                 $this->visuals->start($video);
 
                 return $video;
@@ -306,13 +346,14 @@ final readonly class VideoProduction
     /**
      * The video's paid steps (`audio`, `visual`, `music`) that no job will pick up: `pending` with no queued marker
      * or unique lock (a dispatch lost), or `failed` with {@see QUEUE_UNAVAILABLE} (the queue refused them at
-     * «Produzir»). «Retomar» queues them again ({@see requeueStuck()}).
+     * «Produzir»), followed by its `render` steps in the same situation ({@see RenderProduction::stuckSteps()}).
+     * «Retomar» queues them again ({@see requeueStuck()}).
      *
      * @return list<PipelineStep>
      */
     public function stuckSteps(Video $video): array
     {
-        return PipelineStep::query()
+        $paid = PipelineStep::query()
             ->where('video_id', $video->getKey())
             ->whereIn('step', self::PAUSABLE_STEPS)
             ->whereIn('status', [PipelineStepStatus::Pending, PipelineStepStatus::Failed])
@@ -323,6 +364,8 @@ final readonly class VideoProduction
                 || ($step->status === PipelineStepStatus::Pending && ! $this->isQueued($step)))
             ->values()
             ->all();
+
+        return [...$paid, ...$this->render->stuckSteps($video)];
     }
 
     public function hasStuckSteps(Video $video): bool
@@ -357,7 +400,8 @@ final readonly class VideoProduction
 
         return $this->audio->dispatch($video)
             + $this->visuals->dispatch($video)
-            + ($this->music->dispatch($video) ? 1 : 0);
+            + ($this->music->dispatch($video) ? 1 : 0)
+            + $this->render->requeueStuck($video);
     }
 
     public static function isQueueUnavailable(PipelineStep $step): bool

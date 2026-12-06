@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Domain\Visuals;
 
 use App\Domain\Costs\CostMath;
+use App\Domain\Render\RenderActivity;
+use App\Domain\Render\RenderInProgress;
 use App\Domain\Visuals\Gemini\GeminiImageClient;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -20,8 +22,9 @@ use InvalidArgumentException;
 use Throwable;
 
 /**
- * Scene images of a video (decisions 72, 76, 77): one `visual` step per scene whose `visual.type` is `ai_image`,
- * `ai_video` or `stock` (template and character scenes get no step), generated in parallel on queue `visual`.
+ * Scene images of a video (decisions 72, 76, 77, 89): one `visual` step per scene whose `visual.type` is `ai_image`,
+ * `ai_video` or `stock`, or a `labeled_diagram` template scene (its illustration; other template and character scenes
+ * get no step), generated in parallel on queue `visual`.
  * An image scene with an empty `prompt`/`query` gets a `failed` step with the reason, so it is visible.
  *
  * Steps are never deleted and recreated (assets and ledger rows point to them): redoing resets the status.
@@ -33,6 +36,7 @@ final readonly class VisualProduction
         private GeminiImageClient $client,
         private SceneImageGenerator $generator,
         private SceneImageAssets $assets,
+        private RenderActivity $render,
     ) {}
 
     /**
@@ -170,10 +174,12 @@ final readonly class VisualProduction
      * @return bool whether a job was queued now; false when one is already queued for the step (it does the redo)
      *
      * @throws InvalidArgumentException when the step is not a finished scene visual step
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function redo(PipelineStep $step): bool
     {
         $this->assertSceneStep($step, PipelineStepStatus::Done);
+        $this->render->assertIdle((string) $step->video_id);
         $stepId = (string) $step->getKey();
 
         SceneImageMarkers::markRedo($stepId);
@@ -196,10 +202,12 @@ final readonly class VisualProduction
      * @return bool whether a job was queued now; false when one is already queued for the step
      *
      * @throws InvalidArgumentException when the step is not a failed scene visual step
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function retry(PipelineStep $step): bool
     {
         $this->assertSceneStep($step, PipelineStepStatus::Failed);
+        $this->render->assertIdle((string) $step->video_id);
 
         $step->forceFill([
             'status' => PipelineStepStatus::Pending,

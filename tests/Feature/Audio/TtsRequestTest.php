@@ -172,6 +172,7 @@ it('hashes the text sent and the language_code', function (): void {
         'settings' => (object) ['stability' => 0.5, 'similarity_boost' => 0.75, 'style' => 0.0, 'use_speaker_boost' => true],
         'pronunciation_dictionary_locators' => [],
         'language_code' => 'en',
+        'output_format' => 'pcm_44100',
     ]))
         // Same voice, other language: only language_code changes (v3 sends it).
         ->and(TtsRequest::forScene(ttsVoice(['model_id' => 'eleven_v3', 'language' => 'pt-BR']), 's001', 'Narration.', 'calm', null, null)->inputHash())

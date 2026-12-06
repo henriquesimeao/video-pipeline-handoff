@@ -68,6 +68,17 @@ final readonly class Subscription
     }
 
     /**
+     * Whether the plan can use the ElevenLabs Music API (paid plans only; decisions 74 and 93): any known tier
+     * except `free`. An unknown tier counts as not allowed.
+     */
+    public function canComposeMusic(): bool
+    {
+        $tier = strtolower(trim((string) $this->tier));
+
+        return $tier !== '' && $tier !== 'free';
+    }
+
+    /**
      * Whether the plan can produce the production format `pcm_44100` (decisions 53 and 66).
      */
     public function canProducePcm44100(): bool
