@@ -15,8 +15,9 @@ use App\Domain\Visuals\ScenePlan as ImagePlan;
  * channel budget and the ElevenLabs credits (speech + music, decision 80).
  *
  * `images` is null when the images cannot be planned (`imagesProblem` says why; «Produzir» is blocked then).
- * `music` is null when the script has no `music` («sem trilha», decision 83). An estimate is null when a part with
- * something to pay has no usable price; the total is null then too.
+ * `music` is null when the script has no `music` («sem trilha», decision 83), or when a test video skips it because
+ * the plan does not allow music (`musicSkipped` says why, e.g. «sem trilha (plano free)», decision 93). An estimate
+ * is null when a part with something to pay has no usable price; the total is null then too.
  */
 final readonly class ProductionSummary
 {
@@ -28,6 +29,7 @@ final readonly class ProductionSummary
         public ?array $images,
         public ?string $imagesProblem,
         public ?MusicPlan $music,
+        public ?string $musicSkipped = null,
     ) {}
 
     public function imageCount(): int

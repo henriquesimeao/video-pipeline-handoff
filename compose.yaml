@@ -23,6 +23,11 @@ x-php: &php
 services:
   app:
     <<: *php
+    volumes: &php-volumes-with-templates
+      - .:/var/www/html
+      - media:/var/www/html/storage/app
+      # HyperFrames templates, read-only (T14c): copied into each scene's composition folder on the media volume.
+      - ./renderer/templates:/srv/renderer/templates:ro
     # Healthy only after the entrypoint bootstrap (composer install, APP_KEY, migrations)
     # finished and php-fpm accepts connections. horizon and scheduler wait for it.
     healthcheck:
@@ -48,6 +53,7 @@ services:
 
   horizon:
     <<: *php
+    volumes: *php-volumes-with-templates
     command: ["php", "artisan", "horizon"]
     depends_on:
       <<: *php-deps

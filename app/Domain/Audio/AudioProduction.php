@@ -6,6 +6,8 @@ namespace App\Domain\Audio;
 
 use App\Domain\Audio\ElevenLabs\ElevenLabsAccount;
 use App\Domain\Audio\ElevenLabs\ElevenLabsInvalidRequest;
+use App\Domain\Audio\ElevenLabs\Subscription;
+use App\Domain\Audio\ElevenLabs\TtsResult;
 use App\Domain\Costs\CostEstimator;
 use App\Domain\Costs\CostMath;
 use App\Domain\Production\VideoProduction;
@@ -69,11 +71,12 @@ final readonly class AudioProduction
 
     /**
      * Why the audio of the revision cannot be produced now (pt_BR); empty when it can. Includes the account's plan
-     * when it can be read (the panel read is memoised per request): below Pro, `pcm_44100` is refused (decision 66).
+     * when it can be read (the panel read is memoised per request): below Pro, `pcm_44100` is refused (decision 66)
+     * — except for a test video (`$testMode`, decision 93), whose narration is PCM 24 kHz.
      *
      * @return list<string>
      */
-    public function blockers(ScriptRevision $revision): array
+    public function blockers(ScriptRevision $revision, bool $testMode = false): array
     {
         $script = AudioScript::for($revision);
         $reasons = [];
@@ -90,15 +93,11 @@ final readonly class AudioProduction
 
         if (! $this->account->hasApiKey()) {
             $reasons[] = 'ELEVENLABS_API_KEY não está configurada no .env.';
-        } else {
+        } elseif (! $testMode) {
             $subscription = $this->account->trySubscription();
 
             if ($subscription !== null && ! $subscription->canProducePcm44100()) {
-                $reasons[] = sprintf(
-                    'O plano da ElevenLabs (%s) não gera áudio em 44,1 kHz (pcm_44100), o formato de produção: '
-                    .'assine o Pro ou superior antes de produzir (decisão 66).',
-                    $subscription->tier !== null && $subscription->tier !== '' ? '«'.$subscription->tier.'»' : 'desconhecido',
-                );
+                $reasons[] = self::pcm44100Reason($subscription);
             }
         }
 
@@ -110,11 +109,36 @@ final readonly class AudioProduction
     }
 
     /**
-     * Numbers of the audio part of the «Produzir» confirmation. `$withSubscription` false skips the ElevenLabs call.
+     * Whether «Produzir em modo teste» is offered (decision 93): the account's plan was read and cannot produce
+     * `pcm_44100`. When the plan cannot be read, nothing changes (no test mode offered, «Produzir» as before).
      */
-    public function plan(ScriptRevision $revision, bool $withSubscription = true): ProductionPlan
+    public function testModeOffered(): bool
     {
-        $script = AudioScript::for($revision);
+        if (! $this->account->hasApiKey()) {
+            return false;
+        }
+
+        $subscription = $this->account->trySubscription();
+
+        return $subscription !== null && ! $subscription->canProducePcm44100();
+    }
+
+    public static function pcm44100Reason(Subscription $subscription): string
+    {
+        return sprintf(
+            'O plano da ElevenLabs (%s) não gera áudio em 44,1 kHz (pcm_44100), o formato de produção: '
+            .'assine o Pro ou superior antes de produzir (decisão 66), ou use «Produzir em modo teste».',
+            $subscription->tier !== null && $subscription->tier !== '' ? '«'.$subscription->tier.'»' : 'desconhecido',
+        );
+    }
+
+    /**
+     * Numbers of the audio part of the «Produzir» confirmation. `$withSubscription` false skips the ElevenLabs call.
+     * `$testMode`: the requests (and so the reuse) at the test rate, 24 kHz (decision 93).
+     */
+    public function plan(ScriptRevision $revision, bool $withSubscription = true, bool $testMode = false): ProductionPlan
+    {
+        $script = AudioScript::for($revision, $testMode ? TtsResult::TEST_SAMPLE_RATE : TtsResult::SAMPLE_RATE);
         $priceProblem = $this->priceProblem();
         $scenes = [];
 
@@ -142,6 +166,7 @@ final readonly class AudioProduction
                 ->where('script_revision_id', $revision->getKey())
                 ->whereIn('status', [VideoStatus::Producing, VideoStatus::PausedBudget])
                 ->count(),
+            testMode: $testMode,
         );
     }
 
@@ -183,8 +208,9 @@ final readonly class AudioProduction
     }
 
     /**
-     * Creates the video (`producing`), one `audio` step per scene of `$plan` (with its estimate) and the `captions`
-     * step, without dispatching anything. Call inside a transaction, then {@see dispatch()} after it commits.
+     * Creates the video (`producing`, a test video when `$plan->testMode`), one `audio` step per scene of `$plan`
+     * (with its estimate) and the `captions` step, without dispatching anything. Call inside a transaction, then
+     * {@see dispatch()} after it commits.
      */
     public function createVideo(ScriptRevision $revision, ProductionPlan $plan): Video
     {
@@ -193,6 +219,7 @@ final readonly class AudioProduction
             'kind' => $plan->kind,
             'short_key' => null,
             'renderer' => $plan->renderer,
+            'test_mode' => $plan->testMode,
             'status' => VideoStatus::Producing,
         ]);
 

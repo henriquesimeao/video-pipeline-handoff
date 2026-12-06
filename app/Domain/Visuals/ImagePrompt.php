@@ -11,8 +11,9 @@ use App\Domain\Scripts\ScriptChecksum;
  * style + the fixed "no text" suffix), the aspect ratio of the video kind, the image size and the model, for the
  * channel `channelId`.
  *
- * `sourceType` is the scene's `visual.type` (`ai_image`, `ai_video` or `stock`); `basePrompt` is the scene's
- * `prompt` (or `query` for stock) as written in the script.
+ * `sourceType` is the scene's `visual.type` (`ai_image`, `ai_video`, `stock`, or `template` for a `labeled_diagram`
+ * illustration, decision 89); `basePrompt` is the scene's `prompt` (or `query` for stock, the humanised diagram for a
+ * diagram) as written in the script.
  */
 final readonly class ImagePrompt
 {

@@ -70,13 +70,15 @@ final class ElevenLabsClient
     }
 
     /**
-     * `POST /v1/text-to-speech/{voice_id}/with-timestamps?output_format=pcm_<rate>` (default `pcm_44100`).
+     * `POST /v1/text-to-speech/{voice_id}/with-timestamps?output_format=pcm_<rate>`, at `$sampleRate` or, when null,
+     * the request's own rate ({@see TtsRequest::$sampleRate}: 44 100 in production, 24 000 for test videos).
      *
      * @throws InvalidArgumentException when the rate is not one of {@see SAMPLE_RATES} (nothing is sent)
      * @throws ElevenLabsException
      */
-    public function synthesize(TtsRequest $request, int $sampleRate = TtsResult::SAMPLE_RATE): TtsResult
+    public function synthesize(TtsRequest $request, ?int $sampleRate = null): TtsResult
     {
+        $sampleRate ??= $request->sampleRate;
         $outputFormat = self::outputFormat($sampleRate);
 
         $response = $this->send(static fn (PendingRequest $http): Response => $http

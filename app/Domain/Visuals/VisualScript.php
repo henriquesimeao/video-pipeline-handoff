@@ -44,6 +44,7 @@ final readonly class VisualScript
         $prompts = [];
         $empty = [];
         $order = [];
+        $topic = self::topic($revision, $script);
         foreach (self::scenes($video, $revision) as $scene) {
             if (! ScenePromptBuilder::needsImage($scene)) {
                 continue;
@@ -56,7 +57,7 @@ final readonly class VisualScript
             }
 
             $order[] = $sceneId;
-            $prompt = ScenePromptBuilder::for($scene, $channel, $video->kind);
+            $prompt = ScenePromptBuilder::for($scene, $channel, $video->kind, $topic);
             if ($prompt === null) {
                 $empty[$sceneId] = $scene['visual']['type'];
             } else {
@@ -103,8 +104,31 @@ final readonly class VisualScript
             'A cena %s (%s) está sem «%s» no roteiro: corrija o roteiro e importe uma nova revisão.',
             $sceneId,
             $type,
-            $type === 'stock' ? 'visual.query' : 'visual.prompt',
+            match ($type) {
+                'stock' => 'visual.query',
+                'template' => 'visual.params.diagram',
+                default => 'visual.prompt',
+            },
         );
+    }
+
+    /**
+     * What the video is about, for the diagram prompts (decision 89): the payload's `topic.theme`, else its `title`,
+     * else the script's title.
+     */
+    private static function topic(ScriptRevision $revision, Script $script): string
+    {
+        $payload = $revision->getAttribute('payload');
+        $payload = is_array($payload) ? $payload : [];
+        $theme = is_array($payload['topic'] ?? null) ? ($payload['topic']['theme'] ?? null) : null;
+
+        foreach ([$theme, $payload['title'] ?? null, $script->title] as $candidate) {
+            if (is_string($candidate) && trim($candidate) !== '') {
+                return trim($candidate);
+            }
+        }
+
+        return '';
     }
 
     /**

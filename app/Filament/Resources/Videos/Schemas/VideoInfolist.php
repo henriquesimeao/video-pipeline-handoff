@@ -4,12 +4,15 @@ declare(strict_types=1);
 
 namespace App\Filament\Resources\Videos\Schemas;
 
+use App\Domain\Audio\AudioScript;
 use App\Domain\Audio\ElevenLabs\ElevenLabsAccount;
 use App\Domain\Audio\NarrationAssembler;
 use App\Domain\Costs\BudgetCheck;
 use App\Domain\Costs\QuotaGate;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
+use App\Domain\Render\RenderAssets;
+use App\Domain\Render\RenderSteps;
 use App\Domain\Seo\SeoWarning;
 use App\Domain\Seo\VideoSeo;
 use App\Enums\Renderer;
@@ -17,6 +20,7 @@ use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Filament\Resources\Scripts\ScriptResource;
 use App\Filament\Resources\Videos\RelationManagers\StepsRelationManager;
+use App\Filament\Resources\Videos\Support\RenderFigures;
 use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\Tables\VideosTable;
 use App\Filament\Support\TrashedLabel;
@@ -57,6 +61,13 @@ final class VideoInfolist
                             ->badge()
                             ->formatStateUsing(fn (VideoStatus $state): string => $state->label())
                             ->color(fn (VideoStatus $state): string => VideosTable::statusColor($state)),
+                        TextEntry::make('test_badge')
+                            ->label('Modo teste')
+                            ->badge()
+                            ->color('warning')
+                            ->state(fn (Video $record): ?string => VideosTable::testBadge($record))
+                            ->helperText(fn (Video $record): ?string => VideosTable::testBadge($record) === null ? null : VideosTable::TEST_TOOLTIP)
+                            ->visible(fn (Video $record): bool => $record->test_mode),
                         TextEntry::make('kind')
                             ->label('Tipo')
                             ->formatStateUsing(fn (VideoKind $state): string => $state->label()),
@@ -126,6 +137,29 @@ final class VideoInfolist
 
                                 return new HtmlString($problemHtml.$player);
                             }),
+                    ]),
+                Section::make('Render')
+                    ->description('Cenas renderizadas no HyperFrames e o vídeo final montado (narração, trilha, −14 LUFS; decisões 68, 75 e 92). Use «Renderizar» no topo da página. O render não tem custo.')
+                    ->columnSpanFull()
+                    ->schema([
+                        TextEntry::make('render_final')
+                            ->label('Vídeo final')
+                            ->state(fn (Video $record): HtmlString|string => RenderFigures::final(app(RenderAssets::class)->final($record))),
+                        TextEntry::make('render_assembly')
+                            ->label('Montagem')
+                            ->state(fn (Video $record): HtmlString|string => RenderFigures::assembly(RenderSteps::assemblyStep($record))),
+                        Section::make('Cenas do render')
+                            ->collapsible()
+                            ->collapsed()
+                            ->schema([
+                                TextEntry::make('render_scenes')
+                                    ->hiddenLabel()
+                                    ->state(fn (Video $record): HtmlString|string => RenderFigures::scenes(
+                                        $record,
+                                        RenderSteps::sceneSteps($record),
+                                        AudioScript::forVideo($record)->scenes->ids(),
+                                    )),
+                            ]),
                     ]),
             ]);
     }

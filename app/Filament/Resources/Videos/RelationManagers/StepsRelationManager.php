@@ -52,6 +52,7 @@ final class StepsRelationManager extends RelationManager
         PipelineStepName::Music,
         PipelineStepName::Captions,
         PipelineStepName::Seo,
+        PipelineStepName::Render,
     ];
 
     /** Asset type shown for each step type. */

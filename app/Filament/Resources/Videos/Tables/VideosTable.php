@@ -43,6 +43,12 @@ final class VideosTable
                     ->badge()
                     ->formatStateUsing(fn (VideoStatus $state): string => $state->label())
                     ->color(fn (VideoStatus $state): string => self::statusColor($state)),
+                TextColumn::make('test_badge')
+                    ->label('Teste')
+                    ->badge()
+                    ->color('warning')
+                    ->state(fn (Video $record): ?string => self::testBadge($record))
+                    ->tooltip(fn (Video $record): ?string => self::testBadge($record) === null ? null : self::TEST_TOOLTIP),
                 TextColumn::make('renderer')
                     ->label('Renderizador')
                     ->formatStateUsing(fn (Renderer $state): string => $state->label()),
@@ -80,6 +86,17 @@ final class VideosTable
             ->recordActions([
                 ViewAction::make(),
             ]);
+    }
+
+    /** Tooltip of the «Teste» badge (decision 93). */
+    public const string TEST_TOOLTIP = 'Vídeo de teste: narração em 24 kHz; não pode ser enviado ao YouTube.';
+
+    /**
+     * «Teste» for a test video (decision 93), null otherwise.
+     */
+    public static function testBadge(Video $video): ?string
+    {
+        return $video->test_mode ? 'Teste' : null;
     }
 
     public static function statusColor(VideoStatus $status): string

@@ -29,6 +29,10 @@ use Throwable;
  * before anything is paid for. Every failure ends in a notification, never a 500 (T14d L6): when the queue refuses the
  * jobs after the video was created ({@see ProductionDispatchFailed}), the page goes to the video so «Retomar» can
  * queue them later.
+ *
+ * «Produzir em modo teste» ({@see testMode()}, decision 93): offered only when the ElevenLabs plan was read and
+ * cannot produce `pcm_44100`. Same flow, with an explicit warning: narration at 24 kHz, a track only when the plan
+ * allows music, costs recorded as usual, and the video is marked «Teste» and can never be uploaded.
  */
 final class ProduceAction
 {
@@ -37,45 +41,67 @@ final class ProduceAction
      */
     public static function make(Closure $revision): Action
     {
+        return self::build($revision, testMode: false);
+    }
+
+    /**
+     * «Produzir em modo teste».
+     *
+     * @param  Closure(): ?ScriptRevision  $revision  the revision shown on the page
+     */
+    public static function testMode(Closure $revision): Action
+    {
+        return self::build($revision, testMode: true);
+    }
+
+    /**
+     * @param  Closure(): ?ScriptRevision  $revision
+     */
+    private static function build(Closure $revision, bool $testMode): Action
+    {
         /** @var array<string, list<string>> $memo blockers per revision id, for the request */
         $memo = [];
-        $blockers = static function () use ($revision, &$memo): array {
+        $blockers = static function () use ($revision, &$memo, $testMode): array {
             $selected = $revision();
 
             if ($selected === null) {
                 return [];
             }
 
-            return $memo[(string) $selected->getKey()] ??= app(VideoProduction::class)->blockers($selected);
+            return $memo[(string) $selected->getKey()] ??= app(VideoProduction::class)->blockers($selected, testMode: $testMode);
         };
 
-        return Action::make('produce')
-            ->label(fn (): string => sprintf('Produzir (revisão %d)', $revision()->revision ?? 0))
-            ->icon(Heroicon::OutlinedPlay)
-            ->color('primary')
-            ->visible(fn (): bool => $revision() !== null)
+        return Action::make($testMode ? 'produceTest' : 'produce')
+            ->label(fn (): string => sprintf($testMode ? 'Produzir em modo teste (revisão %d)' : 'Produzir (revisão %d)', $revision()->revision ?? 0))
+            ->icon($testMode ? Heroicon::OutlinedBeaker : Heroicon::OutlinedPlay)
+            ->color($testMode ? 'warning' : 'primary')
+            ->visible(fn (): bool => $revision() !== null && (! $testMode || app(VideoProduction::class)->testModeOffered()))
             ->disabled(fn (): bool => $blockers() !== [])
             ->tooltip(fn (): ?string => $blockers() === [] ? null : implode(' ', $blockers()))
             ->requiresConfirmation()
-            ->modalIcon(Heroicon::OutlinedPlay)
-            ->modalHeading(fn (): string => sprintf('Produzir a revisão %d', $revision()->revision ?? 0))
-            ->modalDescription('Gera o áudio de cada cena e a trilha na ElevenLabs e as imagens das cenas no Gemini (com custo); '
-                .'depois as legendas e o SEO.')
+            ->modalIcon($testMode ? Heroicon::OutlinedBeaker : Heroicon::OutlinedPlay)
+            ->modalHeading(fn (): string => sprintf($testMode ? 'Produzir a revisão %d em modo teste' : 'Produzir a revisão %d', $revision()->revision ?? 0))
+            ->modalDescription($testMode
+                ? 'MODO TESTE: o plano da ElevenLabs não gera 44,1 kHz, então a narração sai em 24 kHz (pcm_24000), abaixo da '
+                    .'qualidade de produção. A trilha só é gerada se o plano permitir música. Os custos são registrados normalmente. '
+                    .'O vídeo fica marcado «Teste» e nunca poderá ser enviado ao YouTube (sem upload).'
+                : 'Gera o áudio de cada cena e a trilha na ElevenLabs e as imagens das cenas no Gemini (com custo); '
+                    .'depois as legendas e o SEO.')
             ->modalWidth('2xl')
-            ->modalContent(function () use ($revision): ?HtmlString {
+            ->modalContent(function () use ($revision, $testMode): ?HtmlString {
                 $selected = $revision();
 
-                return $selected === null ? null : self::summary(app(VideoProduction::class)->plan($selected));
+                return $selected === null ? null : self::summary(app(VideoProduction::class)->plan($selected, testMode: $testMode));
             })
-            ->modalSubmitActionLabel('Produzir')
-            ->action(function (Component $livewire) use ($revision, &$memo): void {
+            ->modalSubmitActionLabel($testMode ? 'Produzir em modo teste' : 'Produzir')
+            ->action(function (Component $livewire) use ($revision, &$memo, $testMode): void {
                 $selected = $revision();
                 if ($selected === null) {
                     return;
                 }
 
                 try {
-                    $video = app(VideoProduction::class)->start($selected);
+                    $video = app(VideoProduction::class)->start($selected, $testMode);
                 } catch (ProductionBlocked $blocked) {
                     Notification::make()->danger()->title('Não foi possível produzir')->body(e($blocked->getMessage()))->send();
 
@@ -103,7 +129,7 @@ final class ProduceAction
                     $memo = [];
                 }
 
-                Notification::make()->success()->title('Produção iniciada')
+                Notification::make()->success()->title($testMode ? 'Produção em modo teste iniciada' : 'Produção iniciada')
                     ->body('O áudio das cenas, as imagens e a trilha estão na fila.')
                     ->send();
                 $livewire->redirect(VideoResource::getUrl('view', ['record' => $video]));
@@ -134,14 +160,16 @@ final class ProduceAction
             ]);
 
         $music = $summary->music;
-        $html .= self::section('Trilha', $music === null
-            ? ['Trilha' => 'sem trilha (o roteiro não tem «music»)']
-            : [
+        $html .= self::section('Trilha', match (true) {
+            $summary->musicSkipped !== null => ['Trilha' => $summary->musicSkipped],
+            $music === null => ['Trilha' => 'sem trilha (o roteiro não tem «music»)'],
+            default => [
                 'Trilha' => $music->reused
                     ? sprintf('%s, reaproveitada de outro vídeo do canal (sem custo)', VideoFigures::duration($music->lengthMs))
                     : sprintf('%s, %s créditos', VideoFigures::duration($music->lengthMs), UsdFormat::credits($music->credits)),
                 'Custo estimado da trilha' => self::usdOr($music->estimatedCostUsd, 'sem preço vigente elevenlabs/music-credit: cadastre-o em Preços'),
-            ]);
+            ],
+        });
 
         $html .= self::section('Total', [
             'Custo estimado total' => self::usdOr($summary->totalEstimateUsd(), 'incompleto (falta preço de alguma parte)'),
@@ -157,6 +185,9 @@ final class ProduceAction
         ]);
 
         $warnings = [];
+        if ($plan->testMode) {
+            $warnings[] = 'Modo teste: narração em 24 kHz e sem upload para o YouTube (o vídeo fica marcado «Teste»).';
+        }
         if ($plan->concurrentVideos > 0) {
             $warnings[] = sprintf(
                 'Atenção: %d vídeo(s) desta revisão ainda está(ão) em produção ou pausado(s). Produzir de novo cria outro vídeo.',

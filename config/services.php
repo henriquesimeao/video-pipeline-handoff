@@ -44,13 +44,16 @@ return [
      * Internal HyperFrames render service (decisions 16, 79): compose service `renderer`, no host port.
      * The token is shared with the service (RENDERER_TOKEN in .env) and never logged. `timeout` covers
      * submit/status calls; snapshots run synchronously, so they get `snapshot_timeout` (above the
-     * service's own 180 s limit).
+     * service's own 180 s limit). `templates_path` is the HyperFrames templates folder as the app and
+     * Horizon containers see it (`./renderer/templates` mounted read-only, compose.yaml); T14c copies
+     * the template of each scene from there into the scene's composition folder on the media volume.
      */
     'renderer' => [
         'url' => env('RENDERER_URL', 'http://renderer:8080'),
         'token' => env('RENDERER_TOKEN'),
         'timeout' => 30,
         'snapshot_timeout' => 200,
+        'templates_path' => env('RENDERER_TEMPLATES_PATH', '/srv/renderer/templates/hyperframes'),
     ],
 
     /*

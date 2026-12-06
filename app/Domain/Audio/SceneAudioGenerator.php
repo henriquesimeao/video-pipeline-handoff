@@ -27,7 +27,6 @@ use App\Jobs\Audio\GenerateSceneAudio;
 use App\Models\Asset;
 use App\Models\CostLedger;
 use App\Models\PipelineStep;
-use App\Models\ScriptRevision;
 use App\Models\Video;
 use Carbon\CarbonImmutable;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -141,7 +140,8 @@ final readonly class SceneAudioGenerator
         $force = $force || $this->markers->forceRequested((string) $step->getKey());
 
         $video = Video::query()->findOrFail($step->video_id);
-        $script = AudioScript::for(ScriptRevision::query()->findOrFail($video->script_revision_id));
+        // The video's PCM rate (24 kHz for a test video, decision 93) is part of the request and of its hash.
+        $script = AudioScript::forVideo($video);
         $scene = $script->scenes->find($step->scene_key);
 
         if ($scene === null) {

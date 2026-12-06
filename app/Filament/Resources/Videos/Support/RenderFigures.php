@@ -1,0 +1,208 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Filament\Resources\Videos\Support;
+
+use App\Domain\Render\RenderAssets;
+use App\Domain\Render\RenderPlan;
+use App\Domain\Render\RenderSteps;
+use App\Enums\AssetType;
+use App\Enums\PipelineStepStatus;
+use App\Http\Controllers\AssetMediaController;
+use App\Models\Asset;
+use App\Models\PipelineStep;
+use App\Models\Video;
+use Illuminate\Support\HtmlString;
+
+/**
+ * HTML of the render part of the video page (T14c): the «Renderizar» confirmation, the assembly status, the final
+ * player with its figures, and the per-scene table. Every value is escaped; media go through the authenticated media
+ * route (never a disk path).
+ */
+final class RenderFigures
+{
+    public static function summary(RenderPlan $plan): HtmlString
+    {
+        $rows = [
+            'Cenas' => sprintf('%d no total', $plan->sceneCount()),
+            'A renderizar' => sprintf('%d (%s de vídeo)', $plan->toRenderCount(), VideoFigures::duration((int) round($plan->secondsToRender() * 1000))),
+            'Reaproveitadas (sem render)' => (string) $plan->reusedCount(),
+            'Duração do vídeo final' => (string) VideoFigures::duration((int) round($plan->videoSeconds() * 1000)),
+            'Tempo estimado' => sprintf('~%s (cenas a renderizar × %s s por segundo de vídeo, mais a montagem)', self::elapsed($plan->estimatedSeconds()), self::factor()),
+            'Disco' => sprintf(
+                '~%s novos no volume de mídia (cenas intermediárias + vídeo final); o renderer exige ao menos %d GB livres antes de cada render (decisão 86).',
+                self::bytes($plan->estimatedDiskBytes()),
+                self::minFreeGb(),
+            ),
+            'Custo' => 'nenhum (o render roda na máquina local)',
+        ];
+
+        $html = '<dl style="display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem">';
+        foreach ($rows as $label => $value) {
+            $html .= sprintf('<dt style="font-weight: 600">%s</dt><dd>%s</dd>', e($label), e($value));
+        }
+
+        return new HtmlString($html.'</dl>');
+    }
+
+    /**
+     * The final video: player, duration, size, loudness, warnings and download link.
+     */
+    public static function final(?Asset $final): HtmlString|string
+    {
+        if ($final === null || ! AssetMediaController::serves($final)) {
+            return 'Ainda não renderizado: use «Renderizar» quando áudio, imagens, trilha e legendas estiverem prontos.';
+        }
+
+        $meta = RenderAssets::meta($final);
+        $loudness = is_array($meta['loudness'] ?? null) ? $meta['loudness'] : [];
+        $video = is_array($meta['video'] ?? null) ? $meta['video'] : [];
+        $warnings = is_array($meta['warnings'] ?? null) ? array_values(array_filter($meta['warnings'], is_string(...))) : [];
+        $url = e(AssetMediaController::url($final));
+
+        $html = sprintf('<video controls preload="metadata" style="width: 100%%; max-width: 48rem; border-radius: 0.5rem" src="%s"></video>', $url);
+
+        $rows = [
+            'Duração' => VideoFigures::duration(is_int($meta['duration_ms'] ?? null) ? $meta['duration_ms'] : null) ?? '—',
+            'Tamanho' => is_int($meta['size_bytes'] ?? null) ? self::bytes($meta['size_bytes']) : '—',
+            'Loudness' => sprintf(
+                'I %s LUFS · TP %s dBTP · LRA %s LU%s',
+                self::number($loudness['integrated'] ?? null),
+                self::number($loudness['true_peak'] ?? null),
+                self::number($loudness['lra'] ?? null),
+                is_string($meta['normalization_type'] ?? null) ? ' · normalização '.$meta['normalization_type'] : '',
+            ),
+            'Vídeo' => $video === [] ? '—' : sprintf(
+                '%s %s · %s×%s · %s fps · GOP %s',
+                (string) ($video['codec'] ?? '—'),
+                (string) ($video['profile'] ?? ''),
+                (string) ($video['width'] ?? '—'),
+                (string) ($video['height'] ?? '—'),
+                (string) ($video['fps'] ?? '—'),
+                (string) ($video['gop'] ?? '—'),
+            ),
+        ];
+
+        $html .= '<dl style="display: grid; grid-template-columns: max-content 1fr; gap: 0.25rem 1rem; margin-top: 0.75rem">';
+        foreach ($rows as $label => $value) {
+            $html .= sprintf('<dt style="font-weight: 600">%s</dt><dd>%s</dd>', e($label), e($value));
+        }
+        $html .= '</dl>';
+
+        foreach ($warnings as $warning) {
+            $html .= sprintf('<p style="color: rgb(180 83 9); margin-top: 0.25rem">⚠ %s</p>', e($warning));
+        }
+
+        $html .= sprintf(
+            '<p style="margin-top: 0.75rem"><a href="%s" style="text-decoration: underline">Baixar o vídeo (MP4)</a></p>',
+            e(AssetMediaController::downloadUrl($final)),
+        );
+
+        return new HtmlString($html);
+    }
+
+    /**
+     * Status of the assembly step (with progress while it runs and the error when it failed).
+     */
+    public static function assembly(?PipelineStep $step): HtmlString|string
+    {
+        if ($step === null) {
+            return 'Sem render ainda.';
+        }
+
+        $html = e(self::status($step));
+
+        if ($step->error !== null && $step->error !== '') {
+            $html .= sprintf('<pre style="white-space: pre-wrap; color: rgb(185 28 28); margin-top: 0.5rem; font-size: 0.8rem">%s</pre>', e($step->error));
+        }
+
+        return new HtmlString($html);
+    }
+
+    /**
+     * Table of the scene render steps (script order): status, progress, frames, reuse and error.
+     *
+     * @param  list<PipelineStep>  $steps
+     * @param  list<string>  $order  scene ids in script order
+     */
+    public static function scenes(Video $video, array $steps, array $order): HtmlString|string
+    {
+        if ($steps === []) {
+            return 'Nenhuma cena renderizada ainda.';
+        }
+
+        $position = array_flip($order);
+        usort($steps, static fn (PipelineStep $a, PipelineStep $b): int => ($position[(string) $a->scene_key] ?? PHP_INT_MAX) <=> ($position[(string) $b->scene_key] ?? PHP_INT_MAX));
+
+        $assets = Asset::query()
+            ->where('video_id', $video->getKey())
+            ->where('type', AssetType::Render)
+            ->whereNotNull('scene_key')
+            ->get()
+            ->keyBy('scene_key');
+
+        $html = '<table style="width: 100%; font-size: 0.875rem"><thead><tr>'
+            .'<th style="text-align: left">Cena</th><th style="text-align: left">Status</th><th style="text-align: left">Quadros</th>'
+            .'<th style="text-align: left">Reaproveitada</th><th style="text-align: left">Erro</th></tr></thead><tbody>';
+
+        foreach ($steps as $step) {
+            $asset = $assets->get((string) $step->scene_key);
+            $meta = $asset instanceof Asset ? RenderAssets::meta($asset) : [];
+
+            $html .= sprintf(
+                '<tr><td style="font-family: monospace">%s</td><td>%s</td><td>%s</td><td>%s</td><td style="color: rgb(185 28 28); white-space: pre-wrap">%s</td></tr>',
+                e((string) $step->scene_key),
+                e(self::status($step)),
+                e(is_int($meta['frames'] ?? null) ? (string) $meta['frames'] : '—'),
+                e($asset === null ? '—' : (($meta['reused_from_asset_id'] ?? null) === null ? 'não' : 'sim')),
+                e((string) $step->error),
+            );
+        }
+
+        return new HtmlString($html.'</tbody></table>');
+    }
+
+    private static function status(PipelineStep $step): string
+    {
+        $label = $step->status->label();
+        $progress = $step->status === PipelineStepStatus::Running ? RenderSteps::progress($step) : null;
+
+        return $progress === null ? $label : sprintf('%s (%d%%)', $label, (int) round($progress * 100));
+    }
+
+    public static function bytes(int $bytes): string
+    {
+        return match (true) {
+            $bytes >= 1_000_000_000 => number_format($bytes / 1_000_000_000, 2, ',', '.').' GB',
+            $bytes >= 1_000_000 => number_format($bytes / 1_000_000, 1, ',', '.').' MB',
+            default => number_format($bytes / 1_000, 0, ',', '.').' KB',
+        };
+    }
+
+    public static function elapsed(int $seconds): string
+    {
+        return $seconds >= 3_600
+            ? sprintf('%d h %02d min', intdiv($seconds, 3_600), intdiv($seconds % 3_600, 60))
+            : sprintf('%d min %02d s', intdiv($seconds, 60), $seconds % 60);
+    }
+
+    private static function number(mixed $value): string
+    {
+        return is_int($value) || is_float($value) ? number_format((float) $value, 1, ',', '.') : '—';
+    }
+
+    private static function factor(): string
+    {
+        $factor = config('pipeline.render.seconds_per_video_second');
+
+        return is_int($factor) || is_float($factor) ? number_format((float) $factor, 1, ',', '.') : '2,0';
+    }
+
+    private static function minFreeGb(): int
+    {
+        $gb = config('pipeline.render.min_free_gb');
+
+        return is_int($gb) && $gb >= 0 ? $gb : 10;
+    }
+}

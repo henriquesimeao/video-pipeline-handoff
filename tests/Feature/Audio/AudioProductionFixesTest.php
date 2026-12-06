@@ -520,7 +520,7 @@ describe('L6/L7 — «Produzir»', function (): void {
         $revision = AudioFakes::revision();
 
         expect(fixes()->blockers($revision))->toContain(sprintf(
-            'O plano da ElevenLabs («%s») não gera áudio em 44,1 kHz (pcm_44100), o formato de produção: assine o Pro ou superior antes de produzir (decisão 66).',
+            'O plano da ElevenLabs («%s») não gera áudio em 44,1 kHz (pcm_44100), o formato de produção: assine o Pro ou superior antes de produzir (decisão 66), ou use «Produzir em modo teste».',
             $tier,
         ));
 

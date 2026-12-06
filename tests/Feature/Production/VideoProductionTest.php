@@ -73,7 +73,9 @@ function t14bRevision(bool $withMusic = true, array $channel = [], bool $images 
     return AudioFakes::revision(channel: $channel, payload: function (array $payload) use ($withMusic, $images): array {
         foreach ($payload['scenes'] as $index => $scene) {
             $payload['scenes'][$index]['visual'] = match (true) {
-                ! $images && in_array($scene['visual']['type'], ['ai_image', 'ai_video', 'stock'], true) => ['type' => 'character'],
+                // Diagram scenes get an illustration too (decision 89).
+                ! $images && (in_array($scene['visual']['type'], ['ai_image', 'ai_video', 'stock'], true)
+                    || ($scene['visual']['template'] ?? null) === 'labeled_diagram') => ['type' => 'character'],
                 ! $images => $scene['visual'],
                 $scene['scene_id'] === 's003' => ['type' => 'ai_image', 'prompt' => VisualFakes::AI_IMAGE_PROMPT],
                 $scene['scene_id'] === 's004' => ['type' => 'ai_video', 'prompt' => VisualFakes::AI_VIDEO_PROMPT],

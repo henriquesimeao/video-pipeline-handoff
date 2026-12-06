@@ -385,7 +385,7 @@ describe('M3 — cost per generation', function (): void {
             if ($number === 4) {
                 ProviderPrice::factory()->create([
                     'provider' => 'google', 'sku' => 'gemini-nano-banana-2.1-output-image', 'unit_type' => 'second',
-                    'unit_price_usd' => '0.010000', 'valid_from' => now()->toDateString(),
+                    'unit_price_usd' => '0.010000', 'valid_from' => now((string) config('app.display_timezone'))->toDateString(),
                 ]);
             }
 
@@ -500,7 +500,8 @@ describe('L4, L5, L6', function (): void {
         $step = t12bStep($video, 's003');
         $step->forceFill(['status' => PipelineStepStatus::Failed])->save();
         SceneImageMarkers::clearQueued((string) $step->getKey());
-        VisualFakes::prices(now()->toDateString(), '60.000000');
+        // valid_from is a São Paulo date (decision 58); the UTC date is a day ahead from 21:00 there.
+        VisualFakes::prices(now((string) config('app.display_timezone'))->toDateString(), '60.000000');
 
         t12bVisuals()->retry($step);
 

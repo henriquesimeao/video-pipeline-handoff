@@ -116,4 +116,37 @@ return [
         'thinking_level' => 'minimal',
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Render (HyperFrames)
+    |--------------------------------------------------------------------------
+    |
+    | Scene renders and the final assembly (decisions 67, 75, 86, 90, 92).
+    | fps: frame rate of every scene and of the final video. Scenes are cut in
+    | the middle of each pause and aligned to whole frames; the fade of each
+    | side of a pause is half of it, at most max_fade_ms; the last scene fades
+    | out over last_fade_out_ms. Scenes render at scene_quality /
+    | scene_video_bitrate (intermediate files; /assemblies does the delivery
+    | encode). The jobs poll the service every poll_seconds and give up after
+    | max_wait_seconds. seconds_per_video_second feeds the time estimate of
+    | «Renderizar» (measured ~2 s per second, T14a); health_cache_seconds
+    | caches the service's /health answer for the panel. min_free_gb mirrors
+    | the renderer's RENDER_MIN_FREE_GB (shown in the «Renderizar» modal; the
+    | service enforces it).
+    |
+    */
+
+    'render' => [
+        'fps' => 30,
+        'max_fade_ms' => 350,
+        'last_fade_out_ms' => 400,
+        'scene_quality' => 'high',
+        'scene_video_bitrate' => '20M',
+        'poll_seconds' => 10,
+        'max_wait_seconds' => 7_200,
+        'seconds_per_video_second' => 2,
+        'health_cache_seconds' => 30,
+        'min_free_gb' => (int) env('RENDER_MIN_FREE_GB', 10),
+    ],
+
 ];

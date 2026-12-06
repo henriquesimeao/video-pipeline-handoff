@@ -13,7 +13,8 @@ use App\Enums\VideoKind;
  *
  * `characters` / `credits` / `estimatedCostUsd` count only the scenes that will be sent (not reused).
  * `estimatedCostUsd` is null and `priceProblem` says why when there is no usable price. `subscription` is null when
- * the ElevenLabs account could not be read ("indisponível").
+ * the ElevenLabs account could not be read ("indisponível"). `testMode`: the plan of a test video (decision 93,
+ * narration at 24 kHz: the reuse is computed at that rate).
  */
 final readonly class ProductionPlan
 {
@@ -32,6 +33,7 @@ final readonly class ProductionPlan
         public string $channelBudgetUsd,
         public ?Subscription $subscription,
         public int $concurrentVideos,
+        public bool $testMode = false,
     ) {}
 
     /**

@@ -4,20 +4,23 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Domain\Render\RenderAssets;
 use App\Enums\AssetType;
 use App\Models\Asset;
+use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Storage;
 use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /**
  * Streams a media asset to the panel: scene audio and narration (`audio`, WAV) and the background track (`music`,
- * MP3) for the `<audio>` players, and scene images (`visual`, JPEG/PNG) for the previews. Registered as an
- * authenticated panel route (`filament.admin.media.asset`, `/admin/media/assets/{asset}`), so only the signed-in
- * user reaches it.
+ * MP3) for the `<audio>` players, scene images (`visual`, JPEG/PNG) for the previews, and the final video (`render`
+ * with `meta.kind` `final`, MP4) for the `<video>` player and the download link (`?download=1` → attachment).
+ * Registered as an authenticated panel route (`filament.admin.media.asset`, `/admin/media/assets/{asset}`), so only
+ * the signed-in user reaches it.
  *
- * Any other asset type, an image whose format is not JPEG or PNG, or a file missing from its disk is a 404. The
- * response is a file response, so the browser can seek (HTTP Range → 206). Disk paths are never exposed: the URL
- * carries the asset id. The content type is fixed per type (never read from the file), with `nosniff`.
+ * Any other asset type (scene renders included), an image whose format is not JPEG or PNG, or a file missing from its
+ * disk is a 404. The response is a file response, so the browser can seek (HTTP Range → 206). Disk paths are never
+ * exposed: the URL carries the asset id. The content type is fixed per type (never read from the file), with `nosniff`.
  */
 final class AssetMediaController extends Controller
 {
@@ -29,23 +32,34 @@ final class AssetMediaController extends Controller
     /** Track formats served, by extension (the configured format is `mp3_48000_192`). */
     private const array MUSIC_TYPES = ['mp3' => 'audio/mpeg', 'opus' => 'audio/ogg'];
 
-    public function __invoke(Asset $asset): BinaryFileResponse
+    public function __invoke(Request $request, Asset $asset): BinaryFileResponse
     {
         $contentType = self::contentType($asset);
         $disk = Storage::disk($asset->disk);
 
         abort_unless($contentType !== null && $disk->exists($asset->path), 404);
 
-        return response()->file($disk->path($asset->path), [
+        $headers = [
             'Content-Type' => $contentType,
             'Cache-Control' => 'private, max-age=3600',
             'X-Content-Type-Options' => 'nosniff',
-        ]);
+        ];
+
+        if ($request->boolean('download')) {
+            return response()->download($disk->path($asset->path), self::downloadName($asset), $headers);
+        }
+
+        return response()->file($disk->path($asset->path), $headers);
     }
 
     public static function url(Asset $asset): string
     {
         return route(self::ROUTE, ['asset' => $asset->getKey()]);
+    }
+
+    public static function downloadUrl(Asset $asset): string
+    {
+        return route(self::ROUTE, ['asset' => $asset->getKey(), 'download' => 1]);
     }
 
     /**
@@ -64,7 +78,16 @@ final class AssetMediaController extends Controller
             AssetType::Audio => 'audio/wav',
             AssetType::Music => self::MUSIC_TYPES[$extension] ?? null,
             AssetType::Visual => self::IMAGE_TYPES[$extension] ?? null,
+            AssetType::Render => RenderAssets::isFinal($asset) && $extension === 'mp4' ? 'video/mp4' : null,
             default => null,
         };
+    }
+
+    /**
+     * File name of a download: `video-<video id>.<ext>` (never the disk path).
+     */
+    private static function downloadName(Asset $asset): string
+    {
+        return sprintf('video-%s.%s', $asset->video_id, strtolower(pathinfo($asset->path, PATHINFO_EXTENSION)));
     }
 }

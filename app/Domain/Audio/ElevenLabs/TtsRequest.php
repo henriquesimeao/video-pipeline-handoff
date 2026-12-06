@@ -8,6 +8,7 @@ use App\Domain\Audio\DeliveryTags;
 use App\Domain\Scripts\ScriptChecksum;
 use App\Models\Voice;
 use Illuminate\Support\Facades\Log;
+use InvalidArgumentException;
 
 /**
  * One scene's text-to-speech call, built from the channel's voice (decisions 5, 50-53, 56, 63, 64).
@@ -50,16 +51,20 @@ final readonly class TtsRequest
         public array $pronunciationDictionaryLocators,
         public ?string $languageCode,
         public int $credits,
+        public int $sampleRate = TtsResult::SAMPLE_RATE,
     ) {}
 
     /**
      * Request for one scene with the voice's model (or `$modelId`, used by the model comparison spike).
      *
      * @param  list<string>  $previousRequestIds  request ids of the previous scenes, oldest first
+     * @param  int  $sampleRate  PCM rate asked for (`output_format=pcm_<rate>`): 44 100 in production, 24 000 for
+     *                           a test video (decision 93); part of {@see inputHash()}
      *
      * @throws ElevenLabsInvalidRequest before any call: the text (tags included) exceeds the model's `max_chars`
      *                                  (`text_too_long`), or `voices.pronunciation_dict` is malformed
      *                                  (`invalid_pronunciation_dictionary`)
+     * @throws InvalidArgumentException when the rate is not one of {@see ElevenLabsClient::SAMPLE_RATES}
      */
     public static function forScene(
         Voice $voice,
@@ -70,7 +75,9 @@ final readonly class TtsRequest
         ?string $nextText,
         array $previousRequestIds = [],
         ?string $modelId = null,
+        int $sampleRate = TtsResult::SAMPLE_RATE,
     ): self {
+        ElevenLabsClient::outputFormat($sampleRate);
         $modelId ??= $voice->model_id;
         $model = ModelCapabilities::for($modelId);
 
@@ -103,7 +110,16 @@ final readonly class TtsRequest
             pronunciationDictionaryLocators: self::locators($voice->pronunciation_dict),
             languageCode: $model->languageCode ? self::primaryLanguage($voice->language) : null,
             credits: $model->creditsFor($length),
+            sampleRate: $sampleRate,
         );
+    }
+
+    /**
+     * `output_format` query value of this request, e.g. `pcm_44100`.
+     */
+    public function outputFormat(): string
+    {
+        return ElevenLabsClient::outputFormat($this->sampleRate);
     }
 
     /**
@@ -134,10 +150,11 @@ final readonly class TtsRequest
     }
 
     /**
-     * Reuse key of the scene's audio (decisions 56 and 63): sha256 of the canonical JSON of scene id, text sent
+     * Reuse key of the scene's audio (decisions 56, 63 and 93): sha256 of the canonical JSON of scene id, text sent
      * (narration + tag prefix), delivery, provider voice id, model id, voice settings, pronunciation dictionary
-     * locators and `language_code`. Neighbour texts and request ids are not part of it, so changing one scene
-     * never invalidates the others.
+     * locators, `language_code` and the output format (`pcm_<rate>`: audio of a 24 kHz test video is never reused
+     * by a production video, nor the reverse). Neighbour texts and request ids are not part of it, so changing one
+     * scene never invalidates the others.
      */
     public function inputHash(): string
     {
@@ -150,6 +167,7 @@ final readonly class TtsRequest
             'settings' => (object) $this->voiceSettings,
             'pronunciation_dictionary_locators' => $this->pronunciationDictionaryLocators,
             'language_code' => $this->languageCode,
+            'output_format' => 'pcm_'.$this->sampleRate,
         ]);
     }
 
