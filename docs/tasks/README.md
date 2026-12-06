@@ -79,7 +79,8 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T14f | concluída e integrada: cauda de 1 s após a última palavra, ids de render por etapa, prazo contado do início no serviço, final desatualizado bloqueia upload, planejamento O(N) |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
 | T15 | thumbnail: 1 arte × 3 layouts (decisão 99) — em execução no worktree t15 |
-| T17 | personagem por referências (decisão 100) — em execução no worktree t17, em paralelo com a T15 |
+| T17 | personagem por referências (decisão 100) — implementada (1964 testes), revisada: 3 médias + baixas → T17b |
+| T17b | correções da revisão da T17 (bíblia mediumText, upload 20 MB, recheck no import, papéis) — em execução no worktree t17 |
 | T16 | a especificar |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
