@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Scripts;
 
+use App\Enums\CharacterKind;
 use App\Models\Channel;
 use App\Models\Character;
 use App\Models\Script;
@@ -862,6 +863,10 @@ final class ScriptImporter
             return $warnings;
         }
 
+        if ($character instanceof Character && $character->kind === CharacterKind::Reference) {
+            return [...$warnings, ...$this->referenceCharacterWarnings($data, $character)];
+        }
+
         $poses = $character instanceof Character ? $this->strings(data_get($character->poses, 'poses', [])) : [];
 
         foreach ($this->items($data, 'scenes') as $sceneIndex => $scene) {
@@ -890,6 +895,56 @@ final class ScriptImporter
                         $poses === [] ? '(nenhuma)' : implode(', ', $poses),
                     ),
                     ['scenes', $sceneIndex, 'character', 'pose'],
+                    $data,
+                );
+            }
+        }
+
+        return $warnings;
+    }
+
+    /**
+     * Warnings for a `reference` character (decision 100): not ready (no approved sheet and set), and
+     * `scenes[].character.pose` / `.emotion` that are not one of its expression codes (case-insensitive).
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<ImportIssue>
+     */
+    private function referenceCharacterWarnings(array $data, Character $character): array
+    {
+        $warnings = [];
+
+        if (! $character->isReady()) {
+            $warnings[] = $this->issue(
+                'character_not_ready',
+                sprintf('O personagem %s não tem folha e cenário aprovados.', $character->name),
+                null,
+                $data,
+            );
+        }
+
+        $codes = $character->expressionCodes();
+        $known = array_map(mb_strtoupper(...), $codes);
+        $available = $codes === [] ? '(nenhum)' : implode(', ', $codes);
+
+        foreach ($this->items($data, 'scenes') as $sceneIndex => $scene) {
+            foreach (['pose' => ['unknown_pose', 'Pose'], 'emotion' => ['unknown_emotion', 'Emoção']] as $field => [$code, $label]) {
+                $value = data_get($scene, "character.{$field}");
+
+                if (! is_string($value) || in_array(mb_strtoupper($value), $known, true)) {
+                    continue;
+                }
+
+                $warnings[] = $this->issue(
+                    $code,
+                    sprintf(
+                        '%s «%s» não é um código de expressão ou gesto do personagem «%s». Códigos disponíveis: %s.',
+                        $label,
+                        $value,
+                        $character->name,
+                        $available,
+                    ),
+                    ['scenes', $sceneIndex, 'character', $field],
                     $data,
                 );
             }
