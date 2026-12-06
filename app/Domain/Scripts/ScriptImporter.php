@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Domain\Scripts;
 
 use App\Enums\CharacterKind;
+use App\Enums\Renderer;
+use App\Models\Animation;
 use App\Models\Channel;
 use App\Models\Character;
 use App\Models\Script;
@@ -33,6 +35,11 @@ use Throwable;
  * import; one work budget covers every scene; while the budget walk and Opis run, `pcre.backtrack_limit` is
  * lowered to 10 000, so a template `pattern` that would backtrack more fails to match: the value is reported
  * invalid (Opis' behaviour for a failed `preg_match`) instead of taking seconds.
+ *
+ * A `lottie` template scene whose params are valid must also name an animation of the library that resolves for the
+ * channel (its own, or a global one): otherwise the import is blocked with `unknown_animation` (decision 107), also
+ * when `params.animation` is missing (a channel `lottie` template may not require it). A script whose effective
+ * renderer is Remotion and that has `lottie` scenes gets the warning `lottie_scene_needs_hyperframes`.
  */
 final class ScriptImporter
 {
@@ -518,6 +525,7 @@ final class ScriptImporter
         $templates = [];
         /** @var array<string, CompiledTemplateSchema|ImportIssue> $schemas template key → schema prepared for this import, or why it is not usable */
         $schemas = [];
+        $animations = [];
         $limit = $this->maxWorkUnits();
         $remaining = $limit;
         $exhausted = false;
@@ -578,6 +586,8 @@ final class ScriptImporter
 
             $remaining -= $used;
 
+            $errorsBefore = count($errors);
+
             foreach ($this->validateParams($template, $compiled, $params) as $violation) {
                 if ($violation instanceof ImportIssue) {
                     $errors[] = $this->issue($violation->code, $violation->message, $paramsPath, $data);
@@ -592,9 +602,53 @@ final class ScriptImporter
                     $data,
                 );
             }
+
+            if ($key === Animation::TEMPLATE_KEY && count($errors) === $errorsBefore) {
+                $animationIssue = $this->unknownAnimation($data, $channel, $sceneIndex, $animations);
+
+                if ($animationIssue !== null) {
+                    $errors[] = $animationIssue;
+                }
+            }
         }
 
         return $errors;
+    }
+
+    /**
+     * A `lottie` scene must name an animation of the library that resolves for the channel (decision 107): its own, or
+     * a global one. Only called once the scene's params passed the template schema; a channel template that does not
+     * require `animation` can still leave it out.
+     *
+     * @param  array<string, mixed>  $data
+     * @param  array<string, Animation|null>  $animations  lookups of this import by key
+     */
+    private function unknownAnimation(array $data, Channel $channel, int $sceneIndex, array &$animations): ?ImportIssue
+    {
+        $name = data_get($data, ['scenes', $sceneIndex, 'visual', 'params', 'animation']);
+
+        if (! is_string($name) || $name === '') {
+            // A channel `lottie` template may not require `animation`: the scene still has nothing to play.
+            return $this->issue(
+                'unknown_animation',
+                'A cena «lottie» não informa a animação (params.animation).',
+                ['scenes', $sceneIndex, 'visual', 'params', 'animation'],
+                $data,
+            );
+        }
+
+        $animations[$name] = array_key_exists($name, $animations) ? $animations[$name] : Animation::resolveFor($channel, $name);
+
+        if ($animations[$name] !== null) {
+            return null;
+        }
+
+        return $this->issue(
+            'unknown_animation',
+            sprintf('Animação «%s» não existe para o canal «%s» nem entre as globais.', $name, $channel->name),
+            ['scenes', $sceneIndex, 'visual', 'params', 'animation'],
+            $data,
+        );
     }
 
     /**
@@ -816,6 +870,35 @@ final class ScriptImporter
     }
 
     /**
+     * `lottie` scenes render only in HyperFrames (decision 107): when the script's effective renderer (its own
+     * `renderer`, else the channel default) is Remotion, one warning at the first such scene.
+     *
+     * @param  array<string, mixed>  $data
+     * @return list<ImportIssue>
+     */
+    private function lottieRendererWarnings(array $data, Channel $channel): array
+    {
+        $renderer = is_string($data['renderer'] ?? null) ? Renderer::tryFrom($data['renderer']) : null;
+
+        if (($renderer ?? $channel->default_renderer) !== Renderer::Remotion) {
+            return [];
+        }
+
+        foreach ($this->items($data, 'scenes') as $sceneIndex => $scene) {
+            if (data_get($scene, 'visual.type') === 'template' && data_get($scene, 'visual.template') === Animation::TEMPLATE_KEY) {
+                return [$this->issue(
+                    'lottie_scene_needs_hyperframes',
+                    'Cenas «lottie» só renderizam no HyperFrames.',
+                    ['scenes', $sceneIndex, 'visual', 'template'],
+                    $data,
+                )];
+            }
+        }
+
+        return [];
+    }
+
+    /**
      * @param  array<string, mixed>  $data
      * @return list<ImportIssue>
      */
@@ -845,6 +928,8 @@ final class ScriptImporter
                 $data,
             );
         }
+
+        $warnings = array_merge($warnings, $this->lottieRendererWarnings($data, $channel));
 
         // withTrashed: a soft-deleted character is not "no character"; the owner must restore or replace it.
         $character = $channel->character()->withTrashed()->first();

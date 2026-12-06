@@ -15,6 +15,7 @@ use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\Renderer as RendererName;
 use App\Enums\VideoKind;
+use App\Models\Animation;
 use App\Models\Asset;
 use App\Models\Channel;
 use App\Models\PipelineStep;
@@ -44,6 +45,8 @@ use Throwable;
  * - `template` → its key, when a HyperFrames folder exists for it: `timeline` gets `year`/`label`; `labeled_diagram`
  *   gets `image` (its illustration, decision 89), `title` and `highlight_label` (humanised `diagram`/`highlight`);
  *   any other key gets its scalar `params` as variables, except the names of the common variables;
+ * - `template` with the key `lottie` (decision 107, HyperFrames only) → `animation` (the library animation as
+ *   `media/animation.json|lottie`), `animation_frames`, `animation_fps`, `loopable` and `layout` (`full`, or `right`);
  * - `character` → with a bank clip (`visual` asset with `meta.kind` `clip`, decision 104) `character_clip` with `clip`
  *   (`media/clip.<ext>`), `clip_frames` and `clip_fps`; with an image drawn from the character's references
  *   `image_motion` (as `ai_image`); without a `visual` asset (no character, a `sprites` one, a hidden one)
@@ -62,6 +65,8 @@ use Throwable;
  * The channel id keeps render reuse inside a channel, as for images and music (decision 84).
  * A `character_clip` scene (both engines) also hashes the service's `clip_fit` (`/health`, T18g): without it that
  * scene cannot be planned ({@see ScenePlanException::clipFitUnavailable()}); other scenes are not affected.
+ * A `lottie` scene (HyperFrames only) hashes the animation's sha256 and the `/health` `dotlottie` version the same way
+ * ({@see ScenePlanException::dotlottieUnavailable()}).
  *
  * Engines (decision 102): the variables, media and frames are the same for HyperFrames and Remotion; only the hash
  * differs. For HyperFrames it is exactly the T14f hash (its render settings carry the `hyperframes` version, so the
@@ -92,6 +97,11 @@ final readonly class ScenePlanner
 
     /** `meta.kind` of a character scene's clip asset. */
     public const string CLIP_KIND = 'clip';
+
+    /** Layouts of the `lottie` template (decision 107); `params.layout` defaults to the first. */
+    public const array LOTTIE_LAYOUTS = ['full', 'right'];
+
+    public const string LOTTIE_DEFAULT_LAYOUT = 'full';
 
     private const array CLIP_EXTENSIONS = ['mp4', 'mov', 'webm'];
 
@@ -487,6 +497,14 @@ final readonly class ScenePlanner
             $hashed['clip_fit'] = $this->health->clipFit() ?? throw ScenePlanException::clipFitUnavailable($scene->sceneId);
         }
 
+        // A `lottie` scene (decision 107) also hashes the animation's content and the version of the dotLottie player
+        // the service runs: a replaced animation file or a player upgrade renders those scenes again. Only `lottie`
+        // scenes carry them, so every other scene hash is as it was.
+        if ($template === Animation::TEMPLATE_KEY) {
+            $hashed['animation_sha256'] = $media[(string) $variables['animation']]['checksum'];
+            $hashed['dotlottie'] = $this->health->dotlottie() ?? throw ScenePlanException::dotlottieUnavailable($scene->sceneId);
+        }
+
         return new PlannedScene(
             sceneId: $scene->sceneId,
             timing: $timing,
@@ -546,6 +564,11 @@ final readonly class ScenePlanner
         }
 
         $key = $type === 'template' && is_string($visual['template'] ?? null) ? $visual['template'] : (is_string($type) ? $type : '');
+
+        if ($key === Animation::TEMPLATE_KEY) {
+            return $this->lottie($context, $sceneId, $params);
+        }
+
         $this->assertTemplate($context, $key);
 
         if ($key === ScenePromptBuilder::DIAGRAM_TEMPLATE) {
@@ -567,6 +590,47 @@ final readonly class ScenePlanner
         }
 
         return [$key, $variables, []];
+    }
+
+    /**
+     * A `lottie` scene (decision 107): the library animation named by `params.animation` as a media file
+     * (`media/animation.json` or `media/animation.lottie`, the `animation` variable) with its length, frame rate and
+     * loop flag, and the `layout` (`full` unless `params.layout` says `right`). HyperFrames only.
+     *
+     * @param  array<array-key, mixed>  $params  `visual.params` of the scene
+     * @return array{0: string, 1: array<string, mixed>, 2: array<string, array{disk: string, path: string, checksum: string}>}
+     *
+     * @throws ScenePlanException when the engine is Remotion, the template has no folder, or the animation is gone
+     */
+    private function lottie(ScenePlanContext $context, string $sceneId, array $params): array
+    {
+        if ($context->engine === RendererName::Remotion) {
+            throw ScenePlanException::lottieOnlyInHyperFrames();
+        }
+
+        $this->assertTemplate($context, Animation::TEMPLATE_KEY);
+
+        $name = is_string($params['animation'] ?? null) ? $params['animation'] : '';
+        $animation = $name === '' ? null : $context->animation($name);
+
+        if (! $animation instanceof Animation || ! self::exists($animation->disk, $animation->path)) {
+            throw ScenePlanException::missingAnimation($sceneId, $name);
+        }
+
+        $target = 'media/animation.'.$animation->format->extension();
+        $layout = in_array($params['layout'] ?? null, self::LOTTIE_LAYOUTS, true) ? $params['layout'] : self::LOTTIE_DEFAULT_LAYOUT;
+
+        return [
+            Animation::TEMPLATE_KEY,
+            [
+                'animation' => $target,
+                'animation_frames' => $animation->frames,
+                'animation_fps' => $animation->fpsValue(),
+                'loopable' => $animation->loopable,
+                'layout' => $layout,
+            ],
+            [$target => ['disk' => $animation->disk, 'path' => $animation->path, 'checksum' => $animation->sha256]],
+        ];
     }
 
     /**

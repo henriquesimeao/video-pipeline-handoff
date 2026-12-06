@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Providers\Filament;
 
+use App\Http\Controllers\AnimationMediaController;
 use App\Http\Controllers\AssetMediaController;
 use App\Http\Controllers\CharacterClipMediaController;
 use App\Http\Controllers\CharacterImageMediaController;
@@ -71,6 +72,7 @@ final class AdminPanelProvider extends PanelProvider
                 Route::get('/media/assets/{asset}', AssetMediaController::class)->name('media.asset');
                 Route::get('/media/character-images/{image}', CharacterImageMediaController::class)->name('media.character-image');
                 Route::get('/media/character-clips/{clip}', CharacterClipMediaController::class)->name('media.character-clip');
+                Route::get('/media/animations/{animation}', AnimationMediaController::class)->name('media.animation')->withTrashed();
             });
     }
 }

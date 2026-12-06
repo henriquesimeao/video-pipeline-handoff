@@ -8,7 +8,8 @@ use App\Models\Template;
 use Illuminate\Database\Seeder;
 
 /**
- * Global templates needed to import the contract example (decision 27). Runs in every environment.
+ * Global templates needed to import the contract example (decision 27) and the `lottie` template (decision 107).
+ * Runs in every environment.
  *
  * Idempotent: creates a template only when no global with that key exists (soft-deleted ones included),
  * and never overwrites a schema edited in the panel.
@@ -52,6 +53,17 @@ final class TemplateSeeder extends Seeder
                 'properties' => [
                     'diagram' => $identifier,
                     'highlight' => $identifier,
+                ],
+            ],
+            // Decision 107: plays a Lottie/dotLottie animation of the library (`animations`), picked by its key.
+            'lottie' => [
+                '$schema' => self::JSON_SCHEMA_DIALECT,
+                'type' => 'object',
+                'additionalProperties' => false,
+                'required' => ['animation'],
+                'properties' => [
+                    'animation' => ['type' => 'string', 'pattern' => '^[a-z0-9_]+$', 'maxLength' => 64],
+                    'layout' => ['enum' => ['full', 'right'], 'default' => 'full'],
                 ],
             ],
         ];

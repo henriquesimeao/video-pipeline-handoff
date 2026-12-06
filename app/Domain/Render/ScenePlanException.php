@@ -88,4 +88,40 @@ final class ScenePlanException extends RuntimeException
 
         return $exception;
     }
+
+    /**
+     * The `lottie` template exists only in HyperFrames (decision 107): a Remotion video with a `lottie` scene cannot be
+     * planned.
+     */
+    public static function lottieOnlyInHyperFrames(): self
+    {
+        return new self('Template sem implementação no Remotion: lottie. O template «lottie» existe só no HyperFrames; escolha o HyperFrames como renderizador deste vídeo.');
+    }
+
+    /**
+     * The animation the `lottie` scene names is gone (deleted after the import) or its file is missing.
+     */
+    public static function missingAnimation(string $sceneId, string $key): self
+    {
+        return new self(sprintf(
+            'A cena %s usa a animação «%s», que não existe mais na biblioteca (excluída?) ou perdeu o arquivo: restaure-a em Cadastros → Animações.',
+            $sceneId,
+            $key,
+        ));
+    }
+
+    /**
+     * The renderer did not send `dotlottie` (an image older than T22b, or the service is down): a `lottie` scene cannot
+     * be hashed. Other templates are not affected.
+     */
+    public static function dotlottieUnavailable(string $sceneId): self
+    {
+        $exception = new self(sprintf(
+            'O renderer não informou a versão do player dotLottie (dotlottie no /health): a cena %s não pode ser planejada. Reconstrua e suba o serviço com «docker compose up -d --build renderer».',
+            $sceneId,
+        ));
+        $exception->retryable = true;
+
+        return $exception;
+    }
 }

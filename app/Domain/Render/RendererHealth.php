@@ -13,6 +13,10 @@ namespace App\Domain\Render;
  *
  * `clip_fit` (T18g) is the sha256 of how the service fits a character clip to its scene; it enters the input hash of a
  * `character_clip` scene and is not part of `ok`. Null on an older image, or when it is not a sha256.
+ *
+ * `dotlottie` (T22b, decision 107) is the pinned version of the dotLottie player the service writes into the
+ * `lottie` compositions (null when its files are missing, or on an older image); it enters the input hash of a
+ * `lottie` scene and is not part of `ok`.
  */
 final readonly class RendererHealth
 {
@@ -24,6 +28,7 @@ final readonly class RendererHealth
         public ?string $remotion = null,
         public ?string $remotionBundle = null,
         public ?string $clipFit = null,
+        public ?string $dotlottie = null,
     ) {}
 
     public static function fromApi(mixed $data): self
@@ -44,6 +49,7 @@ final readonly class RendererHealth
             remotion: $string('remotion'),
             remotionBundle: $bundle !== null && preg_match('/^[0-9a-f]{64}$/', $bundle) === 1 ? $bundle : null,
             clipFit: $clipFit !== null && preg_match('/^[0-9a-f]{64}$/', $clipFit) === 1 ? $clipFit : null,
+            dotlottie: $string('dotlottie'),
         );
     }
 }
