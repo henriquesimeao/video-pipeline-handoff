@@ -74,8 +74,8 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T12c | concluída e integrada (custo pelos tokens reais, decisão 88); 1637 testes |
 | T14a | concluída, revisada e integrada (com T14e): 4 templates, `/assemblies` com quadros alinhados, fades no meio da pausa, trilha relativa à voz, avisos de loudness |
 | T14b | concluída, revisada e integrada (com T14d); 1720 testes na main |
-| T14c | implementada (1821 testes após merge da main); revisada: 1 alta (render dessincroniza se áudio/imagem mudar), 4 médias, baixas → T14f |
-| T14f | correções da revisão da T14c (cauda de 1 s no fim, ids por etapa, prazo a partir do início no serviço, final desatualizado) — em execução no worktree t14c |
+| T14c | concluída, revisada e integrada (com T14f); 1859 testes na main; «Renderizar» e worker `supervisor-render` no ar |
+| T14f | concluída e integrada: cauda de 1 s após a última palavra, ids de render por etapa, prazo contado do início no serviço, final desatualizado bloqueia upload, planejamento O(N) |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
 | T15 | a especificar |
 | T16 | a especificar |

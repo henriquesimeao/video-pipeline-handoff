@@ -29,11 +29,11 @@ migration), `resources/**`, `tests/**` may change. Tests never call real service
   (extend the client with `/assemblies`). `Renderer::Remotion` videos → «Renderizar» disabled «Remotion chega na T16».
 - `ScenePlanner::plan(Video): list<PlannedScene>` (pure, fully unit-tested):
   - scene audio offsets with the pause rule (reuse the existing timeline code — do not duplicate it); cut points in the middle of
-    each pause; first scene starts at 0; last ends at the narration end;
+    each pause; first scene starts at 0; last ends at the narration end (superseded by T14f M1: narration end + `tail_ms`);
   - frame alignment at 30 fps: `F_i = round(cut_ms_i × 30 / 1000)`, `frames_i = F_{i+1} − F_i`, `duration_s = frames_i / 30`
     (6 decimals); the sum of frames equals `round(narration_ms × 30 / 1000)`;
   - fades: `fade_in_ms` = half of the pause before (0 for the first scene), `fade_out_ms` = half of the pause after (last scene
-    400 ms), each ≤ 350;
+    400 ms — superseded by T14f M1: `min(max_fade_ms, tail_ms)`), each ≤ 350;
   - template + variables per visual type: `ai_image|stock|ai_video` → `image_motion` (`image` = the scene's `visual` asset copied as
     `media/image.<ext>`, `motion` chosen deterministically from the scene id: zoom_in, pan_right, zoom_out, pan_left);
     `template` → its key (`timeline`: `year`, `label`; `labeled_diagram`: `image` = diagram asset, `title`, `highlight_label`
