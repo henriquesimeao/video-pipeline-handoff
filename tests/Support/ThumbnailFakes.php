@@ -31,7 +31,7 @@ final class ThumbnailFakes
     private static ?Closure $png = null;
 
     /**
-     * Default answer: a 128×72 PNG written at `<output_dir>/at-0.5s.png` on the faked `local` disk.
+     * Default answer: a 1280×720 PNG written at `<output_dir>/at-0.5s.png` on the faked `local` disk.
      *
      * @param  (Closure(Request, array<string, mixed>): mixed)|null  $respond  answers instead when it returns non-null
      *                                                                         (receives the decoded body)
@@ -57,7 +57,7 @@ final class ThumbnailFakes
             }
 
             $path = $body['output_dir'].'/at-0.5s.png';
-            Storage::disk('local')->put($path, self::$png === null ? VisualFakes::png(128, 72) : (self::$png)($body));
+            Storage::disk('local')->put($path, self::$png === null ? VisualFakes::png(1280, 720) : (self::$png)($body));
 
             return Http::response(['paths' => [$path]]);
         }]);

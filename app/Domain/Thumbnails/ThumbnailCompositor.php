@@ -34,12 +34,14 @@ use Illuminate\Support\Facades\DB;
  *    {@see RUN_BUDGET_SECONDS} and asks to be released for the rest (the worker timeout is 120 s); finished layouts
  *    are kept between runs in `thumbnails/<video_id>/options/<run>-<variant>-<layout>.<ext>`, where the variant is
  *    the composition hash and the text, so a run that sees a new art starts over;
- * 3. each PNG ≤ 2 MB is kept, a bigger one becomes JPEG ({@see ThumbnailImage});
+ * 3. each 1280×720 PNG ≤ 2 000 000 bytes is kept, a bigger one becomes JPEG ({@see ThumbnailImage});
  * 4. in one transaction: the three `option` assets, the video's previous options deleted, the chosen thumbnail
  *    carried over to the new option with the same layout (none chosen stays none), the step `done`. Then the old
- *    files no asset references any more are deleted. Free: nothing goes to `cost_ledger`.
+ *    files no asset references any more are deleted, and the composition folders of other hashes. Free: nothing
+ *    goes to `cost_ledger`.
  *
- * The text: the one passed («Editar texto»), else the text of the current options when it was edited, else
+ * The text: the one passed («Editar texto»), else the step's pending edited text ({@see ThumbnailProduction::pendingText()},
+ * consumed once its options are stored), else the text of the current options when it was edited, else
  * `seo.thumbnail.text`, else the title ({@see ThumbnailScript::defaultText()}).
  *
  * The step stays `done` (its art is paid and recorded) while the options are composed; a failure marks it `failed`
@@ -72,6 +74,7 @@ final readonly class ThumbnailCompositor
         private SceneCompositionWriter $writer,
         private HyperFramesTemplates $templates,
         private ThumbnailAssets $assets,
+        private int $maxBytes = ThumbnailImage::MAX_BYTES,
     ) {}
 
     /**
@@ -112,7 +115,7 @@ final readonly class ThumbnailCompositor
             return $this->fail($step, $video, $runId, $exception->getMessage());
         }
 
-        [$finalText, $source] = $this->text($video, $script, $text);
+        [$finalText, $source] = $this->text($video, $step, $script, $text);
         $artTarget = 'media/art.'.self::extension($art->path);
         $media = [$artTarget => ['disk' => $art->disk, 'path' => $art->path, 'checksum' => $art->checksum], ...$brand['media']];
         ksort($media, SORT_STRING);
@@ -213,7 +216,7 @@ final readonly class ThumbnailCompositor
         }
 
         try {
-            $image = ThumbnailImage::fit($png);
+            $image = ThumbnailImage::fit($png, $this->maxBytes);
         } catch (InvalidThumbnail $exception) {
             return $this->fail($step, $video, $runId, $exception->getMessage());
         }
@@ -306,10 +309,32 @@ final readonly class ThumbnailCompositor
             return null;
         }
 
+        if ($source === ThumbnailAssets::TEXT_EDITED) {
+            ThumbnailProduction::consumePendingText((string) $step->getKey(), $text);
+        }
+
         $this->assets->deleteUnreferencedFiles($removed);
         $this->clean($video, $runId, keep: array_values($files));
+        $this->deleteOldCompositions($video, $hash);
 
         return null;
+    }
+
+    /**
+     * Removes the video's composition folders (`thumbnails/<video_id>/<hash>/`) other than `$current` (L4): an older
+     * art, logo or template left its own folder.
+     */
+    private function deleteOldCompositions(Video $video, string $current): void
+    {
+        $disk = ThumbnailAssets::disk();
+
+        foreach ($disk->directories(ThumbnailAssets::directory($video)) as $directory) {
+            $name = basename($directory);
+
+            if ($name !== $current && preg_match('/^[0-9a-f]{64}$/', $name) === 1) {
+                $disk->deleteDirectory($directory);
+            }
+        }
     }
 
     /**
@@ -349,10 +374,16 @@ final readonly class ThumbnailCompositor
     }
 
     /**
+     * The text to compose: the one passed («Editar texto»), else the step's pending edited text (an edit whose
+     * composition has not finished yet, e.g. it failed and «Tentar de novo» composes again; L1), else the edited text
+     * of the current options, else the default.
+     *
      * @return array{0: string, 1: string} text and its source
      */
-    private function text(Video $video, ThumbnailScript $script, ?string $edited): array
+    private function text(Video $video, PipelineStep $step, ThumbnailScript $script, ?string $edited): array
     {
+        $edited ??= ThumbnailProduction::pendingText((string) $step->getKey());
+
         if ($edited !== null) {
             return [$edited, ThumbnailAssets::TEXT_EDITED];
         }

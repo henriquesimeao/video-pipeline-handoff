@@ -7,13 +7,17 @@ namespace App\Domain\Thumbnails;
 use GdImage;
 
 /**
- * A composed thumbnail as YouTube takes it (decision 99): the PNG snapshot when it is at most {@see MAX_BYTES} (2 MB,
- * YouTube's thumbnail limit); otherwise converted with GD to JPEG quality 90, then 80. Still above the limit →
- * {@see ThumbnailTooLarge}.
+ * A composed thumbnail as YouTube takes it (decision 99): a {@see WIDTH}×{@see HEIGHT} PNG snapshot (any other size is
+ * an {@see InvalidThumbnail}), kept when it is at most {@see MAX_BYTES} (2 000 000 bytes, YouTube's thumbnail limit);
+ * otherwise converted with GD to JPEG quality 90, then 80. Still above the limit → {@see ThumbnailTooLarge}.
  */
 final readonly class ThumbnailImage
 {
-    public const int MAX_BYTES = 2 * 1024 * 1024;
+    public const int MAX_BYTES = 2_000_000;
+
+    public const int WIDTH = 1280;
+
+    public const int HEIGHT = 720;
 
     public const array JPEG_QUALITIES = [90, 80];
 
@@ -33,7 +37,7 @@ final readonly class ThumbnailImage
      * @param  int  $maxBytes  the limit (YouTube's by default)
      *
      * @throws ThumbnailTooLarge when even the JPEG at the lowest quality is above the limit
-     * @throws InvalidThumbnail when the snapshot is not a readable PNG
+     * @throws InvalidThumbnail when the snapshot is not a readable PNG, or not {@see WIDTH}×{@see HEIGHT}
      */
     public static function fit(string $png, int $maxBytes = self::MAX_BYTES): self
     {
@@ -41,6 +45,10 @@ final readonly class ThumbnailImage
 
         if ($info === false || $info['mime'] !== self::MIME_PNG || $info[0] < 1 || $info[1] < 1) {
             throw new InvalidThumbnail('O renderer devolveu uma thumbnail que não é um PNG legível.');
+        }
+
+        if ($info[0] !== self::WIDTH || $info[1] !== self::HEIGHT) {
+            throw new InvalidThumbnail(sprintf('Thumbnail com tamanho inesperado: %d×%d', $info[0], $info[1]));
         }
 
         if (strlen($png) <= $maxBytes) {

@@ -17,6 +17,7 @@ use App\Domain\Thumbnails\ThumbnailRefused;
 use App\Domain\Thumbnails\ThumbnailScript;
 use App\Domain\Thumbnails\ThumbnailTooLarge;
 use App\Domain\Visuals\SceneImageMarkers;
+use App\Domain\Visuals\ScenePromptBuilder;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -36,6 +37,7 @@ use App\Models\Video;
 use Database\Factories\ScriptRevisionFactory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Bus;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
 use Tests\Support\RenderFakes;
@@ -326,7 +328,7 @@ describe('composition (ComposeThumbnail)', function (): void {
         $options = app(ThumbnailAssets::class)->options($video);
         expect($options)->toHaveCount(3)
             ->and(array_map(fn (Asset $o): string => $o->meta['layout'], $options))->toBe(['left', 'bottom', 'center'])
-            ->and($options[0]->meta)->toMatchArray(['kind' => 'option', 'text' => 'CABLE SNAPS?', 'text_source' => 'seo', 'mime' => 'image/png', 'width' => 128, 'height' => 72])
+            ->and($options[0]->meta)->toMatchArray(['kind' => 'option', 'text' => 'CABLE SNAPS?', 'text_source' => 'seo', 'mime' => 'image/png', 'width' => 1280, 'height' => 720])
             ->and($options[0]->meta['art_asset_id'])->toBe(app(ThumbnailAssets::class)->art($video)?->getKey())
             ->and($options[0]->path)->toEndWith('-left.png')
             ->and(Storage::disk('local')->exists($options[0]->path))->toBeTrue()
@@ -376,7 +378,7 @@ describe('composition (ComposeThumbnail)', function (): void {
         $step = thumbReady($video, compose: false);
         $big = noisyPng();
         expect(strlen($big))->toBeGreaterThan(ThumbnailImage::MAX_BYTES);
-        fakeSnapshots(png: fn (array $body): string => $body['variables']['layout'] === 'center' ? $big : VisualFakes::png(128, 72));
+        fakeSnapshots(png: fn (array $body): string => $body['variables']['layout'] === 'center' ? $big : VisualFakes::png(1280, 720));
 
         runCompose($step);
 
@@ -388,9 +390,13 @@ describe('composition (ComposeThumbnail)', function (): void {
             ->and(getimagesizefromstring((string) Storage::disk('local')->get($center->path))['mime'] ?? null)->toBe('image/jpeg');
     });
 
-    it('fails when even the JPEG is too big, and refuses anything that is not a PNG', function (): void {
-        expect(fn () => ThumbnailImage::fit(noisyPng(400, 300), maxBytes: 10_000))->toThrow(ThumbnailTooLarge::class, 'Thumbnail acima de 2 MB')
-            ->and(fn () => ThumbnailImage::fit(VisualFakes::jpeg()))->toThrow(InvalidThumbnail::class);
+    it('fails when even the JPEG is too big, and refuses anything that is not a 1280×720 PNG', function (): void {
+        expect(ThumbnailImage::MAX_BYTES)->toBe(2_000_000)
+            ->and(fn () => ThumbnailImage::fit(noisyPng(), maxBytes: 10_000))->toThrow(ThumbnailTooLarge::class, 'Thumbnail acima de 2 MB')
+            ->and(fn () => ThumbnailImage::fit(VisualFakes::jpeg()))->toThrow(InvalidThumbnail::class)
+            ->and(fn () => ThumbnailImage::fit(VisualFakes::png(1280, 721)))->toThrow(InvalidThumbnail::class, 'Thumbnail com tamanho inesperado: 1280×721')
+            ->and(fn () => ThumbnailImage::fit(VisualFakes::png(128, 72)))->toThrow(InvalidThumbnail::class, 'Thumbnail com tamanho inesperado: 128×72')
+            ->and(ThumbnailImage::fit(VisualFakes::png(1280, 720))->mime)->toBe('image/png');
     });
 
     it('fails the step with the renderer error when a snapshot is refused', function (): void {
@@ -596,5 +602,288 @@ describe('upload, stuck steps and recovery', function (): void {
         expect($attempt->resumed)->toBeTrue()
             ->and($step->refresh()->status)->toBe(PipelineStepStatus::Pending);
         Bus::assertDispatched(GenerateThumbnailArt::class);
+    });
+});
+
+/**
+ * The video's composition folders (`thumbnails/<video_id>/<hash>`), by hash.
+ *
+ * @return list<string>
+ */
+function compositionHashes(Video $video): array
+{
+    return array_values(array_filter(
+        array_map('basename', Storage::disk('local')->directories("thumbnails/{$video->getKey()}")),
+        static fn (string $name): bool => preg_match('/^[0-9a-f]{64}$/', $name) === 1,
+    ));
+}
+
+describe('T15b M1 — composition after «Refazer arte»', function (): void {
+    it('counts a done step whose options were made from an older art as stuck, and «Retomar» composes it', function (): void {
+        $video = thumbVideo();
+        $step = thumbReady($video);
+        Bus::fake();
+        thumbnails()->redoArt($step);
+        runArt($step, force: true);
+        // The composition queued by the art job was dropped (e.g. an older one still held the lock).
+        ThumbnailFakes::composeEnded((string) $step->getKey());
+        Bus::fake();
+
+        $art = app(ThumbnailAssets::class)->usableArt($video);
+        expect(app(ThumbnailAssets::class)->options($video))->toHaveCount(3)
+            ->and(app(ThumbnailAssets::class)->options($video)[0]->meta['art_asset_id'])->not->toBe($art?->getKey())
+            ->and(array_map(fn (PipelineStep $s): string => $s->getKey(), app(VideoProduction::class)->stuckSteps($video)))->toBe([$step->getKey()])
+            ->and(app(VideoProduction::class)->requeueStuck($video))->toBe(1);
+        Bus::assertDispatched(ComposeThumbnail::class, fn (ComposeThumbnail $job): bool => $job->stepId === $step->getKey());
+        Bus::assertNotDispatched(GenerateThumbnailArt::class);
+    });
+
+    it('queues the composition when a redelivered art job finds the step done with options of another art', function (): void {
+        $video = thumbVideo();
+        $step = thumbReady($video);
+        Bus::fake();
+        thumbnails()->redoArt($step);
+        runArt($step, force: true);
+        ThumbnailFakes::composeEnded((string) $step->getKey());
+        Bus::fake();
+
+        runArt($step);
+
+        Bus::assertDispatchedTimes(ComposeThumbnail::class, 1);
+        expect(VisualFakes::requests())->toHaveCount(2);
+
+        // Options of the current art: a redelivered job does nothing.
+        ThumbnailFakes::composeEnded((string) $step->getKey());
+        runCompose($step, runId: 'run-new');
+        Bus::fake();
+        runArt($step);
+
+        Bus::assertNotDispatched(ComposeThumbnail::class);
+        expect(app(VideoProduction::class)->stuckSteps($video))->toBe([]);
+    });
+});
+
+describe('T15b L1 — edited text and concurrent actions', function (): void {
+    it('keeps the edited text when its composition fails, and «Tentar de novo» composes with it', function (): void {
+        $video = thumbVideo();
+        $step = thumbReady($video);
+        Bus::fake();
+
+        thumbnails()->editText($step, 'Freio secreto');
+        expect(ThumbnailProduction::pendingText((string) $step->getKey()))->toBe('Freio secreto');
+
+        fakeSnapshots(fn (): mixed => Http::response(['error' => ['code' => 'snapshot_failed', 'message' => 'x']], 422));
+        runCompose($step, 'Freio secreto', 'run-edit');
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and(app(ThumbnailAssets::class)->options($video)[0]->meta['text'])->toBe('CABLE SNAPS?')
+            ->and(ThumbnailProduction::pendingText((string) $step->getKey()))->toBe('Freio secreto');
+
+        thumbnails()->retry($step);
+        runArt($step);
+        Bus::assertDispatched(ComposeThumbnail::class, fn (ComposeThumbnail $job): bool => $job->text === null);
+        ThumbnailFakes::composeEnded((string) $step->getKey());
+        fakeSnapshots();
+        runCompose($step, null, 'run-retry');
+
+        $options = app(ThumbnailAssets::class)->options($video);
+        expect($options[0]->meta['text'])->toBe('Freio secreto')
+            ->and($options[0]->meta['text_source'])->toBe('edited')
+            ->and(array_unique(array_map(fn (array $r): string => $r['variables']['text'], array_slice(snapshotRequests(), -3))))->toBe(['Freio secreto'])
+            ->and(ThumbnailProduction::pendingText((string) $step->getKey()))->toBeNull();
+    });
+
+    it('refuses an action while another one of the step holds its lock, and a second edit while the first is queued', function (): void {
+        $step = thumbReady(thumbVideo());
+        Bus::fake();
+        $lock = Cache::lock("thumbnail:{$step->getKey()}", 10);
+        $lock->get();
+
+        expect(fn () => thumbnails()->editText($step, 'Um'))->toThrow(ThumbnailBusy::class)
+            ->and(fn () => thumbnails()->redoArt($step))->toThrow(ThumbnailBusy::class)
+            ->and(ThumbnailProduction::pendingText((string) $step->getKey()))->toBeNull();
+        Bus::assertNothingDispatched();
+
+        $lock->release();
+        thumbnails()->editText($step, 'Um');
+
+        expect(fn () => thumbnails()->editText($step, 'Dois'))->toThrow(ThumbnailBusy::class)
+            ->and(ThumbnailProduction::pendingText((string) $step->getKey()))->toBe('Um');
+        Bus::assertDispatchedTimes(ComposeThumbnail::class, 1);
+    });
+});
+
+describe('T15b L2–L5 — estimate, size, cleanup, limit', function (): void {
+    it('«Tentar de novo» estimates 0 when the art can be reused and a new art otherwise', function (): void {
+        $video = thumbVideo();
+        $step = thumbReady($video, compose: false);
+        $step->forceFill(['status' => PipelineStepStatus::Failed, 'error' => 'x'])->save();
+        ThumbnailFakes::composeEnded((string) $step->getKey());
+
+        thumbnails()->retry($step);
+        expect($step->refresh()->estimated_cost_usd)->toBe('0.0000');
+
+        SceneImageMarkers::clearQueued((string) $step->getKey());
+        $step->forceFill(['status' => PipelineStepStatus::Failed])->save();
+        Storage::disk('local')->delete((string) app(ThumbnailAssets::class)->art($video)?->path);
+
+        thumbnails()->retry($step);
+        expect($step->refresh()->estimated_cost_usd)->toBe(VisualFakes::ESTIMATE_1K);
+    });
+
+    it('fails the step when a snapshot is not 1280×720', function (): void {
+        $video = thumbVideo();
+        $step = thumbReady($video, compose: false);
+        fakeSnapshots(png: fn (): string => VisualFakes::png(128, 72));
+
+        runCompose($step)->assertNotReleased();
+
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toBe('Thumbnail com tamanho inesperado: 128×72')
+            ->and(app(ThumbnailAssets::class)->options($video))->toBe([]);
+    });
+
+    it('fails the step through the job when even the JPEG is above the limit (ThumbnailTooLarge)', function (): void {
+        $video = thumbVideo();
+        $step = thumbReady($video, compose: false);
+        app()->instance(ThumbnailCompositor::class, app()->make(ThumbnailCompositor::class, ['maxBytes' => 10_000]));
+        $noise = noisyPng();
+        fakeSnapshots(png: fn (): string => $noise);
+
+        runCompose($step)->assertNotReleased();
+
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toStartWith('Thumbnail acima de 2 MB mesmo em JPEG qualidade 80')
+            ->and(app(ThumbnailAssets::class)->options($video))->toBe([])
+            ->and(RenderFakes::filesUnder("thumbnails/{$video->getKey()}/options"))->toBe([])
+            ->and(snapshotRequests())->toHaveCount(1);
+    });
+
+    it('keeps only the current composition folder after the options are stored', function (): void {
+        $video = thumbVideo();
+        // Registered first (the first matching fake wins): the second art has other bytes, so its composition hash differs.
+        VisualFakes::fakeApi(fn (Request $request, int $call): mixed => VisualFakes::outputImage($call === 1 ? VisualFakes::png(32, 18) : VisualFakes::png(48, 27), VisualFakes::usage()));
+        $step = thumbReady($video);
+        $first = compositionHashes($video);
+        Bus::fake();
+        thumbnails()->redoArt($step);
+        runArt($step, force: true);
+        ThumbnailFakes::composeEnded((string) $step->getKey());
+
+        runCompose($step, runId: 'run-b');
+
+        $current = compositionHashes($video);
+        expect($first)->toHaveCount(1)
+            ->and($current)->toHaveCount(1)
+            ->and($current)->not->toBe($first)
+            ->and(snapshotRequests()[3]['composition_dir'])->toBe("thumbnails/{$video->getKey()}/{$current[0]}/composition");
+    });
+
+    it('backs off three times on a renderer 5xx, then fails the step in pt_BR', function (): void {
+        $video = thumbVideo();
+        $step = thumbReady($video, compose: false);
+        fakeSnapshots(fn (): mixed => Http::response(['error' => ['code' => 'internal', 'message' => 'chrome crashed']], 500));
+
+        runCompose($step, runId: 'run-5xx')->assertReleased(10);
+        runCompose($step, runId: 'run-5xx')->assertReleased(30);
+        runCompose($step, runId: 'run-5xx')->assertReleased(60);
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Done);
+
+        runCompose($step, runId: 'run-5xx')->assertNotReleased();
+
+        expect(snapshotRequests())->toHaveCount(4)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toStartWith('Thumbnail: o renderer recusou o pedido (')
+            ->and($step->error)->toContain('chrome crashed');
+    });
+});
+
+describe('T15b — art generation edge cases', function (): void {
+    it('fails when the art price disappears after the call; «Tentar de novo» records it once without a new request', function (): void {
+        $video = thumbVideo();
+        $imagePrice = collect($this->prices)->first(fn (ProviderPrice $price): bool => str_ends_with($price->sku, '-output-image'));
+        VisualFakes::fakeApi(function () use ($imagePrice): mixed {
+            $imagePrice->delete();
+
+            return VisualFakes::outputImage(VisualFakes::png(32, 18), VisualFakes::usage());
+        });
+        $step = thumbnails()->start($video);
+
+        runArt($step);
+
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Failed)
+            ->and($step->error)->toContain('o custo não foi registrado')
+            ->and(app(ThumbnailAssets::class)->usableArt($video))->not->toBeNull()
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(0);
+        Bus::assertNotDispatched(ComposeThumbnail::class);
+
+        $imagePrice->replicate()->save();
+        thumbnails()->retry($step);
+        runArt($step);
+        runArt($step);
+
+        expect(VisualFakes::requests())->toHaveCount(1)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done)
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(3)
+            ->and(app(ThumbnailAssets::class)->art($video)?->meta['cost_ledger_ids'])->toHaveCount(3);
+        Bus::assertDispatched(ComposeThumbnail::class);
+    });
+
+    it('makes one Gemini request when two art jobs run for the same step', function (): void {
+        $video = thumbVideo();
+        $step = thumbnails()->start($video);
+        $second = null;
+        VisualFakes::fakeApi(function () use ($step, &$second): mixed {
+            // Another delivery of the job while the first is calling Gemini.
+            $second ??= runArt($step);
+
+            return VisualFakes::outputImage(VisualFakes::png(32, 18), VisualFakes::usage());
+        });
+
+        runArt($step);
+
+        expect(VisualFakes::requests())->toHaveCount(1)
+            ->and($second)->toBeInstanceOf(GenerateThumbnailArt::class)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done)
+            ->and(CostLedger::query()->where('pipeline_step_id', $step->getKey())->count())->toBe(3);
+        $second->assertReleased();
+    });
+
+    it('still makes a new art after «Refazer arte» → budget pause → «Aprovar novo teto»', function (): void {
+        $video = thumbVideo(channel: ['budget_long_usd' => '0.05']);
+        $step = thumbReady($video);
+        $oldArt = app(ThumbnailAssets::class)->art($video);
+        Bus::fake();
+
+        thumbnails()->redoArt($step);
+        runArt($step, force: true);
+
+        expect($step->refresh()->status)->toBe(PipelineStepStatus::Paused)
+            ->and(PauseReason::of($step->error))->toBe(PauseReason::Budget)
+            ->and(VisualFakes::requests())->toHaveCount(1);
+
+        app(VideoProduction::class)->approveBudget($video, app(VideoProduction::class)->suggestedLimit($video), User::factory()->create());
+        Bus::assertDispatched(GenerateThumbnailArt::class, fn (GenerateThumbnailArt $job): bool => ! $job->force);
+
+        runArt($step);
+
+        expect(VisualFakes::requests())->toHaveCount(2)
+            ->and($step->refresh()->status)->toBe(PipelineStepStatus::Done)
+            ->and(app(ThumbnailAssets::class)->art($video)?->getKey())->not->toBe($oldArt?->getKey())
+            ->and(SceneImageMarkers::hasRedo((string) $step->getKey()))->toBeFalse();
+    });
+
+    it('keeps the input hashes of a scene image and of the thumbnail art (golden values)', function (): void {
+        config()->set('pipeline.visuals.model', 'gemini-nano-banana-2.1');
+        config()->set('pipeline.visuals.image_size', '1K');
+        config()->set('pipeline.visuals.thinking_level', 'minimal');
+        $channel = Channel::factory()->make(['style' => ['visual' => ['image_style' => 'bold flat vector art']]]);
+        $channel->forceFill(['id' => '019af3c2-7b1c-7d2e-8f3a-5c6d7e8f9a0b']);
+
+        $scene = ScenePromptBuilder::for(['scene_id' => 's003', 'visual' => ['type' => 'ai_image', 'prompt' => 'A steel cable wound on a drum']], $channel);
+        $thumbnail = (new ThumbnailScript($channel, 'Why elevators almost never fall', 'How elevators work', 'Snapped cable over an elevator car', 'CABLE SNAPS?'))->prompt();
+
+        expect($scene?->text)->toBe('A steel cable wound on a drum. Style: bold flat vector art. no text, no letters, no logos, no watermark')
+            ->and($scene?->inputHash())->toBe('5e5b89249b25de728ae58cb5f506983f17b1d262c87ede48e3b051feb9d2598d')
+            ->and($thumbnail->inputHash())->toBe('3e6985c953520efab647e9516729cc05905e805bbfef5cea2e138abc01aa3245');
     });
 });

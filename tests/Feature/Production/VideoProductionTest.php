@@ -21,16 +21,19 @@ use App\Enums\PipelineStepStatus;
 use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Events\VideoAudioCompleted;
+use App\Filament\Resources\Scripts\Actions\ProduceAction;
 use App\Jobs\Audio\GenerateSceneAudio;
 use App\Jobs\Captions\BuildCaptions;
 use App\Jobs\Music\GenerateMusic;
 use App\Jobs\Seo\BuildSeo;
 use App\Jobs\Visuals\GenerateSceneImage;
+use App\Jobs\Visuals\GenerateThumbnailArt;
 use App\Models\Asset;
 use App\Models\BudgetApproval;
 use App\Models\CostLedger;
 use App\Models\PipelineStep;
 use App\Models\ProviderQuotaApproval;
+use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\User;
 use App\Models\Video;
@@ -187,7 +190,7 @@ describe('«Produzir» starts every part', function (): void {
         config()->set('services.gemini.key', '');
         $revision = t14bRevision(images: false);
 
-        expect(t14b()->blockers($revision))->toBe(['GEMINI_API_KEY não está configurada no .env.']);
+        expect(t14b()->blockers($revision))->toBe(['GEMINI_API_KEY não está configurada no .env (arte da thumbnail).']);
 
         // An art of the same channel and prompt is on disk (decision 99: reused like a scene image).
         $video = Video::factory()->producing()->create(['script_revision_id' => $revision->getKey()]);
@@ -199,6 +202,32 @@ describe('«Produzir» starts every part', function (): void {
         ]);
 
         expect(t14b()->blockers($revision))->toBe([]);
+    });
+
+    it('creates no thumbnail step, estimate or Gemini blocker for a Short (decision 101), which uploads without one', function (): void {
+        Bus::fake();
+        config()->set('services.gemini.key', '');
+        $revision = t14bRevision(images: false);
+        Script::query()->whereKey($revision->script_id)->firstOrFail()->forceFill(['format' => 'short'])->save();
+
+        $summary = t14b()->plan($revision);
+
+        expect(t14b()->blockers($revision))->toBe([])
+            ->and($summary->thumbnail)->toBeNull()
+            ->and($summary->imageCount())->toBe(0)
+            ->and((string) ProduceAction::summary($summary))->toContain('sem thumbnail (Shorts, decisão 101)');
+
+        $video = t14b()->start($revision);
+
+        expect($video->kind)->toBe(VideoKind::Short)
+            ->and(PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Thumbnail)->exists())->toBeFalse()
+            ->and($video->canUpload())->toBeTrue()
+            ->and(fn () => app(ThumbnailProduction::class)->start($video))->toThrow(InvalidArgumentException::class, 'decision 101');
+        Bus::assertNotDispatched(GenerateThumbnailArt::class);
+
+        // A long video still needs a chosen thumbnail.
+        $long = Video::factory()->producing()->create(['script_revision_id' => t14bRevision()->getKey()]);
+        expect($long->canUpload())->toBeFalse();
     });
 
     it('is blocked, with the reason, when the video\'s Short is not in the revision', function (): void {

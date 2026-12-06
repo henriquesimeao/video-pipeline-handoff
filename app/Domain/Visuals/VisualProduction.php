@@ -40,13 +40,18 @@ final readonly class VisualProduction
     ) {}
 
     /**
-     * Why the images cannot be generated now (pt_BR); empty when they can.
+     * Why the images cannot be generated now (pt_BR); empty when they can. `$thumbnailOnly`: only the thumbnail art
+     * needs Gemini (every scene image is reused or there is none), and the message says so (T15b L6).
      *
      * @return list<string>
      */
-    public function blockers(): array
+    public function blockers(bool $thumbnailOnly = false): array
     {
-        return $this->client->hasApiKey() ? [] : ['GEMINI_API_KEY não está configurada no .env.'];
+        if ($this->client->hasApiKey()) {
+            return [];
+        }
+
+        return [$thumbnailOnly ? 'GEMINI_API_KEY não está configurada no .env (arte da thumbnail).' : 'GEMINI_API_KEY não está configurada no .env.'];
     }
 
     /**

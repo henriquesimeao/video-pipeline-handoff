@@ -248,6 +248,31 @@ describe('M1 — the queue refuses the jobs at «Produzir»', function (): void 
             ->toEqual([GenerateMusic::class => 1, GenerateSceneImage::class => 3, GenerateThumbnailArt::class => 1]);
     });
 
+    it('marks the thumbnail step failed when the queue refuses its art, and «Retomar» queues it again (T15b)', function (): void {
+        UnavailableQueue::install(fn (mixed $job): bool => $job instanceof GenerateThumbnailArt);
+
+        try {
+            t14d()->start(t14dRevision());
+            $this->fail('ProductionDispatchFailed expected');
+        } catch (ProductionDispatchFailed $failed) {
+            $video = $failed->video;
+        }
+
+        $thumbnail = t14dStep($video, PipelineStepName::Thumbnail);
+        expect($thumbnail->status)->toBe(PipelineStepStatus::Failed)
+            ->and($thumbnail->error)->toBe(VideoProduction::QUEUE_UNAVAILABLE)
+            ->and(SceneImageMarkers::isQueued((string) $thumbnail->getKey()))->toBeFalse()
+            ->and(array_map(fn (PipelineStep $step): string => $step->getKey(), t14d()->stuckSteps($video)))->toContain($thumbnail->getKey());
+
+        Bus::fake();
+        t14d()->resumeWithoutApproval($video);
+
+        expect($thumbnail->refresh()->status)->toBe(PipelineStepStatus::Pending)
+            ->and($thumbnail->error)->toBeNull()
+            ->and(SceneImageMarkers::isQueued((string) $thumbnail->getKey()))->toBeTrue();
+        Bus::assertDispatched(GenerateThumbnailArt::class, fn (GenerateThumbnailArt $job): bool => $job->stepId === $thumbnail->getKey() && ! $job->force);
+    });
+
     it('rethrows an error raised inside the transaction, with nothing created', function (): void {
         UnavailableQueue::install();
         Event::listen('eloquent.creating: '.PipelineStep::class, function (PipelineStep $step): void {

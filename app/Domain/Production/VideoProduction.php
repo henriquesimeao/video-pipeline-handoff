@@ -48,7 +48,7 @@ use Throwable;
  *   audio, the images' plan and `GEMINI_API_KEY` when an image must be generated), then creates, in one transaction,
  *   the video, its `audio` steps (one per scene) and `captions` step, the `seo` step, the `music` step (when the
  *   script has `music`), the `visual` steps (one per image scene) and the `thumbnail` step (one art × three layouts,
- *   decision 99). Jobs dispatched inside the transaction are
+ *   decision 99; long videos only, decision 101). Jobs dispatched inside the transaction are
  *   pushed only after it commits (`after_commit` on the Redis queue connections), and the audio is dispatched after
  *   the commit: an exception inside the transaction leaves nothing half-created and no job runs for an uncommitted
  *   step. When the queue refuses a push after the commit, the video exists: the steps that did not reach the queue
@@ -136,9 +136,15 @@ final readonly class VideoProduction
             return [...$reasons, $exception->getMessage()];
         }
 
-        $toGenerate = array_filter([...$images, $this->thumbnails->plan($draft)], static fn (ImagePlan $plan): bool => ! $plan->reused);
+        $scenes = array_filter($images, static fn (ImagePlan $plan): bool => ! $plan->reused);
+        $thumbnail = ThumbnailProduction::appliesTo($draft) ? $this->thumbnails->plan($draft) : null;
+        $thumbnailToGenerate = $thumbnail !== null && ! $thumbnail->reused;
 
-        return $toGenerate === [] ? $reasons : [...$reasons, ...$this->visuals->blockers()];
+        if ($scenes === [] && ! $thumbnailToGenerate) {
+            return $reasons;
+        }
+
+        return [...$reasons, ...$this->visuals->blockers(thumbnailOnly: $scenes === [])];
     }
 
     /**
@@ -191,7 +197,7 @@ final readonly class VideoProduction
             imagesProblem: $problem,
             music: $musicSkipped === null ? $this->music->plan($draft) : null,
             musicSkipped: $musicSkipped,
-            thumbnail: $this->thumbnails->plan($draft),
+            thumbnail: ThumbnailProduction::appliesTo($draft) ? $this->thumbnails->plan($draft) : null,
         );
     }
 
@@ -249,8 +255,10 @@ final readonly class VideoProduction
                     $this->music->start($video);
                 }
                 $this->visuals->start($video);
-                // One art × three layouts (decision 99); does not wait for the audio.
-                $this->thumbnails->start($video);
+                // One art × three layouts (decision 99); does not wait for the audio. Long videos only (decision 101).
+                if (ThumbnailProduction::appliesTo($video)) {
+                    $this->thumbnails->start($video);
+                }
 
                 return $video;
             });

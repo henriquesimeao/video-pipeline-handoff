@@ -38,6 +38,26 @@ async function sceneKit() {
 }
 
 describe('scene templates (static)', () => {
+  it('thumbnail: 1280×720, one data-duration (the root\'s, 1), the variables T15 sends, textContent only', async () => {
+    const source = await html('thumbnail');
+    assert.deepEqual(durationAttributes(source), ['1']);
+    assert.equal(compositionDurationSeconds(source), 1);
+    assert.match(source, /<div id="root" class="layout-left" data-composition-id="thumbnail" data-width="1280" data-height="720" data-duration="1">/);
+    const declared = Object.fromEntries(declarations(source).map((entry) => [entry.id, entry.default]));
+    assert.deepEqual(declared, {
+      art: '', text: '', layout: 'left', color_primary: '#1e40af', color_background: '#0f172a', color_text: '#f8fafc',
+      font_heading: 'Inter', logo: '',
+    });
+    assert.ok(source.includes("window.__timelines['thumbnail'] = tl;"));
+    assert.deepEqual([...source.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]), ['_vendor/gsap.min.js', '_shared/scene.js']);
+    assert.ok(source.includes('kit.setText(headline, text);'), 'the headline goes through SceneKit.setText');
+    const kit = await readFile(path.join(TEMPLATES_ROOT, SHARED_DIR, 'scene.js'), 'utf8');
+    assert.ok(/textContent/.test(kit), 'SceneKit writes text with textContent');
+    for (const forbidden of ['innerHTML', 'outerHTML', 'insertAdjacentHTML', 'document.write', 'eval(', 'Function(']) {
+      assert.ok(!source.includes(forbidden), `${forbidden} is not used`);
+    }
+    assert.ok(!/https?:/i.test(source.replace(/<!--[\s\S]*?-->/g, '')), 'no URL');
+  });
   it('has the four scene keys of decisions 76–78 and 89 plus the thumbnail still (decision 99), and only them', async () => {
     const folders = (await readdir(TEMPLATES_ROOT, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
     assert.deepEqual(folders, [SHARED_DIR, 'thumbnail', ...TEMPLATE_KEYS].sort());
@@ -73,7 +93,7 @@ describe('scene templates (static)', () => {
 
   it('uses textContent and deterministic motion only (templates and _shared)', async () => {
     const sources = [
-      ...await Promise.all(TEMPLATE_KEYS.map(html)),
+      ...await Promise.all([...TEMPLATE_KEYS, 'thumbnail'].map(html)),
       await readFile(path.join(TEMPLATES_ROOT, SHARED_DIR, 'scene.js'), 'utf8'),
       await readFile(path.join(TEMPLATES_ROOT, SHARED_DIR, 'scene.css'), 'utf8'),
     ];

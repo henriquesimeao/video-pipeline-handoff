@@ -45,6 +45,7 @@ final class ThumbnailSection
             ->description('Uma arte do Gemini (sem texto) composta em 3 layouts com o texto e as cores do canal (decisão 99). '
                 .'A escolhida vai com o vídeo no upload; PNG 1280×720 (JPEG quando passa de 2 MB).')
             ->columnSpanFull()
+            ->visible(fn (Video $record): bool => ThumbnailProduction::appliesTo($record) || self::step($record) !== null)
             ->schema([
                 TextEntry::make('thumbnail_options')
                     ->hiddenLabel()
@@ -185,9 +186,11 @@ final class ThumbnailSection
 
     private static function currentText(Video $video): string
     {
+        $step = self::step($video);
+        $pending = $step === null ? null : ThumbnailProduction::pendingText((string) $step->getKey());
         $options = app(ThumbnailAssets::class)->options($video);
         $text = $options === [] ? null : ThumbnailAssets::textOf($options[0]);
 
-        return mb_substr($text['text'] ?? ThumbnailScript::for($video)->defaultText(), 0, ThumbnailScript::MAX_EDITED_TEXT);
+        return mb_substr($pending ?? $text['text'] ?? ThumbnailScript::for($video)->defaultText(), 0, ThumbnailScript::MAX_EDITED_TEXT);
     }
 }

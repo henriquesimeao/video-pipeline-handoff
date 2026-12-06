@@ -92,6 +92,11 @@ abstract class GeneratesImageStep implements ShouldQueue
      */
     protected function afterDone(PipelineStep $step): void {}
 
+    /**
+     * Runs when the job starts and finds its step already `done` (e.g. a redelivered job; nothing by default).
+     */
+    protected function foundDone(PipelineStep $step): void {}
+
     protected function run(ImageStepGenerator $generator): void
     {
         if ($this->batch()?->cancelled() === true) {
@@ -103,6 +108,10 @@ abstract class GeneratesImageStep implements ShouldQueue
         $step = PipelineStep::query()->find($this->stepId);
         if ($step === null || $step->status === PipelineStepStatus::Done) {
             SceneImageMarkers::clearQueued($this->stepId);
+
+            if ($step !== null) {
+                $this->foundDone($step);
+            }
 
             return;
         }

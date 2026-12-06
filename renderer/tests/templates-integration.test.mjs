@@ -60,6 +60,12 @@ describe('real scene templates', { skip: enabled ? false : 'set RENDERER_INTEGRA
     await media?.cleanup();
   });
 
+  it('thumbnail: lint is clean (template folder)', { timeout: 120_000 }, async () => {
+    const dir = path.join(TEMPLATES_ROOT, 'thumbnail', 'landscape');
+    const result = await lint(dir);
+    assert.deepEqual([result.errors, result.warnings], [0, 0], `${dir}: ${JSON.stringify(result.findings)}`);
+  });
+
   for (const key of TEMPLATE_KEYS) {
     it(`${key}: lint is clean (template folder and staged scene)`, { timeout: 120_000 }, async () => {
       for (const dir of [path.join(TEMPLATES_ROOT, key, 'landscape'), path.join(media.mediaRoot, 'scenes', key)]) {

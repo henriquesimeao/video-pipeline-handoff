@@ -127,14 +127,14 @@ final class Video extends Model
     }
 
     /**
-     * Whether the video may be sent to YouTube (Phase 5): never for a test video (decision 93), nor without a chosen
-     * thumbnail (decision 99), nor while its final render is out of date with its scenes or narration
-     * ({@see RenderProduction::finalIsStale()}, T14f H1).
+     * Whether the video may be sent to YouTube (Phase 5): never for a test video (decision 93), nor for a long video
+     * without a chosen thumbnail (decision 99; a Short has no thumbnail step, decision 101), nor while its final
+     * render is out of date with its scenes or narration ({@see RenderProduction::finalIsStale()}, T14f H1).
      */
     public function canUpload(): bool
     {
         return $this->test_mode !== true
-            && $this->getAttribute('thumbnail_asset_id') !== null
+            && ($this->kind !== VideoKind::Long || $this->getAttribute('thumbnail_asset_id') !== null)
             && ! app(RenderProduction::class)->finalIsStale($this);
     }
 

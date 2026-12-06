@@ -149,8 +149,8 @@ t = 0).
 | `logo` | `media/…` | `""` | small, top right |
 
 Measured on the arm64 Mac (05/12/2026, 1376×768 sample art): every snapshot 1280×720 PNG, ~1 s each (2 s for the
-first of a run); 0.47–0.64 MB with a smooth illustration, ~1.6 MB with a noisy worst case. The Laravel side keeps a
-PNG up to 2 MB and converts a bigger one to JPEG (q90, then q80).
+first of a run); 0.47–0.64 MB with a smooth illustration, ~1.6 MB with a noisy worst case. The Laravel side requires
+exactly 1280×720, keeps a PNG up to 2 000 000 bytes and converts a bigger one to JPEG (q90, then q80).
 
 ## Rules for templates
 

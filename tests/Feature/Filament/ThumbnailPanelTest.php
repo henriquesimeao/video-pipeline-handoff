@@ -7,6 +7,7 @@ use App\Domain\Thumbnails\ThumbnailAssets;
 use App\Domain\Thumbnails\ThumbnailCompositor;
 use App\Domain\Thumbnails\ThumbnailProduction;
 use App\Domain\Visuals\SceneImageMarkers;
+use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Filament\Resources\Videos\Pages\ViewVideo;
@@ -15,6 +16,7 @@ use App\Filament\Resources\Videos\Schemas\ThumbnailSection;
 use App\Http\Controllers\AssetMediaController;
 use App\Jobs\Thumbnails\ComposeThumbnail;
 use App\Jobs\Visuals\GenerateThumbnailArt;
+use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\User;
 use App\Models\Video;
@@ -196,5 +198,40 @@ describe('media route', function (): void {
 
         auth()->logout();
         $this->get(AssetMediaController::url($art))->assertRedirect();
+    });
+
+    it('downloads a thumbnail option, and refuses a thumbnail asset that is not PNG or JPEG (T15b)', function (): void {
+        $video = panelThumbVideo();
+        $option = app(ThumbnailAssets::class)->options($video)[0];
+
+        $this->get(AssetMediaController::downloadUrl($option))
+            ->assertOk()
+            ->assertHeader('Content-Type', 'image/png')
+            ->assertDownload("video-{$video->getKey()}.png");
+
+        Storage::disk('local')->put("thumbnails/{$video->getKey()}/options/x.gif", 'GIF89a');
+        $gif = Asset::query()->create([
+            'video_id' => $video->getKey(), 'type' => AssetType::Thumbnail, 'scene_key' => null, 'disk' => 'local',
+            'path' => "thumbnails/{$video->getKey()}/options/x.gif", 'meta' => ['kind' => 'option', 'layout' => 'left'],
+            'checksum' => 'x', 'input_hash' => null,
+        ]);
+
+        $this->get(AssetMediaController::url($gif))->assertNotFound();
+        $this->get(AssetMediaController::downloadUrl($gif))->assertNotFound();
+    });
+});
+
+describe('T15b panel', function (): void {
+    it('«Editar texto» opens with the pending edited text after its composition failed', function (): void {
+        $video = panelThumbVideo();
+        $step = panelThumbStep($video);
+        Bus::fake();
+        app(ThumbnailProduction::class)->editText($step, 'Freio secreto');
+        // Its composition ended without storing options (lock released): the text is still pending.
+        ThumbnailFakes::composeEnded((string) $step->getKey());
+
+        Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
+            ->mountAction(thumbAction('editThumbnailText'))
+            ->assertSchemaStateSet(['text' => 'Freio secreto']);
     });
 });

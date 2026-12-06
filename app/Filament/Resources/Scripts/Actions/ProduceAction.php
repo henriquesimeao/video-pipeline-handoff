@@ -9,6 +9,7 @@ use App\Domain\Costs\UsdFormat;
 use App\Domain\Production\ProductionDispatchFailed;
 use App\Domain\Production\ProductionSummary;
 use App\Domain\Production\VideoProduction;
+use App\Enums\VideoKind;
 use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\VideoResource;
 use App\Models\ScriptRevision;
@@ -238,6 +239,7 @@ final class ProduceAction
         $plan = $summary->thumbnail;
 
         return match (true) {
+            $plan === null && $summary->audio->kind === VideoKind::Short => 'sem thumbnail (Shorts, decisão 101)',
             $plan === null => '—',
             $plan->reused => '1, reaproveitada de outro vídeo do canal (sem custo)',
             default => '1, '.self::usdOr($plan->estimatedCostUsd, 'sem preço vigente'),

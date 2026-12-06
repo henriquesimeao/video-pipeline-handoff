@@ -7,10 +7,12 @@ namespace App\Domain\Thumbnails;
 use App\Domain\Audio\PauseReason;
 use App\Domain\Costs\CostMath;
 use App\Domain\Visuals\ImageGeneration;
+use App\Domain\Visuals\SceneImageAssets;
 use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\ScenePlan;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
+use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Exceptions\MissingPriceException;
 use App\Jobs\Thumbnails\ComposeThumbnail;
@@ -18,6 +20,7 @@ use App\Jobs\Visuals\GenerateThumbnailArt;
 use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\Video;
+use Closure;
 use Illuminate\Bus\UniqueLock;
 use Illuminate\Cache\Lock;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
@@ -44,10 +47,51 @@ use Throwable;
  */
 final readonly class ThumbnailProduction
 {
+    /** How long the lock around «Editar texto», «Refazer arte» and «Tentar de novo» is held (check + dispatch). */
+    public const int ACTION_LOCK_SECONDS = 10;
+
+    /** How long an edited text waits for its composition to finish (L1). */
+    public const int PENDING_TEXT_TTL_SECONDS = 7 * 86_400;
+
     public function __construct(
         private ThumbnailAssets $assets,
         private ImageGeneration $images,
     ) {}
+
+    /**
+     * Whether the video gets a thumbnail step: only the long video (decision 101: a 16:9 art does not show in the
+     * Shorts feed, so a Short never pays for one).
+     */
+    public static function appliesTo(Video $video): bool
+    {
+        return $video->kind === VideoKind::Long;
+    }
+
+    /**
+     * The text of the step's last «Editar texto» whose options are not stored yet (the composition is queued, or it
+     * failed and «Tentar de novo» composes again); null when none. Consumed by the composition that stores it.
+     */
+    public static function pendingText(string $stepId): ?string
+    {
+        $text = Cache::get(self::pendingTextKey($stepId));
+
+        return is_string($text) && $text !== '' ? $text : null;
+    }
+
+    /**
+     * Forgets the pending text once options with `$text` are stored (a newer edit is left alone).
+     */
+    public static function consumePendingText(string $stepId, string $text): void
+    {
+        if (self::pendingText($stepId) === $text) {
+            Cache::forget(self::pendingTextKey($stepId));
+        }
+    }
+
+    private static function pendingTextKey(string $stepId): string
+    {
+        return "thumbnail:pending-text:{$stepId}";
+    }
 
     /**
      * What «Produzir» will do for the art: its prompt, reuse (an art with the same input hash on disk: estimate 0) and
@@ -70,9 +114,15 @@ final readonly class ThumbnailProduction
     /**
      * Creates the video's `thumbnail` step (`pending`, with the art's estimate) and queues its art. Returns the
      * existing step when the video already has one (queued again only while it is `pending`).
+     *
+     * @throws InvalidArgumentException for a Short ({@see appliesTo()})
      */
     public function start(Video $video): PipelineStep
     {
+        if (! self::appliesTo($video)) {
+            throw new InvalidArgumentException(sprintf('The video %s is a Short: it has no thumbnail step (decision 101).', $video->getKey()));
+        }
+
         $step = $this->step($video) ?? PipelineStep::query()->create([
             'video_id' => $video->getKey(),
             'step' => PipelineStepName::Thumbnail,
@@ -91,7 +141,7 @@ final readonly class ThumbnailProduction
 
     /**
      * «Retomar» (T14d M1): queues the art of a `pending` step that has no queued job, or the composition of a `done`
-     * step whose art exists but that has no options and no composition queued.
+     * step whose art exists but whose options are missing or made from another art, with no composition queued.
      *
      * @return bool whether a job was queued
      */
@@ -116,7 +166,7 @@ final readonly class ThumbnailProduction
 
     /**
      * The video's thumbnail step when no job will pick it up: `pending` without a queued art job, or `done` with an
-     * art but without options and without a composition queued.
+     * art but without options of that art (none, or made from an older art) and without a composition queued.
      *
      * @return list<PipelineStep>
      */
@@ -190,25 +240,28 @@ final readonly class ThumbnailProduction
     public function redoArt(PipelineStep $step): void
     {
         $this->assertStep($step, [PipelineStepStatus::Done, PipelineStepStatus::Failed]);
-        $this->assertIdle($step);
-        $stepId = (string) $step->getKey();
 
-        SceneImageMarkers::markRedo($stepId);
-        SceneImageMarkers::clearUnreadable($stepId);
+        $this->whileIdle($step, function () use ($step): void {
+            $stepId = (string) $step->getKey();
 
-        $step->forceFill([
-            'status' => PipelineStepStatus::Pending,
-            'error' => null,
-            'finished_at' => null,
-            'estimated_cost_usd' => $this->redoEstimate($step),
-        ])->save();
+            SceneImageMarkers::markRedo($stepId);
+            SceneImageMarkers::clearUnreadable($stepId);
 
-        $this->dispatchArt($step, true);
+            $step->forceFill([
+                'status' => PipelineStepStatus::Pending,
+                'error' => null,
+                'finished_at' => null,
+                'estimated_cost_usd' => $this->redoEstimate($step),
+            ])->save();
+
+            $this->dispatchArt($step, true);
+        });
     }
 
     /**
-     * «Tentar de novo» on a failed step, with a fresh estimate. The video's art is reused when it is still there (a
-     * composition failure composes again without paying), unless a redo is still pending.
+     * «Tentar de novo» on a failed step, with a fresh estimate: 0 when the video's art (or another of the channel with
+     * the same prompt) is still there, so a composition failure composes again without paying; the estimate of a new
+     * art when a redo is still pending or nothing can be reused.
      *
      * @throws ThumbnailBusy while a job of the step is queued or running (nothing changed)
      * @throws InvalidArgumentException when the step is not a failed thumbnail step
@@ -216,23 +269,31 @@ final readonly class ThumbnailProduction
     public function retry(PipelineStep $step): void
     {
         $this->assertStep($step, [PipelineStepStatus::Failed]);
-        $this->assertIdle($step);
 
-        $step->forceFill([
-            'status' => PipelineStepStatus::Pending,
-            'error' => null,
-            'finished_at' => null,
-            'estimated_cost_usd' => $this->redoEstimate($step),
-        ])->save();
+        $this->whileIdle($step, function () use ($step): void {
+            $video = Video::query()->findOrFail($step->video_id);
+            $estimate = SceneImageMarkers::hasRedo((string) $step->getKey())
+                ? $this->estimateOrNull($video)
+                : $this->plan($video)->estimatedCostUsd;
 
-        $this->dispatchArt($step, false);
+            $step->forceFill([
+                'status' => PipelineStepStatus::Pending,
+                'error' => null,
+                'finished_at' => null,
+                'estimated_cost_usd' => $estimate,
+            ])->save();
+
+            $this->dispatchArt($step, false);
+        });
     }
 
     /**
      * «Editar texto»: the options composed again with `$text` (at most {@see ThumbnailScript::MAX_EDITED_TEXT}
-     * characters), same art, no cost.
+     * characters), same art, no cost. The text is kept as the step's pending text until options with it are stored,
+     * so a failed composition does not lose it (L1).
      *
-     * @throws ThumbnailBusy while a job of the step is queued or running (nothing changed)
+     * @throws ThumbnailBusy while a job of the step is queued or running, or another action of the step is being
+     *                       started (nothing changed)
      * @throws ThumbnailRefused when the text is empty or too long, or the video has no art
      * @throws InvalidArgumentException when the step is not `done`
      */
@@ -240,14 +301,17 @@ final readonly class ThumbnailProduction
     {
         $text = self::validText($text);
         $this->assertStep($step, [PipelineStepStatus::Done]);
-        $this->assertIdle($step);
 
-        $video = Video::query()->findOrFail($step->video_id);
-        if ($this->assets->usableArt($video) === null) {
-            throw new ThumbnailRefused('A thumbnail deste vídeo ainda não tem arte: use «Refazer arte».');
-        }
+        $this->whileIdle($step, function () use ($step, $text): void {
+            $video = Video::query()->findOrFail($step->video_id);
+            if ($this->assets->usableArt($video) === null) {
+                throw new ThumbnailRefused('A thumbnail deste vídeo ainda não tem arte: use «Refazer arte».');
+            }
 
-        ComposeThumbnail::dispatch((string) $step->getKey(), $text);
+            $stepId = (string) $step->getKey();
+            Cache::put(self::pendingTextKey($stepId), $text, self::PENDING_TEXT_TTL_SECONDS);
+            ComposeThumbnail::dispatch($stepId, $text);
+        });
     }
 
     /**
@@ -264,6 +328,19 @@ final readonly class ThumbnailProduction
         ComposeThumbnail::dispatch((string) $step->getKey());
 
         return true;
+    }
+
+    /**
+     * The composition, when the step's art is done and its options are missing or made from another art (M1): e.g. an
+     * art job redelivered after its step became `done`, or a composition dropped while an older one held the lock.
+     *
+     * @return bool whether it was queued now
+     */
+    public function composeIfNeeded(PipelineStep $step): bool
+    {
+        $video = Video::query()->find($step->video_id);
+
+        return $video !== null && $this->needsComposition($video, $step->refresh()) && $this->compose($step);
     }
 
     /**
@@ -375,12 +452,28 @@ final readonly class ThumbnailProduction
         return $text;
     }
 
+    /**
+     * A `done` step whose usable art has no options, or options composed from another art (M1: e.g. after «Refazer
+     * arte», when the composition was dropped), and no composition queued.
+     */
     private function needsComposition(Video $video, PipelineStep $step): bool
     {
-        return $step->status === PipelineStepStatus::Done
-            && $this->assets->options($video) === []
-            && $this->assets->usableArt($video) !== null
-            && ! $this->isComposing($step);
+        if ($step->status !== PipelineStepStatus::Done) {
+            return false;
+        }
+
+        $art = $this->assets->usableArt($video);
+        if ($art === null) {
+            return false;
+        }
+
+        $options = $this->assets->options($video);
+        $stale = $options === [] || array_filter(
+            $options,
+            static fn (Asset $option): bool => (SceneImageAssets::meta($option)['art_asset_id'] ?? null) !== (string) $art->getKey(),
+        ) !== [];
+
+        return $stale && ! $this->isComposing($step);
     }
 
     private function dispatchArt(PipelineStep $step, bool $force): bool
@@ -403,12 +496,29 @@ final readonly class ThumbnailProduction
     }
 
     /**
+     * Runs `$action` when no job of the step is queued or running, under a short lock per step (L1), so two owner
+     * actions started together cannot both pass the check and both dispatch.
+     *
+     * @param  Closure(): void  $action
+     *
      * @throws ThumbnailBusy
      */
-    private function assertIdle(PipelineStep $step): void
+    private function whileIdle(PipelineStep $step, Closure $action): void
     {
-        if ($this->isQueued($step) || $this->isComposing($step)) {
+        $lock = Cache::lock("thumbnail:{$step->getKey()}", self::ACTION_LOCK_SECONDS);
+
+        if (! $lock->get()) {
             throw ThumbnailBusy::make();
+        }
+
+        try {
+            if ($this->isQueued($step) || $this->isComposing($step)) {
+                throw ThumbnailBusy::make();
+            }
+
+            $action();
+        } finally {
+            $lock->release();
         }
     }
 
