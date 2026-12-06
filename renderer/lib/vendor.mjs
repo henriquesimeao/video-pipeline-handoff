@@ -3,8 +3,8 @@ import { copyFile, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
 /**
- * Browser libraries the service writes into composition folders under `_vendor/` (T22b; GSAP is handled apart in
- * lib/composition.mjs). Their files come from the npm package installed by `npm ci` and are checked against
+ * Browser libraries the service writes into composition folders under `_vendor/` (T22b dotLottie, T24b three.js; GSAP
+ * is handled apart in lib/composition.mjs). Their files come from the npm package installed by `npm ci` and are checked against
  * `renderer/vendor.lock.json` at image build ({@link installVendorPackage}, run by bin/install-vendor.mjs), which
  * copies them to `/opt/renderer-vendor/<dest>/` with a `manifest.json` (name, version, sha256 of each file).
  * At runtime the service trusts a vendor folder only when every file of its manifest is there with that sha256
@@ -16,6 +16,10 @@ export const MANIFEST = 'manifest.json';
 export const DOTLOTTIE_DEST = 'dotlottie';
 /** Files of `_vendor/dotlottie/` in a composition (the page imports `index.js`, which loads the `.wasm`). */
 export const DOTLOTTIE_FILES = ['index.js', 'dotlottie-player.wasm', 'LICENSE'];
+/** Name of the three.js folder, under `/opt/renderer-vendor/` and under a composition's `_vendor/` (T24b). */
+export const THREE_DEST = 'three';
+/** Files of `_vendor/three/` in a generated_animation composition (`three.module.js` imports `./three.core.js`). */
+export const THREE_FILES = ['three.module.js', 'three.core.js', 'LICENSE'];
 /** How long a missing or broken vendor folder is remembered before it is read again. */
 export const MISSING_VENDOR_CACHE_MS = 60_000;
 

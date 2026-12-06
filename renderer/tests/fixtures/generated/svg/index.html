@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en" data-composition-variables='[
+  {"id":"duration_s","type":"number","label":"Scene length (s)","default":4},
+  {"id":"fade_in_ms","type":"number","label":"Fade in (ms)","default":300},
+  {"id":"fade_out_ms","type":"number","label":"Fade out (ms)","default":300},
+  {"id":"fade_color","type":"string","label":"Fade colour","default":""},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"font_body","type":"string","label":"Body font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""},
+  {"id":"section","type":"string","label":"Section","default":"How a pulley lifts"},
+  {"id":"on_screen_text","type":"string","label":"On-screen text","default":"The wheel turns, the rope runs, the weight rises."}
+]'>
+<head>
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; worker-src 'self' blob:">
+  <script src="guard.js"></script>
+  <!--
+    T24b sample generated_animation page (hand-written, the shape T24a asks Claude for): GSAP + inline SVG, no
+    library besides GSAP and _shared/. A pulley and a counterweight; the wheel turns, the rope runs, the weight rises,
+    all from one paused GSAP timeline at absolute seconds (the frame is a function of the seek time alone).
+    Scene folder (Laravel writes it): this file as index.html with the root duration set, guard.js, _shared/.
+    Nothing (not even a comment) may come before the guard script; _shared/scene.css comes in through @import
+    (link elements are refused).
+  -->
+  <meta charset="utf-8">
+  <style>
+    @import url("_shared/scene.css");
+    html, body, #root { width: 1920px; height: 1080px; }
+    #art { left: 0; top: 0; width: 1920px; height: 1080px; }
+    #kicker { left: var(--safe-x); top: var(--safe-y); }
+    .rope { stroke: var(--color-text); stroke-width: 8; stroke-dasharray: 26 18; fill: none; }
+    .spoke { stroke: var(--color-text); stroke-width: 10; stroke-linecap: round; }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="generated_animation" data-width="1920" data-height="1080" data-duration="4">
+    <svg id="art" class="layer" viewBox="0 0 1920 1080" width="1920" height="1080">
+      <rect x="760" y="150" width="400" height="24" rx="12" fill="#334155"></rect>
+      <line x1="960" y1="174" x2="960" y2="300" class="spoke"></line>
+      <g id="wheel">
+        <circle cx="960" cy="380" r="150" style="fill: none; stroke: var(--color-primary); stroke-width: 28px"></circle>
+        <g id="spokes"></g>
+        <circle cx="960" cy="380" r="26" style="fill: var(--color-text)"></circle>
+      </g>
+      <path id="rope-left" class="rope" d="M 810 380 L 810 940"></path>
+      <path id="rope-right" class="rope" d="M 1110 380 L 1110 760"></path>
+      <g id="weight">
+        <rect x="1040" y="760" width="140" height="160" rx="14" style="fill: var(--color-primary)"></rect>
+      </g>
+    </svg>
+    <div id="kicker" class="layer kicker"></div>
+    <div id="lower-third" class="layer lower-third"></div>
+    <div id="fade" class="layer fade"></div>
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      kit.brand(kit.byId('root'), scene);
+
+      // Spokes made from a script: SVG elements need their namespace name (allowed by the shape rules).
+      var SVG_NS = 'http://www.w3.org/2000/svg';
+      var spokes = kit.byId('spokes');
+      for (var i = 0; i < 6; i += 1) {
+        var angle = (i / 6) * Math.PI * 2;
+        var spoke = document.createElementNS(SVG_NS, 'line');
+        spoke.setAttribute('x1', '960');
+        spoke.setAttribute('y1', '380');
+        spoke.setAttribute('x2', String(960 + Math.cos(angle) * 140));
+        spoke.setAttribute('y2', String(380 + Math.sin(angle) * 140));
+        spoke.setAttribute('class', 'spoke');
+        spokes.appendChild(spoke);
+      }
+
+      var tl = kit.timeline(scene);
+      kit.kicker(tl, scene, 0.1);
+      var span = kit.span(scene, 0.2);
+      var lift = Math.max(0.5, span.end - span.start);
+      tl.fromTo('#wheel', { rotation: 0 }, { rotation: 300, svgOrigin: '960 380', duration: lift, ease: 'power1.inOut' }, span.start);
+      tl.fromTo('#weight', { y: 0 }, { y: -300, duration: lift, ease: 'power1.inOut' }, span.start);
+      tl.fromTo('#rope-right', { attr: { d: 'M 1110 380 L 1110 760' } }, { attr: { d: 'M 1110 380 L 1110 460' }, duration: lift, ease: 'power1.inOut' }, span.start);
+      tl.fromTo('.rope', { strokeDashoffset: 0 }, { strokeDashoffset: -260, duration: lift, ease: 'power1.inOut' }, span.start);
+      kit.lowerThird(tl, scene);
+      kit.finish(tl, scene);
+
+      window.__timelines = window.__timelines || {};
+      window.__timelines['generated_animation'] = tl;
+    })();
+  </script>
+</body>
+</html>

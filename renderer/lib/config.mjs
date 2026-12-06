@@ -21,12 +21,21 @@ export const REMOTION_CHILD = path.resolve(path.dirname(fileURLToPath(import.met
  *                       RENDER_CONCURRENCY × workers + SNAPSHOT_CONCURRENCY Chrome processes.
  * RENDER_TIMEOUT_S      hard limit of one render (default 14 400 = 4 h)
  * SNAPSHOT_TIMEOUT_S    hard limit of one snapshot request (default 180)
+ * GENERATED_TIMEOUT_BASE_S, GENERATED_TIMEOUT_PER_S  deadline of one render, snapshot or `/lint` of a
+ *                       `generated_animation` page: BASE + PER × the scene's seconds (defaults 60 and 3; T24c M1),
+ *                       never above RENDER_TIMEOUT_S / SNAPSHOT_TIMEOUT_S
+ * GENERATED_TEMP_MAX_MB largest browser profile + temporary files one render, snapshot or `/lint` of a
+ *                       `generated_animation` page may leave in its work folder (default 256; T24e M-C): above it the
+ *                       job fails. Chrome runs with TMPDIR inside the job's work folder for these pages.
  * PROBE_CONCURRENCY     `POST /probe` calls running at once (default 2); more answer 503 with Retry-After. Each
  *                       probe is one ffprobe (two when the container has no frame count), at most 20 s.
  * GSAP_FILE             GSAP build copied into each composition as `_vendor/gsap.min.js`
  * DOTLOTTIE_DIR         dotLottie files checked at image build (`/opt/renderer-vendor/dotlottie`: index.js,
  *                       dotlottie-player.wasm, LICENSE, manifest.json); copied into a `lottie` composition as
  *                       `_vendor/dotlottie/` (decision 107)
+ * THREE_DIR             three.js files checked at image build (`/opt/renderer-vendor/three`: three.module.js,
+ *                       three.core.js, LICENSE, manifest.json); copied into a `generated_animation` composition as
+ *                       `_vendor/three/` (decision 110, T24b)
  * HYPERFRAMES_BIN, FFPROBE_BIN, FFMPEG_BIN  commands (tests point them at fakes)
  * PRODUCER_HEADLESS_SHELL_PATH  pinned chrome-headless-shell (set by the image entrypoint); Remotion uses it too
  * REMOTION_BUNDLE_DIR   Remotion bundle made at image build (default /opt/remotion-bundle; outside /srv/renderer,
@@ -96,9 +105,13 @@ export function loadConfig(env = process.env) {
     tempDir: tmpdir(),
     renderTimeoutMs: positiveInt(env, 'RENDER_TIMEOUT_S', 14_400) * 1000,
     snapshotTimeoutMs: positiveInt(env, 'SNAPSHOT_TIMEOUT_S', 180) * 1000,
+    generatedTimeoutBaseMs: positiveInt(env, 'GENERATED_TIMEOUT_BASE_S', 60) * 1000,
+    generatedTimeoutPerSecondMs: nonNegativeNumber(env, 'GENERATED_TIMEOUT_PER_S', 3) * 1000,
+    generatedTempMaxBytes: positiveInt(env, 'GENERATED_TEMP_MAX_MB', 256, 1_000_000) * 1024 * 1024,
     requestTimeoutMs: 60_000,
     gsapFile: env.GSAP_FILE || '/opt/renderer-vendor/gsap.min.js',
     dotlottieDir: env.DOTLOTTIE_DIR || '/opt/renderer-vendor/dotlottie',
+    threeDir: env.THREE_DIR || '/opt/renderer-vendor/three',
     remotionBundleDir: env.REMOTION_BUNDLE_DIR || '/opt/remotion-bundle',
     remotionConcurrency: positiveInt(env, 'REMOTION_CONCURRENCY', 1, 16),
     commands: {

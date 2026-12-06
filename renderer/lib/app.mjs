@@ -1,5 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { parseRenderRequest, parseSnapshotRequest, validId } from './args.mjs';
+import { parseLintRequest, parseRenderRequest, parseSnapshotRequest, validId } from './args.mjs';
 import { parseAssemblyRequest } from './assembly.mjs';
 import { HttpError } from './errors.mjs';
 import { clipFitHash } from './clip.mjs';
@@ -132,7 +132,8 @@ export function readJson(req) {
  *   is missing (Remotion never changes `ok` or the status code). `clip_fit` is the sha256 of lib/clip.mjs and
  *   remotion/src/clip-fit.js (how a character clip is fitted); null when they cannot be read. `dotlottie` is the
  *   version of the dotLottie files in the image (lottie scenes, decision 107); null when they are missing or broken.
- *   Neither changes `ok`
+ *   `three` is the version of the three.js files in the image (generated_animation pages, T24b); null likewise.
+ *   None of them changes `ok`
  * - `POST /renders` → 202 with the new job's status; 200 with the current status when the id is known
  *   (`engine`: `hyperframes` by default, or `remotion`; the same id with the other engine is 409)
  * - `GET /renders/{id}` → status, 404 when unknown
@@ -141,6 +142,9 @@ export function readJson(req) {
  *   (renders and assemblies share one id space and one queue; an id of the other kind is 409 on submit, 404 on GET)
  * - `POST /snapshots` → 200 `{paths: [...]}` (synchronous); 503 + `Retry-After` when SNAPSHOT_CONCURRENCY
  *   snapshots already run; the snapshot is cancelled (its processes killed) when the client disconnects
+ * - `POST /lint` → 200 `{ok, errors: [{rule, message, line?}], warnings: [...]}` for a generated_animation scene folder
+ *   (shape rules + `hyperframes lint` on a staged copy, T24b); synchronous, shares the snapshot slots (503 +
+ *   `Retry-After`); cancelled when the client disconnects
  * - `POST /probe` → 200 `{duration_ms, frames, fps, width, height, codec, pix_fmt, has_audio}` of one media file
  *   (synchronous, ffprobe, 20 s); 404 `not_found`, 422 `invalid_media` / `path_escape`, 504 `probe_timeout`;
  *   503 + `Retry-After` when PROBE_CONCURRENCY probes already run; cancelled when the client disconnects
@@ -162,6 +166,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
     { pattern: /^\/assemblies$/, methods: { POST: submitAssembly } },
     { pattern: /^\/assemblies\/([^/]+)$/, methods: { GET: (req, res, params) => jobStatus(res, params, 'assembly', 'unknown assembly id') } },
     { pattern: /^\/snapshots$/, methods: { POST: snapshot } },
+    { pattern: /^\/lint$/, methods: { POST: lint } },
     { pattern: /^\/probe$/, methods: { POST: probeMedia } },
   ];
 
@@ -171,7 +176,9 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
    * `engine_unavailable` at submit.
    */
   async function health(_req, res) {
-    const [versions, engine, clipFit, dotlottie] = await Promise.all([hyperframes.versions(), remotion.health(), clipFitHash(), hyperframes.dotlottieVersion()]);
+    const [versions, engine, clipFit, dotlottie, three] = await Promise.all([
+      hyperframes.versions(), remotion.health(), clipFitHash(), hyperframes.dotlottieVersion(), hyperframes.threeVersion(),
+    ]);
     const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium);
     const shared = [!versions.chromium && 'chrome-headless-shell not available', !versions.ffmpeg && 'FFmpeg not available'].filter(Boolean);
     const remotionProblem = [engine.problem, ...shared].filter(Boolean).join('; ') || null;
@@ -185,6 +192,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
       remotion_problem: remotionProblem,
       clip_fit: clipFit,
       dotlottie,
+      three,
     });
   }
 
@@ -220,6 +228,24 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
 
   async function snapshot(req, res) {
     const request = parseSnapshotRequest(await readJson(req));
+    const paths = await withSnapshotSlot(res, (signal) => hyperframes.snapshot(request, signal));
+    send(res, 200, { paths });
+  }
+
+  /**
+   * `POST /lint {composition_dir}` (T24b): shape rules of a generated page plus `hyperframes lint`, on a staged copy.
+   * Uses a snapshot slot (each is a CPU-bound child process).
+   */
+  async function lint(req, res) {
+    const request = parseLintRequest(await readJson(req));
+    send(res, 200, await withSnapshotSlot(res, (signal) => hyperframes.lint(request, signal)));
+  }
+
+  /**
+   * Runs `work` in a snapshot slot (503 + Retry-After when all SNAPSHOT_CONCURRENCY are taken); its signal aborts
+   * when the client disconnects or the service shuts down.
+   */
+  async function withSnapshotSlot(res, work) {
     const release = snapshotSlots.tryAcquire();
     if (!release) {
       throw Object.assign(
@@ -236,8 +262,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
     };
     res.on('close', onClose);
     try {
-      const paths = await hyperframes.snapshot(request, controller.signal);
-      send(res, 200, { paths });
+      return await work(controller.signal);
     } finally {
       res.off('close', onClose);
       activeSnapshots.delete(controller);

@@ -11,6 +11,17 @@
         { "src": "dist/dotlottie-player.wasm", "name": "dotlottie-player.wasm", "sha256": "70c460be2e3723737823562727526eda36d4f115b947d0c24a11715951d752f8" },
         { "src": "LICENSE", "name": "LICENSE", "sha256": "779cec663b3c6590082566f2a000170d7a4d1a4bfc6f954e61efa4adddc652a8" }
       ]
+    },
+    {
+      "name": "three",
+      "version": "0.187.0",
+      "license": "MIT",
+      "dest": "three",
+      "files": [
+        { "src": "build/three.module.js", "name": "three.module.js", "sha256": "104f56145899722094556490d787aae0617cc2fc3382f31df02d724ea1aee341" },
+        { "src": "build/three.core.js", "name": "three.core.js", "sha256": "613e370f76638fdef83926642bf256dc9615684922de1ce1f63a8583e5d78578" },
+        { "src": "LICENSE", "name": "LICENSE", "sha256": "8b378ebe60e2fe500158cb0ac71cb5e8b7d92953c2abcc63a0eb90499653b5bc" }
+      ]
     }
   ]
 }
