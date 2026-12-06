@@ -87,7 +87,7 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T21 | concluída e integrada (spike, sem código de produção): 3D completo 2,28 s/s, 3D leve 1,93 s/s, Lottie 1,73 s/s; quadros idênticos entre renders; relatório em `renderer/spikes/animation/README.md` |
 | T22a | biblioteca de animações + cenas `lottie` no Laravel (decisão 107; Sonnet 5.5 high) — em execução no worktree t22a |
 | T22b | template `lottie` no renderer, dotlottie-web (decisão 107; Opus 5.5 high) — em execução no worktree t22b |
-| T23 | spike de lip-sync local: Rhubarb + bocas (Kiro, Opus 5.5 high) × MuseTalk nativo no Mac (Claude) (decisões 108–109) — especificada; ffmpeg instalado no Mac; aguarda aprovação do venv/MuseTalk e o merge da T22b; clipe de exemplo via Omni (sem clipes do Flow) |
+| T23 | spike de lip-sync local: Rhubarb + bocas (Kiro, Opus 5.5 high) × MuseTalk nativo no Mac (Claude) (decisões 108–109) — especificada; ffmpeg instalado e venv/MuseTalk aprovados no Mac; aguarda o merge da T22b; clipe de exemplo via Omni (sem clipes do Flow) |
 | T16a | concluída, revisada e integrada (com T16d): Remotion 4.0.548 no renderer, `/health` por motor, 433 testes node; HyperFrames ~1,6 s e Remotion ~2,2 s por segundo de vídeo |
 | T16b | concluída, revisada e integrada (com T16c); 2112 testes na main; Remotion bloqueado no painel até integrar a T16a (renderer) |
 | T18a | concluída, revisada e integrada (com T18f); 2346 testes na main; banco de clipes e cenas de personagem (clipe ou imagem com referências); upload de clipes depende do `/probe` (T18b) |

@@ -14,7 +14,7 @@ the panel**. Two parts:
   cannot do this part. Starts only after the owner approves the host install (see Prerequisites).
 
 ## Prerequisites (owner)
-1. **Host install for Part B**: Homebrew `ffmpeg` — **approved and installed** (06/12/2026, ffmpeg 9.1). Still to approve: a Python 3.12
+1. **Host install for Part B**: Homebrew `ffmpeg` — **approved and installed** (06/12/2026, ffmpeg 9.1). Also **approved** (06/12/2026): a Python 3.12
    venv made with `uv` (the host has Python 3.15, too new for the ML wheels) with MuseTalk and its weights, all under
    `~/video-pipeline-spikes/musetalk/` (outside the repository, nothing committed).
 2. **No Flow clips** (owner, 06/12/2026): the example clips are created by the system. (a) **Still clip**: the A2 `base.jpg` turned into
