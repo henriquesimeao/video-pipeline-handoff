@@ -7,8 +7,8 @@ namespace App\Domain\Render;
 use RuntimeException;
 
 /**
- * «Renderizar» refused (pt_BR reasons): steps not done, renderer unavailable, Remotion, a render already running…
- * Nothing was changed.
+ * «Renderizar», «Renderizar também com…» or «Tornar oficial» refused (pt_BR reasons): steps not done, renderer or
+ * engine unavailable, no official final to compare with, a render already running… Nothing was changed.
  */
 final class RenderBlocked extends RuntimeException
 {

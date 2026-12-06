@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Tests\Support;
 
+use App\Domain\Render\RendererHealthCheck;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -50,7 +51,22 @@ final class RenderFakes
 
     private static ?string $hyperframes = self::HYPERFRAMES;
 
+    private static ?string $remotion = self::REMOTION;
+
+    private static ?string $remotionBundle = self::REMOTION_BUNDLE;
+
     public const string HYPERFRAMES = '0.10.15';
+
+    public const string REMOTION = '4.0.400';
+
+    /** sha256 of the fake Remotion bundle answered by `/health` (`remotion_bundle`). */
+    public const string REMOTION_BUNDLE = 'b1d2c3e4f5a60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+    /** The Remotion version as it enters the scene hash ({@see RendererHealthCheck::engineVersion()}). */
+    public const string REMOTION_BUILD = self::REMOTION.'+'.self::REMOTION_BUNDLE;
+
+    /** The Remotion version as stored in a final's `engine_version` and shown on the page. */
+    public const string REMOTION_LABEL = self::REMOTION.'+b1d2c3e4f5a6';
 
     /**
      * Copies the fixture templates into a temporary folder and points `services.renderer.templates_path` to it, so a
@@ -190,9 +206,17 @@ final class RenderFakes
      * @param  (Closure(Request): mixed)|null  $renders
      * @param  (Closure(Request): mixed)|null  $assemblies
      * @param  string|null  $hyperframes  version answered by `/health` (null: none)
+     * @param  string|null  $remotion  Remotion version answered by `/health` (null: an image without it)
+     * @param  string|null  $remotionBundle  `remotion_bundle` answered by `/health` (null: the bundle is missing)
      */
-    public static function fakeService(?Closure $renders = null, ?Closure $assemblies = null, bool $healthy = true, ?string $hyperframes = self::HYPERFRAMES): void
-    {
+    public static function fakeService(
+        ?Closure $renders = null,
+        ?Closure $assemblies = null,
+        bool $healthy = true,
+        ?string $hyperframes = self::HYPERFRAMES,
+        ?string $remotion = self::REMOTION,
+        ?string $remotionBundle = self::REMOTION_BUNDLE,
+    ): void {
         self::$renders = $renders ?? static fn (Request $request): mixed => $request->method() === 'POST'
             ? Http::response(self::status((string) $request['id'], 'queued'), 202)
             : Http::response(self::status(basename($request->url()), 'running'));
@@ -201,6 +225,8 @@ final class RenderFakes
             : Http::response(self::status(basename($request->url()), 'running'));
         self::$healthy = $healthy;
         self::$hyperframes = $hyperframes;
+        self::$remotion = $remotion;
+        self::$remotionBundle = $remotionBundle;
 
         $factory = Http::getFacadeRoot();
         if (self::$faked?->get() === $factory) {
@@ -210,10 +236,19 @@ final class RenderFakes
         self::$faked = WeakReference::create($factory);
 
         Http::fake([
-            self::URL.'/health' => static fn (): mixed => Http::response(
-                ['ok' => self::$healthy && self::$hyperframes !== null, 'hyperframes' => self::$hyperframes, 'ffmpeg' => self::$healthy ? '8.0.1' : null, 'chromium' => '140'],
-                self::$healthy && self::$hyperframes !== null ? 200 : 503,
-            ),
+            self::URL.'/health' => static function (): mixed {
+                // As the service (T16a): `ok` only when every tool and the Remotion bundle are there, 503 otherwise.
+                $ok = self::$healthy && self::$hyperframes !== null && self::$remotion !== null && self::$remotionBundle !== null;
+
+                return Http::response([
+                    'ok' => $ok,
+                    'hyperframes' => self::$hyperframes,
+                    'ffmpeg' => self::$healthy ? '8.0.1' : null,
+                    'chromium' => '140',
+                    'remotion' => self::$remotion,
+                    'remotion_bundle' => self::$remotionBundle,
+                ], $ok ? 200 : 503);
+            },
             self::URL.'/renders*' => static fn (Request $request): mixed => (self::$renders)($request),
             self::URL.'/assemblies*' => static fn (Request $request): mixed => (self::$assemblies)($request),
         ]);

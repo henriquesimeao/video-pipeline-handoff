@@ -156,7 +156,7 @@ describe('«Renderizar» (start)', function (): void {
             ->and($video->refresh()->status)->toBe(VideoStatus::Producing);
     });
 
-    it('is refused while a step is not done, for Remotion, for a running render and when the renderer is down', function (): void {
+    it('is refused while a step is not done, for a running render and when the renderer is down', function (): void {
         $video = RenderFakes::readyVideo();
         PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Visual)->where('scene_key', 's005')
             ->update(['status' => PipelineStepStatus::Failed->value]);
@@ -165,7 +165,6 @@ describe('«Renderizar» (start)', function (): void {
         $video->forceFill(['renderer' => Renderer::Remotion])->save();
 
         expect(renders()->blockers($video))->toBe([
-            'Remotion chega na T16: por enquanto só o HyperFrames renderiza. Troque o renderizador do canal ou o «renderer» do roteiro.',
             'Ainda há etapas por concluir: visuais (1 de 3), legendas (1 de 1).',
         ]);
 
@@ -198,9 +197,9 @@ describe('«Renderizar» (start)', function (): void {
     it('throws RenderBlocked and changes nothing when blocked', function (): void {
         Bus::fake();
         $video = RenderFakes::readyVideo();
-        $video->forceFill(['renderer' => Renderer::Remotion])->save();
+        $video->forceFill(['status' => VideoStatus::Approved])->save();
 
-        expect(fn () => renders()->start($video))->toThrow(RenderBlocked::class, 'Remotion chega na T16');
+        expect(fn () => renders()->start($video))->toThrow(RenderBlocked::class, RenderProduction::APPROVED_BLOCKER);
         expect(renders()->renderSteps($video))->toBe([]);
         Bus::assertNothingDispatched();
     });

@@ -22,4 +22,15 @@ enum Renderer: string
             self::Remotion => 'Remotion',
         };
     }
+
+    /**
+     * The other engine: the one a side-by-side comparison renders with (decision 102).
+     */
+    public function other(): self
+    {
+        return match ($this) {
+            self::HyperFrames => self::Remotion,
+            self::Remotion => self::HyperFrames,
+        };
+    }
 }

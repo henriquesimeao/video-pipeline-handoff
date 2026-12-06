@@ -21,7 +21,8 @@ use Illuminate\Queue\InteractsWithQueue;
 use Throwable;
 
 /**
- * Render of one scene (its `render` step), on queue `render` (supervisor `supervisor-render`, 1 process). The work is
+ * Render of one scene (its `render` or `render_compare` step), on queue `render` (supervisor `supervisor-render`, 1
+ * process). The work is
  * done by {@see SceneRenderRunner}: each run submits the scene or reads its status once, then the job releases itself
  * for the next poll ({@see RenderSteps::pollSeconds()}) — it never blocks while the service renders, so one worker
  * serves every scene and video.
@@ -81,7 +82,7 @@ final class RenderScene implements ShouldBeUnique, ShouldQueue
             $video = Video::query()->find($step->video_id);
 
             if ($video !== null && $step->status === PipelineStepStatus::Done) {
-                $production->completeIfReady($video);
+                $production->completeIfReady($video, $step->step);
             }
         } catch (LockTimeoutException) {
             // The completion lock stayed busy: the next run finds the step done and tries the completion again.

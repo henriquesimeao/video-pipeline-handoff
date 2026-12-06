@@ -4,8 +4,11 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
+use App\Enums\Renderer as RendererName;
+use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Carbon\CarbonImmutable;
@@ -14,8 +17,10 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The `render` steps of a video (decision 92): one per scene (`scene_key` = scene id) and one without scene for the
- * assembly. Steps are never deleted and recreated (assets point to them): «Renderizar de novo» resets them.
+ * The render steps of a video (decisions 92, 102): one per scene (`scene_key` = scene id) and one without scene for the
+ * assembly, as `render` (the official render, with the video's engine) or `render_compare` (the comparison, with the
+ * other engine, {@see engineFor()}). Steps are never deleted and recreated (assets point to them): «Renderizar de
+ * novo» resets them.
  *
  * While a step's job polls the render service, the submitted job (id, output, frames, `submitted_at`…) is kept in the
  * cache ({@see stateKey()}) and its last progress too ({@see progressKey()}); a lost entry only makes the next poll
@@ -30,6 +35,9 @@ use Illuminate\Support\Facades\DB;
  */
 final class RenderSteps
 {
+    /** Step names of a render: the official one and the comparison with the other engine (decision 102). */
+    public const array NAMES = [PipelineStepName::Render, PipelineStepName::RenderCompare];
+
     public const int DEFAULT_POLL_SECONDS = 10;
 
     public const int DEFAULT_MAX_WAIT_SECONDS = 7_200;
@@ -158,15 +166,16 @@ final class RenderSteps
     }
 
     /**
-     * The video's scene render steps (any order).
+     * The video's scene render steps (any order) of the official render (`render`) or of the comparison
+     * (`render_compare`).
      *
      * @return list<PipelineStep>
      */
-    public static function sceneSteps(Video $video): array
+    public static function sceneSteps(Video $video, PipelineStepName $name = PipelineStepName::Render): array
     {
         return PipelineStep::query()
             ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Render)
+            ->where('step', $name)
             ->whereNotNull('scene_key')
             ->orderBy('created_at')
             ->orderBy('id')
@@ -175,17 +184,122 @@ final class RenderSteps
     }
 
     /**
-     * The video's assembly step (`render` without scene), if it was created.
+     * The video's assembly step (`render` or `render_compare` without scene), if it was created.
      */
-    public static function assemblyStep(Video $video): ?PipelineStep
+    public static function assemblyStep(Video $video, PipelineStepName $name = PipelineStepName::Render): ?PipelineStep
     {
         return PipelineStep::query()
             ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Render)
+            ->where('step', $name)
             ->whereNull('scene_key')
             ->orderBy('created_at')
             ->orderBy('id')
             ->first();
+    }
+
+    /**
+     * Whether the step is a render step: the official render or the comparison (decision 102).
+     */
+    public static function isRenderStep(PipelineStep $step): bool
+    {
+        return in_array($step->step, self::NAMES, true);
+    }
+
+    /**
+     * Engine a render step renders with: the video's renderer for `render`, the other one for `render_compare`.
+     */
+    public static function engineFor(PipelineStep $step, Video $video): RendererName
+    {
+        return $step->step === PipelineStepName::RenderCompare ? $video->renderer->other() : $video->renderer;
+    }
+
+    /**
+     * Engine of a submitted job's state (`engine`); HyperFrames for states written before T16.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    public static function stateEngine(array $state): RendererName
+    {
+        $engine = $state['engine'] ?? null;
+
+        return is_string($engine) ? (RendererName::tryFrom($engine) ?? RendererName::HyperFrames) : RendererName::HyperFrames;
+    }
+
+    /**
+     * The polling state of a run of the step, when it was submitted with the engine the step expects now (T16c M1).
+     * A state of another engine (the video's renderer changed while the job ran) is dropped: the caller plans the
+     * scene again with the expected engine, and the job of the other engine is never stored as this step's.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function stateFor(PipelineStep $step, RendererName $expected): ?array
+    {
+        $state = self::state($step);
+
+        if ($state !== null && self::stateEngine($state) !== $expected) {
+            self::forgetState($step);
+            self::forgetLast($step);
+
+            return null;
+        }
+
+        return $state;
+    }
+
+    public static function engineKey(PipelineStep|string $step): string
+    {
+        return 'render-engine:'.self::id($step);
+    }
+
+    /**
+     * Remembers the engine the step's current run uses (shown on the video page, T16c L3).
+     */
+    public static function rememberEngine(PipelineStep $step, RendererName $engine): void
+    {
+        Cache::put(self::engineKey($step), $engine->value, self::jobLifetimeSeconds());
+    }
+
+    /**
+     * The engine the step last ran with: the remembered one, else the engine of the render asset it produced; null
+     * when it never ran.
+     */
+    public static function lastEngine(PipelineStep $step): ?RendererName
+    {
+        $remembered = self::rememberedEngine($step);
+        if ($remembered !== null) {
+            return $remembered;
+        }
+
+        $asset = Asset::query()
+            ->where('pipeline_step_id', $step->getKey())
+            ->where('type', AssetType::Render)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->first();
+
+        return $asset === null ? null : RenderAssets::engine($asset);
+    }
+
+    /**
+     * The engine remembered for the step's last run ({@see rememberEngine()}), without looking at its assets.
+     */
+    public static function rememberedEngine(PipelineStep $step): ?RendererName
+    {
+        $engine = Cache::get(self::engineKey($step));
+
+        return is_string($engine) ? RendererName::tryFrom($engine) : null;
+    }
+
+    /**
+     * Seconds between two times (never negative); null when one is missing.
+     */
+    public static function secondsBetween(?DateTimeInterface $from, ?DateTimeInterface $to): ?float
+    {
+        if ($from === null || $to === null) {
+            return null;
+        }
+
+        return round(max(0.0, ((float) $to->format('U.u')) - ((float) $from->format('U.u'))), 3);
     }
 
     /**
@@ -290,11 +404,12 @@ final class RenderSteps
     }
 
     /**
-     * Assembly id of a video: one per attempt of its assembly step.
+     * Assembly id of a video: one per attempt of its assembly step (`final-…` for the official render, `compare-…` for
+     * the comparison: the service ids are idempotent, the two must never meet).
      */
-    public static function assemblyId(Video $video, int $attempts): string
+    public static function assemblyId(Video $video, int $attempts, PipelineStepName $name = PipelineStepName::Render): string
     {
-        return 'final-'.$video->getKey().'-'.max(1, $attempts);
+        return ($name === PipelineStepName::RenderCompare ? 'compare-' : 'final-').$video->getKey().'-'.max(1, $attempts);
     }
 
     private static function id(PipelineStep|string $step): string
