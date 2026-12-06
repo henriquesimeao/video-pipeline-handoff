@@ -13,7 +13,8 @@ use Carbon\CarbonImmutable;
  * delivered file (`integrated` LUFS, `true_peak` dBTP, `lra` LU), the loudnorm normalisation type (`linear`/`dynamic`,
  * when the service reports it), `warnings` (`{code, message}`: e.g. `loudness_off_target`; the job is still done) and
  * the video stream (`codec`, `profile`, `width`, `height`, `fps`, `gop`). On `failed`, `errorCode` is the service's
- * code (`frame_mismatch`, `interrupted`, …) or null. `startedAt` is when the service started running the job.
+ * code (`frame_mismatch`, `interrupted`, …) or null. `startedAt` is when the service started running the job and
+ * `finishedAt` when it finished (when the service sends it).
  */
 final readonly class AssemblyStatus
 {
@@ -43,6 +44,7 @@ final readonly class AssemblyStatus
         public ?int $narrationMs = null,
         public ?int $paddedMs = null,
         public ?int $trimmedMs = null,
+        public ?CarbonImmutable $finishedAt = null,
     ) {}
 
     /**
@@ -88,6 +90,7 @@ final readonly class AssemblyStatus
             narrationMs: $int('narration_ms'),
             paddedMs: $int('padded_ms'),
             trimmedMs: $int('trimmed_ms'),
+            finishedAt: RenderStatus::time($data['finished_at'] ?? null),
         );
     }
 

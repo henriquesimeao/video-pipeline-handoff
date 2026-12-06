@@ -17,7 +17,7 @@ class AppServiceProvider extends ServiceProvider
      */
     public array $bindings = [
         PriceUsage::class => LedgerPriceUsage::class,
-        // HyperFrames first (decision 70); Remotion videos are refused before rendering until T16.
+        // The default adapter (decision 70); the render jobs pick the adapter per engine with RendererFactory.
         Renderer::class => HyperFramesRenderer::class,
     ];
 

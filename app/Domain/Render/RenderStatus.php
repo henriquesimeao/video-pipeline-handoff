@@ -12,7 +12,8 @@ use Throwable;
  * the `local` disk; `durationMs` is the MP4's duration (ffprobe) once done. `created` is true only for the answer
  * to a submit that queued a new job (HTTP 202); a submit of a known id (HTTP 200) and every status read give false.
  * `errorCode` is the service's machine code of a failure (`interrupted`, …; null for other failures) and
- * `startedAt` the time the service started running the job (null while it is queued).
+ * `startedAt` the time the service started running the job (null while it is queued); `finishedAt` the time it
+ * finished (null until then, or when the service does not send it).
  */
 final readonly class RenderStatus
 {
@@ -41,6 +42,7 @@ final readonly class RenderStatus
         public bool $created = false,
         public ?string $errorCode = null,
         public ?CarbonImmutable $startedAt = null,
+        public ?CarbonImmutable $finishedAt = null,
     ) {}
 
     /**
@@ -70,6 +72,7 @@ final readonly class RenderStatus
             created: $created,
             errorCode: self::code($data['error_code'] ?? null),
             startedAt: self::time($data['started_at'] ?? null),
+            finishedAt: self::time($data['finished_at'] ?? null),
         );
     }
 

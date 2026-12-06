@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use App\Enums\Renderer as RendererName;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
@@ -29,10 +30,15 @@ use Throwable;
  *
  * HyperFrames reads the root `data-duration` from the static HTML (T14a README), so it is written into the copied
  * `index.html`: the template must have exactly one `data-duration="…"` attribute, else {@see ScenePlanException}.
+ *
+ * A Remotion scene (decision 102, T16a §3) gets the same folder with only `media/…` (same copies and checksums): its
+ * compositions are bundled in the renderer image ({@see writeMediaFolder()}).
  */
 final readonly class SceneCompositionWriter
 {
     public const string DISK = 'local';
+
+    public const string MEDIA = 'media';
 
     private const string DURATION_PATTERN = '/\bdata-duration="[^"]*"/';
 
@@ -73,11 +79,57 @@ final readonly class SceneCompositionWriter
             fps: $scene->fps,
             frames: $scene->frames(),
             variables: $scene->variables,
+            template: $scene->template,
         );
 
-        $this->writeFolder($scene->template, $composition->compositionDir, $scene->media, $scene->durationSeconds(), "scene {$scene->sceneId}");
+        if ($scene->engine === RendererName::Remotion) {
+            $this->writeMediaFolder($composition->compositionDir, $scene->media, "scene {$scene->sceneId}");
+        } else {
+            $this->writeFolder($scene->template, $composition->compositionDir, $scene->media, $scene->durationSeconds(), "scene {$scene->sceneId}");
+        }
 
         return $composition;
+    }
+
+    /**
+     * The composition folder of a Remotion scene (T16a §3): only `media/…` (the compositions are bundled in the
+     * renderer image). Content-addressed and built like {@see writeFolder()}; `media/` always exists in it (empty for
+     * a scene without image or logo), and is what marks it complete.
+     *
+     * @param  array<string, array{disk: string, path: string, checksum?: string}>  $media
+     *
+     * @throws RuntimeException when a file cannot be read or written
+     */
+    public function writeMediaFolder(string $final, array $media, string $label): void
+    {
+        $disk = self::disk();
+
+        if (self::isMediaReady($disk, $final)) {
+            return;
+        }
+
+        $temporary = $final.'.tmp-'.Str::lower((string) Str::ulid());
+
+        try {
+            if (! $disk->makeDirectory($temporary.'/'.self::MEDIA)) {
+                throw new RuntimeException("Cannot create the composition of {$label}.");
+            }
+            $this->copyMedia($disk, $media, $label, $temporary);
+
+            if (! self::isMediaReady($disk, $final)) {
+                if ($disk->exists($final)) {
+                    $disk->deleteDirectory($final);
+                }
+
+                if (! @rename($disk->path($temporary), $disk->path($final)) && ! self::isMediaReady($disk, $final)) {
+                    throw new RuntimeException("Cannot move the composition of {$label} into place.");
+                }
+            }
+        } finally {
+            if ($disk->exists($temporary)) {
+                $disk->deleteDirectory($temporary);
+            }
+        }
     }
 
     /**
@@ -207,6 +259,16 @@ final readonly class SceneCompositionWriter
     private static function isReady(Filesystem $disk, string $directory): bool
     {
         return $disk->exists($directory.'/index.html');
+    }
+
+    /**
+     * Whether a Remotion composition folder is in place.
+     *
+     * @phpstan-impure
+     */
+    private static function isMediaReady(Filesystem $disk, string $directory): bool
+    {
+        return is_dir($disk->path($directory.'/'.self::MEDIA));
     }
 
     private static function put(Filesystem $disk, string $path, string $contents): void

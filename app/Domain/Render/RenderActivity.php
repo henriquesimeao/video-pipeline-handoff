@@ -16,8 +16,9 @@ use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Support\Facades\Cache;
 
 /**
- * Whether a video's render is under way (T14f H1): a `render` step `pending` or `running` whose job is queued (holds
- * its unique lock). A step whose job is gone is stuck, not in progress («Renderizar» or «Retomar» recover it).
+ * Whether a video's render is under way (T14f H1): a `render` or `render_compare` step `pending` or `running` whose job
+ * is queued (holds its unique lock). A step whose job is gone is stuck, not in progress («Renderizar» or «Retomar»
+ * recover it).
  *
  * While a render is under way, «Refazer áudio», «Refazer imagem», «Refazer trilha» and their «Tentar de novo» are
  * refused ({@see assertIdle()}): the scenes rendered so far would not match the new inputs. No dependencies, so the
@@ -29,7 +30,7 @@ final readonly class RenderActivity
     {
         $steps = PipelineStep::query()
             ->where('video_id', $video instanceof Video ? $video->getKey() : $video)
-            ->where('step', PipelineStepName::Render)
+            ->whereIn('step', array_map(static fn (PipelineStepName $name): string => $name->value, RenderSteps::NAMES))
             ->whereIn('status', [PipelineStepStatus::Pending->value, PipelineStepStatus::Running->value])
             ->get(['id', 'video_id', 'step', 'scene_key', 'status']);
 

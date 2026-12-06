@@ -13,6 +13,7 @@ use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Jobs\Render\AssembleVideo;
 use App\Jobs\Render\RenderScene;
+use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Illuminate\Bus\UniqueLock;
@@ -24,23 +25,30 @@ use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
- * The render of a video, as driven from the panel (decisions 86, 90–92):
+ * The render of a video, as driven from the panel (decisions 86, 90–92, 102):
  *
  * - «Renderizar» ({@see start()}): allowed when every `audio`, `visual`, `music` (when the video has one) and
  *   `captions` step is `done`, no render of the video is running, the video is not approved or published, the
- *   renderer answers `/health` (cached, {@see RendererHealthCheck}) and the video is a HyperFrames long video
- *   ({@see blockers()}). Creates (or resets: steps are never deleted) one `render` step per scene and one for the
- *   assembly, the video back to `producing`, then queues a {@see RenderScene} per scene. Scenes whose input hash
- *   already has a render file are reused by their job (no render); «Renderizar de novo» therefore renders only what
- *   changed, then the assembly;
- * - {@see completeIfReady()}: when every scene step is `done` (under a lock per video), queues {@see AssembleVideo}
- *   once;
- * - while a render is under way ({@see isInProgress()}), the audio, image and music of the video cannot be redone
- *   ({@see RenderActivity::assertIdle()});
+ *   renderer answers `/health` (cached, {@see RendererHealthCheck}) with the version of the video's engine
+ *   (`videos.renderer`: HyperFrames or Remotion) and the video is a long video ({@see blockers()}). Creates (or
+ *   resets: steps are never deleted) one `render` step per scene and one for the assembly, the video back to
+ *   `producing`, then queues a {@see RenderScene} per scene. Scenes whose input hash already has a render file are
+ *   reused by their job (no render); «Renderizar de novo» therefore renders only what changed, then the assembly;
+ * - «Renderizar também com {outro motor}» ({@see startComparison()}, decision 102): the same rules for the other
+ *   engine, plus an official final that is up to date. Creates or resets the `render_compare` steps, which run the same
+ *   jobs with the other engine and end in a comparison final ({@see RenderAssets::KIND_COMPARISON}). It never changes
+ *   the video status, the official final or {@see Video::canUpload()};
+ * - «Tornar oficial» ({@see makeOfficial()}): the comparison engine becomes `videos.renderer` and the two finals swap
+ *   their kind, in one transaction; a `producing` video whose new final is up to date goes to `review`. Refused while
+ *   a render or comparison step is not final, or when the comparison is out of date ({@see officialBlockers()});
+ * - {@see completeIfReady()}: when every scene step of a render (official or comparison) is `done` (under a lock per
+ *   video), queues its {@see AssembleVideo} once;
+ * - while a render is under way ({@see isInProgress()}, official or comparison), the audio, image and music of the
+ *   video cannot be redone ({@see RenderActivity::assertIdle()});
  * - {@see finalIsStale()}: the final video no longer matches the current scenes or narration (an input changed after
  *   the render). The page says so and {@see Video::canUpload()} is false; the status is not changed;
- * - queue failures as in T14d: render steps no job will pick up are part of {@see stuckSteps()} and «Retomar» queues
- *   them again ({@see requeueStuck()}); steps the queue refused at «Renderizar» are `failed` with
+ * - queue failures as in T14d: render steps (both names) no job will pick up are part of {@see stuckSteps()} and
+ *   «Retomar» queues them again ({@see requeueStuck()}); steps the queue refused at the start are `failed` with
  *   {@see VideoProduction::QUEUE_UNAVAILABLE}.
  */
 final readonly class RenderProduction
@@ -54,6 +62,12 @@ final readonly class RenderProduction
     public const int LOCK_WAIT_SECONDS = 10;
 
     public const string APPROVED_BLOCKER = 'Vídeo já aprovado: o render não pode mais ser refeito.';
+
+    public const string STALE_COMPARISON_BLOCKER = 'O vídeo final está desatualizado: use «Renderizar de novo» antes de comparar.';
+
+    public const string UNFINISHED_RENDER_BLOCKER = 'Termine ou refaça o render antes de trocar o renderizador.';
+
+    public const string STALE_COMPARISON = 'Comparação desatualizada: o vídeo de comparação não corresponde mais às cenas ou à narração atuais; use «Renderizar também com…» de novo.';
 
     /** Steps that must be done before rendering (music only when the video has a `music` step). */
     private const array REQUIRED_STEPS = [
@@ -83,21 +97,26 @@ final readonly class RenderProduction
     }
 
     /**
-     * Why «Renderizar» is not possible now (pt_BR); empty when it is. The renderer's health is read last (cached),
-     * only when nothing else blocks.
+     * The engine a comparison renders with: the one the video does not use (decision 102).
+     */
+    public static function comparisonEngine(Video $video): RendererName
+    {
+        return $video->renderer->other();
+    }
+
+    /**
+     * Why rendering with the engine (null = the video's) is not possible now (pt_BR); empty when it is. The
+     * renderer's health is read last (cached), only when nothing else blocks.
      *
      * @return list<string>
      */
-    public function blockers(Video $video): array
+    public function blockers(Video $video, ?RendererName $engine = null): array
     {
+        $engine ??= $video->renderer;
         $reasons = [];
 
         if (in_array($video->status, [VideoStatus::Approved, VideoStatus::Published], true)) {
             $reasons[] = self::APPROVED_BLOCKER;
-        }
-
-        if ($video->renderer === RendererName::Remotion) {
-            $reasons[] = 'Remotion chega na T16: por enquanto só o HyperFrames renderiza. Troque o renderizador do canal ou o «renderer» do roteiro.';
         }
 
         if ($video->short_key !== null || $video->kind === VideoKind::Short) {
@@ -118,14 +137,31 @@ final readonly class RenderProduction
         }
 
         if ($reasons === []) {
-            $health = $this->health();
+            $problem = $this->healthCheck->engineProblem($engine);
 
-            if ($health['ok'] !== true || $health['hyperframes'] === null) {
-                $reasons[] = sprintf(
-                    'O renderer não está disponível (%s): suba o serviço com «docker compose up -d renderer».',
-                    $health['problem'] ?? 'sem versão do HyperFrames',
-                );
+            if ($problem !== null) {
+                $reasons[] = $problem;
             }
+        }
+
+        return $reasons;
+    }
+
+    /**
+     * Why «Renderizar também com {outro motor}» is not possible now (pt_BR); empty when it is: the rules of
+     * {@see blockers()} for the other engine, plus an official final that exists and is up to date (a fair comparison
+     * renders the same inputs).
+     *
+     * @return list<string>
+     */
+    public function comparisonBlockers(Video $video): array
+    {
+        $reasons = $this->blockers($video, self::comparisonEngine($video));
+
+        if ($this->assets->final($video) === null) {
+            $reasons[] = sprintf('Renderize o vídeo com o %s antes de comparar.', $video->renderer->label());
+        } elseif ($reasons === [] && $this->finalIsStale($video)) {
+            $reasons[] = self::STALE_COMPARISON_BLOCKER;
         }
 
         return $reasons;
@@ -134,7 +170,7 @@ final readonly class RenderProduction
     /**
      * The renderer's `/health`, cached ({@see RendererHealthCheck}).
      *
-     * @return array{ok: bool, problem: string|null, hyperframes: string|null}
+     * @return array{ok: bool, reachable: bool, problem: string|null, hyperframes: string|null, ffmpeg: string|null, chromium: string|null, remotion: string|null, remotion_bundle: string|null}
      */
     public function health(): array
     {
@@ -142,13 +178,13 @@ final readonly class RenderProduction
     }
 
     /**
-     * Numbers of the «Renderizar» confirmation.
+     * Numbers of the «Renderizar» (or comparison) confirmation for the engine (null = the video's).
      *
      * @throws ScenePlanException
      */
-    public function plan(Video $video): RenderPlan
+    public function plan(Video $video, ?RendererName $engine = null): RenderPlan
     {
-        $scenes = $this->planner->plan($video);
+        $scenes = $this->planner->plan($video, null, $engine);
         $reused = [];
 
         foreach ($scenes as $scene) {
@@ -175,7 +211,7 @@ final readonly class RenderProduction
     }
 
     /**
-     * «Renderizar» / «Renderizar de novo». Serialised per video (double click → refused).
+     * «Renderizar» / «Renderizar de novo» with the video's engine. Serialised per video (double click → refused).
      *
      * @return int number of scene jobs queued
      *
@@ -183,6 +219,35 @@ final readonly class RenderProduction
      * @throws RenderDispatchFailed when the queue refused the jobs after the steps were reset
      */
     public function start(Video $video): int
+    {
+        return $this->launch($video, PipelineStepName::Render);
+    }
+
+    /**
+     * «Renderizar também com {outro motor}» (decision 102): the `render_compare` steps, with the other engine. The
+     * video status is not changed.
+     *
+     * @return int number of scene jobs queued
+     *
+     * @throws RenderBlocked when {@see comparisonBlockers()} is not empty or the scenes cannot be planned
+     * @throws RenderDispatchFailed when the queue refused the jobs after the steps were reset
+     */
+    public function startComparison(Video $video): int
+    {
+        return $this->launch($video, PipelineStepName::RenderCompare);
+    }
+
+    /**
+     * «Tornar oficial» (decision 102): `videos.renderer` becomes the comparison's engine and the two finals swap their
+     * kind (the comparison becomes the final, the final the comparison), in one transaction. The rules of the final
+     * apply to the new one at once ({@see finalIsStale()}, {@see Video::canUpload()}); a `producing` video whose new final
+     * is up to date goes to `review` (T16c L4), any other status is kept.
+     *
+     * @return RendererName the new engine of the video
+     *
+     * @throws RenderBlocked when {@see officialBlockers()} is not empty, or another start/swap of the video holds the lock
+     */
+    public function makeOfficial(Video $video): RendererName
     {
         $lock = Cache::lock(self::startLockKey((string) $video->getKey()), self::LOCK_SECONDS);
 
@@ -192,54 +257,106 @@ final readonly class RenderProduction
 
         try {
             $video->refresh();
-            $blockers = $this->blockers($video);
+            $blockers = $this->officialBlockers($video);
             if ($blockers !== []) {
                 throw new RenderBlocked($blockers);
             }
 
-            try {
-                $plan = $this->plan($video);
-            } catch (ScenePlanException $exception) {
-                throw new RenderBlocked([$exception->getMessage()]);
-            }
+            return DB::transaction(function () use ($video): RendererName {
+                $final = $this->assets->final($video);
+                $comparison = $this->assets->comparison($video);
 
-            $steps = DB::transaction(function () use ($video, $plan): array {
-                $steps = [];
-                foreach ($plan->scenes as $scene) {
-                    $steps[] = $this->reset($video, $scene->sceneId);
-                }
-                $this->reset($video, null);
-
-                $video->refresh();
-                if ($video->status !== VideoStatus::Producing) {
-                    $video->forceFill(['status' => VideoStatus::Producing])->save();
+                if ($final === null || $comparison === null) {
+                    throw new RenderBlocked(['Não há vídeo de comparação para tornar oficial.']);
                 }
 
-                return $steps;
+                $engine = RenderAssets::engine($comparison);
+                $this->assets->swapFinals($final, $comparison);
+                $video->forceFill(['renderer' => $engine])->save();
+
+                // T16c L4: a video left `producing` by a failed «Renderizar de novo» gets its up-to-date final now.
+                if ($video->status === VideoStatus::Producing && ! $this->finalIsStale($video, $comparison->refresh())) {
+                    $video->forceFill(['status' => VideoStatus::Review])->save();
+                }
+
+                return $engine;
             });
-
-            return $this->dispatchScenes($video, $steps);
         } finally {
             $lock->release();
         }
     }
 
     /**
-     * When every scene render step of the video is `done`: queues the assembly once (under a lock per video; a job
-     * already queued for it is never queued twice).
+     * Why «Tornar oficial» is not possible now (pt_BR); empty when it is: the video is approved, there is no
+     * comparison, a render or comparison step is not final (T16c M1: `pending`, `running`, or failed because the queue
+     * refused it — a step that could still run with the old engine), or the comparison is out of date (T16c L2).
+     *
+     * @return list<string>
+     */
+    public function officialBlockers(Video $video): array
+    {
+        $reasons = [];
+
+        if (in_array($video->status, [VideoStatus::Approved, VideoStatus::Published], true)) {
+            $reasons[] = 'Vídeo já aprovado: o renderizador oficial não pode mais mudar.';
+        }
+
+        $comparison = $this->assets->comparison($video);
+        if ($comparison === null || $this->assets->final($video) === null) {
+            $reasons[] = 'Não há vídeo de comparação para tornar oficial.';
+        }
+
+        if ($this->hasUnfinishedRenderSteps($video)) {
+            $reasons[] = self::UNFINISHED_RENDER_BLOCKER;
+        } elseif ($reasons === [] && $comparison !== null && $this->finalIsStale($video, $comparison)) {
+            $reasons[] = self::STALE_COMPARISON;
+        }
+
+        return $reasons;
+    }
+
+    /**
+     * Whether a `render` or `render_compare` step of the video is not final: `pending`, `running`, or failed with
+     * {@see VideoProduction::QUEUE_UNAVAILABLE} («Retomar» would queue it again).
+     */
+    public function hasUnfinishedRenderSteps(Video $video): bool
+    {
+        foreach ($this->renderSteps($video) as $step) {
+            if (in_array($step->status, [PipelineStepStatus::Pending, PipelineStepStatus::Running], true) || VideoProduction::isQueueUnavailable($step)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the video's comparison final no longer matches its inputs ({@see finalIsStale()} for that asset);
+     * false without a comparison.
+     */
+    public function comparisonIsStale(Video $video): bool
+    {
+        $comparison = $this->assets->comparison($video);
+
+        return $comparison !== null && $this->finalIsStale($video, $comparison);
+    }
+
+    /**
+     * When every scene step of the render (`render` or `render_compare`) is `done`: queues its assembly once (under a
+     * lock per video; a job already queued for it is never queued twice).
      *
      * @return bool whether the assembly was queued by this call
      *
      * @throws LockTimeoutException when another completion of the video holds the lock for too long
      */
-    public function completeIfReady(Video $video): bool
+    public function completeIfReady(Video $video, PipelineStepName $name = PipelineStepName::Render): bool
     {
         return Cache::lock(self::completionLockKey((string) $video->getKey()), self::LOCK_SECONDS)->block(
             self::LOCK_WAIT_SECONDS,
-            function () use ($video): bool {
-                $assembly = RenderSteps::assemblyStep($video);
+            function () use ($video, $name): bool {
+                $assembly = RenderSteps::assemblyStep($video, $name);
 
-                if ($assembly === null || $assembly->status !== PipelineStepStatus::Pending || ! $this->scenesDone($video)) {
+                if ($assembly === null || $assembly->status !== PipelineStepStatus::Pending || ! $this->scenesDone($video, $name)) {
                     return false;
                 }
 
@@ -257,15 +374,16 @@ final readonly class RenderProduction
     }
 
     /**
-     * Whether the video's final render no longer matches its inputs (T14f H1): a scene's input hash differs from the
-     * one it was assembled with (`meta.scene_hashes`), a scene cannot be planned any more, or the narration file
-     * changed (`meta.narration_sha256` vs the narration asset's checksum). False when there is no final video. A
-     * final without those facts (rendered before they were stored) counts as stale. When the renderer is down, the
-     * HyperFrames version the final was rendered with is used for the comparison.
+     * Whether a final render of the video no longer matches its inputs (T14f H1): a scene's input hash, planned for the
+     * final's engine (`meta.engine`), differs from the one it was assembled with (`meta.scene_hashes`), a scene cannot
+     * be planned any more, or the narration file changed (`meta.narration_sha256` vs the narration asset's checksum).
+     * `$final` is the official final by default; any final works (the comparison, T16c L2). False when there is no
+     * final video. A final without those facts (rendered before they were stored) counts as stale. When the renderer
+     * is down, the engine version the final was rendered with (`meta.engine_build`) is used for the comparison.
      */
-    public function finalIsStale(Video $video): bool
+    public function finalIsStale(Video $video, ?Asset $final = null): bool
     {
-        $final = $this->assets->final($video);
+        $final ??= $this->assets->final($video);
 
         if ($final === null) {
             return false;
@@ -279,10 +397,12 @@ final readonly class RenderProduction
             return true;
         }
 
-        $version = $this->healthCheck->hyperframesVersion() ?? (is_string($meta['hyperframes'] ?? null) ? $meta['hyperframes'] : null);
+        $engine = RenderAssets::engine($final);
+        $stored = $meta['engine_build'] ?? $meta['engine_version'] ?? ($engine === RendererName::HyperFrames ? ($meta['hyperframes'] ?? null) : null);
+        $version = $this->healthCheck->engineVersion($engine) ?? (is_string($stored) ? $stored : null);
 
         try {
-            $current = $this->planner->hashes($video, $version);
+            $current = $this->planner->hashes($video, $version, $engine);
         } catch (ScenePlanException) {
             return true;
         }
@@ -298,14 +418,18 @@ final readonly class RenderProduction
     }
 
     /**
-     * Render steps no job will pick up: failed with {@see VideoProduction::QUEUE_UNAVAILABLE}, a scene step
-     * `pending`/`running` whose job is gone, or the assembly `pending`/`running` without a job once every scene is done.
+     * Render steps (official and comparison) no job will pick up: failed with {@see VideoProduction::QUEUE_UNAVAILABLE},
+     * a scene step `pending`/`running` whose job is gone, or an assembly `pending`/`running` without a job once every
+     * scene of its render is done.
      *
      * @return list<PipelineStep>
      */
     public function stuckSteps(Video $video): array
     {
-        $scenesDone = $this->scenesDone($video);
+        $scenesDone = [];
+        foreach (RenderSteps::NAMES as $name) {
+            $scenesDone[$name->value] = $this->scenesDone($video, $name);
+        }
 
         return array_values(array_filter($this->renderSteps($video), function (PipelineStep $step) use ($scenesDone): bool {
             if (VideoProduction::isQueueUnavailable($step)) {
@@ -316,13 +440,13 @@ final readonly class RenderProduction
                 return false;
             }
 
-            return $step->scene_key !== null || $scenesDone;
+            return $step->scene_key !== null || $scenesDone[$step->step->value];
         }));
     }
 
     /**
      * «Retomar» for the render: steps failed with {@see VideoProduction::QUEUE_UNAVAILABLE} back to `pending`, then
-     * a job for every stuck scene step and, when every scene is done, the assembly.
+     * a job for every stuck scene step and, when every scene of its render is done, the assembly.
      *
      * @return int number of jobs queued
      */
@@ -340,12 +464,11 @@ final readonly class RenderProduction
         }
 
         $queued = 0;
-        $scenesDone = $this->scenesDone($video);
 
         foreach ($this->stuckSteps($video) as $step) {
             if ($step->scene_key !== null) {
                 $queued += $this->dispatchScenes($video, [$step]);
-            } elseif ($scenesDone && $this->dispatchAssembly($step)) {
+            } elseif ($this->scenesDone($video, $step->step) && $this->dispatchAssembly($step)) {
                 $queued++;
             }
         }
@@ -362,15 +485,17 @@ final readonly class RenderProduction
     }
 
     /**
-     * The video's render steps (scenes and assembly).
+     * The video's render steps (scenes and assembly) of one render, or of both when `$name` is null.
      *
      * @return list<PipelineStep>
      */
-    public function renderSteps(Video $video): array
+    public function renderSteps(Video $video, ?PipelineStepName $name = null): array
     {
+        $names = $name === null ? RenderSteps::NAMES : [$name];
+
         return PipelineStep::query()
             ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Render)
+            ->whereIn('step', array_map(static fn (PipelineStepName $step): string => $step->value, $names))
             ->orderBy('created_at')
             ->orderBy('id')
             ->get()
@@ -407,22 +532,73 @@ final readonly class RenderProduction
         return $missing;
     }
 
-    private function scenesDone(Video $video): bool
+    /**
+     * Starts the render of one kind: the steps of `$name` (created or reset), with its engine.
+     *
+     * @throws RenderBlocked
+     * @throws RenderDispatchFailed
+     */
+    private function launch(Video $video, PipelineStepName $name): int
     {
-        $scenes = RenderSteps::sceneSteps($video);
+        $lock = Cache::lock(self::startLockKey((string) $video->getKey()), self::LOCK_SECONDS);
+
+        if (! $lock->get()) {
+            throw RenderBlocked::alreadyStarting();
+        }
+
+        try {
+            $video->refresh();
+            $comparison = $name === PipelineStepName::RenderCompare;
+            $blockers = $comparison ? $this->comparisonBlockers($video) : $this->blockers($video);
+            if ($blockers !== []) {
+                throw new RenderBlocked($blockers);
+            }
+
+            try {
+                $plan = $this->plan($video, $comparison ? self::comparisonEngine($video) : null);
+            } catch (ScenePlanException $exception) {
+                throw new RenderBlocked([$exception->getMessage()]);
+            }
+
+            $steps = DB::transaction(function () use ($video, $plan, $name, $comparison): array {
+                $steps = [];
+                foreach ($plan->scenes as $scene) {
+                    $steps[] = $this->reset($video, $scene->sceneId, $name);
+                }
+                $this->reset($video, null, $name);
+
+                if (! $comparison) {
+                    $video->refresh();
+                    if ($video->status !== VideoStatus::Producing) {
+                        $video->forceFill(['status' => VideoStatus::Producing])->save();
+                    }
+                }
+
+                return $steps;
+            });
+
+            return $this->dispatchScenes($video, $steps);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    private function scenesDone(Video $video, PipelineStepName $name): bool
+    {
+        $scenes = RenderSteps::sceneSteps($video, $name);
 
         return $scenes !== [] && array_filter($scenes, static fn (PipelineStep $step): bool => $step->status !== PipelineStepStatus::Done) === [];
     }
 
     /**
-     * The video's render step of a scene (or the assembly, `$sceneKey` null), created or reset to `pending`. The
+     * The video's step of `$name` of a scene (or the assembly, `$sceneKey` null), created or reset to `pending`. The
      * step's last submitted job is kept: its next run attaches to it when the service still renders the same inputs.
      */
-    private function reset(Video $video, ?string $sceneKey): PipelineStep
+    private function reset(Video $video, ?string $sceneKey, PipelineStepName $name): PipelineStep
     {
         $step = PipelineStep::query()
             ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Render)
+            ->where('step', $name)
             ->where('scene_key', $sceneKey)
             ->orderBy('created_at')
             ->orderBy('id')
@@ -431,7 +607,7 @@ final readonly class RenderProduction
         if ($step === null) {
             return PipelineStep::query()->create([
                 'video_id' => $video->getKey(),
-                'step' => PipelineStepName::Render,
+                'step' => $name,
                 'scene_key' => $sceneKey,
                 'status' => PipelineStepStatus::Pending,
                 'attempts' => 0,

@@ -63,6 +63,7 @@ final class StepsRelationManager extends RelationManager
         PipelineStepName::Seo,
         PipelineStepName::Thumbnail,
         PipelineStepName::Render,
+        PipelineStepName::RenderCompare,
     ];
 
     /** Asset type shown for each step type (the thumbnail step shows its art). */

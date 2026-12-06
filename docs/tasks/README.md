@@ -80,10 +80,10 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T14f | concluída e integrada: cauda de 1 s após a última palavra, ids de render por etapa, prazo contado do início no serviço, final desatualizado bloqueia upload, planejamento O(N) |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
 | T15 | concluída, revisada e integrada (com T15b); 2053 testes na main; thumbnail com 1 arte × 3 layouts, sem thumbnail nos Shorts (decisão 101) |
-| T16a | Remotion como 2º motor no renderer (decisão 102) — em execução no worktree t16a |
-| T16b | adaptador Remotion + comparação lado a lado no painel — em execução no worktree t16b |
+| T16a | Remotion 4.0.548 como 2º motor no renderer (decisão 102) — implementada (366 testes node), revisada: 1 alta (/health derrubava o HyperFrames), 4 médias → T16d |
+| T16d | correções da revisão da T16a — em execução no worktree t16a |
+| T16b | concluída, revisada e integrada (com T16c); 2112 testes na main; Remotion bloqueado no painel até integrar a T16a (renderer) |
 | T17 | concluída, revisada e integrada (com T17b); 1998 testes; Professor Cogwick importado com `pipeline:character-import` (6 imagens, 9 expressões, pronto) |
-| T16 | a especificar |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
 - ~~(feitos na T14b/T14d)~~ «Produzir»: depois de `AudioProduction::start()`, chamar `VisualProduction::start()` e `MusicProduction::start()`; somar as

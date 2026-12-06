@@ -61,6 +61,7 @@ it('labels pipeline steps in pt_BR', function (PipelineStepName $step, string $v
     [PipelineStepName::Seo, 'seo', 'SEO'],
     [PipelineStepName::Music, 'music', 'Trilha musical'],
     [PipelineStepName::Render, 'render', 'Renderização'],
+    [PipelineStepName::RenderCompare, 'render_compare', 'Renderização (comparação)'],
     [PipelineStepName::Shorts, 'shorts', 'Shorts'],
     [PipelineStepName::Review, 'review', 'Revisão'],
     [PipelineStepName::Upload, 'upload', 'Upload'],
@@ -98,7 +99,7 @@ it('has exactly the enum values of the data model', function (string $enum, arra
     'video kind' => [VideoKind::class, ['long', 'short']],
     'video status' => [VideoStatus::class, ['draft', 'producing', 'review', 'approved', 'published', 'failed', 'paused_budget']],
     'pipeline step' => [PipelineStepName::class, [
-        'import', 'audio', 'alignment', 'lipsync', 'visual', 'captions', 'thumbnail', 'seo', 'music', 'render', 'shorts', 'review', 'upload',
+        'import', 'audio', 'alignment', 'lipsync', 'visual', 'captions', 'thumbnail', 'seo', 'music', 'render', 'render_compare', 'shorts', 'review', 'upload',
     ]],
     'pipeline step status' => [PipelineStepStatus::class, ['pending', 'running', 'done', 'failed', 'paused']],
     'asset type' => [AssetType::class, ['audio', 'alignment', 'lipsync', 'visual', 'caption', 'thumbnail', 'music', 'render']],
