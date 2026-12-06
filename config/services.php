@@ -67,6 +67,17 @@ return [
         'timeout' => 120,
     ],
 
+    /*
+     * Claude (Anthropic) for the custom animation pilot (decision 110), through the official SDK. The key lives only
+     * in .env and is never logged. `timeout` is the whole HTTP call in seconds (the answer is streamed; a page of
+     * ~24 000 output tokens takes minutes).
+     */
+    'anthropic' => [
+        'key' => env('ANTHROPIC_API_KEY'),
+        'base_url' => 'https://api.anthropic.com',
+        'timeout' => 900,
+    ],
+
     'slack' => [
         'notifications' => [
             'bot_user_oauth_token' => env('SLACK_BOT_USER_OAUTH_TOKEN'),

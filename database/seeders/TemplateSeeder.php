@@ -8,8 +8,8 @@ use App\Models\Template;
 use Illuminate\Database\Seeder;
 
 /**
- * Global templates needed to import the contract example (decision 27) and the `lottie` template (decision 107).
- * Runs in every environment.
+ * Global templates needed to import the contract example (decision 27), the `lottie` template (decision 107) and the
+ * `generated_animation` template of the animation pilot (decision 110). Runs in every environment.
  *
  * Idempotent: creates a template only when no global with that key exists (soft-deleted ones included),
  * and never overwrites a schema edited in the panel.
@@ -63,6 +63,18 @@ final class TemplateSeeder extends Seeder
                 'required' => ['animation'],
                 'properties' => [
                     'animation' => ['type' => 'string', 'pattern' => '^[a-z0-9_]+$', 'maxLength' => 64],
+                    'layout' => ['enum' => ['full', 'right'], 'default' => 'full'],
+                ],
+            ],
+            // Decision 110: a scene drawn by a HyperFrames page that Claude writes from the brief (pilot only for now:
+            // `pipeline:animation-pilot`; planning a video with it is refused until the pipeline step exists).
+            'generated_animation' => [
+                '$schema' => self::JSON_SCHEMA_DIALECT,
+                'type' => 'object',
+                'additionalProperties' => false,
+                'required' => ['brief'],
+                'properties' => [
+                    'brief' => ['type' => 'string', 'minLength' => 20, 'maxLength' => 1500],
                     'layout' => ['enum' => ['full', 'right'], 'default' => 'full'],
                 ],
             ],

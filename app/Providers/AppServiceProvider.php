@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace App\Providers;
 
+use App\Domain\Animations\Claude\AnthropicClient;
+use App\Domain\Animations\Claude\SdkAnthropicClient;
 use App\Domain\Costs\LedgerPriceUsage;
 use App\Domain\Costs\PriceUsage;
 use App\Domain\Render\HyperFramesRenderer;
@@ -19,6 +21,8 @@ class AppServiceProvider extends ServiceProvider
         PriceUsage::class => LedgerPriceUsage::class,
         // The default adapter (decision 70); the render jobs pick the adapter per engine with RendererFactory.
         Renderer::class => HyperFramesRenderer::class,
+        // Claude for the animation pilot (decision 110); tests bind a fake.
+        AnthropicClient::class => SdkAnthropicClient::class,
     ];
 
     /**

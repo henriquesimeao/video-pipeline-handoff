@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use App\Domain\Animations\Pilot\GeneratedPage;
 use App\Domain\Audio\AudioScript;
 use App\Domain\Audio\SceneAudioAssets;
 use App\Domain\Audio\ScriptScenes;
@@ -47,6 +48,8 @@ use Throwable;
  *   any other key gets its scalar `params` as variables, except the names of the common variables;
  * - `template` with the key `lottie` (decision 107, HyperFrames only) → `animation` (the library animation as
  *   `media/animation.json|lottie`), `animation_frames`, `animation_fps`, `loopable` and `layout` (`full`, or `right`);
+ * - `template` with the key `generated_animation` (decision 110) → refused for now: those pages are written only by
+ *   `pipeline:animation-pilot` ({@see ScenePlanException::generatedAnimationPilotOnly()});
  * - `character` → with a bank clip (`visual` asset with `meta.kind` `clip`, decision 104) `character_clip` with `clip`
  *   (`media/clip.<ext>`), `clip_frames` and `clip_fps`; with an image drawn from the character's references
  *   `image_motion` (as `ai_image`); without a `visual` asset (no character, a `sprites` one, a hidden one)
@@ -567,6 +570,11 @@ final readonly class ScenePlanner
 
         if ($key === Animation::TEMPLATE_KEY) {
             return $this->lottie($context, $sceneId, $params);
+        }
+
+        // Decision 110: written by the pilot only until the pipeline step exists (whatever the engine).
+        if ($key === GeneratedPage::TEMPLATE_KEY) {
+            throw ScenePlanException::generatedAnimationPilotOnly();
         }
 
         $this->assertTemplate($context, $key);

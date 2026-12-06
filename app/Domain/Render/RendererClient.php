@@ -171,6 +171,25 @@ final class RendererClient
     }
 
     /**
+     * `POST /lint` (T23b): the shape checks of a `generated_animation` composition and `hyperframes lint`, run
+     * synchronously by the service on a staged copy (the folder is not changed). `$compositionDir` is relative to the
+     * `local` disk. A page that breaks a shape rule may come back as 200 with `ok` false or as a 422
+     * `invalid_composition` ({@see RendererInvalidRequest}, the message names the rule); every slot taken is a 503
+     * `busy` with `Retry-After` ({@see RendererServerError}).
+     *
+     * @throws InvalidArgumentException when the path is not relative (nothing is sent)
+     * @throws RendererException
+     */
+    public function lint(string $compositionDir): LintResult
+    {
+        RenderRequest::assertRelative($compositionDir, 'compositionDir');
+
+        $body = ['composition_dir' => $compositionDir];
+
+        return LintResult::fromApi($this->send(fn (PendingRequest $http): Response => $http->timeout($this->snapshotTimeoutSeconds)->post('/lint', $body))->json());
+    }
+
+    /**
      * @param  callable(PendingRequest): Response  $call
      * @param  list<int>  $alsoAccept  unsuccessful statuses returned to the caller instead of thrown
      *

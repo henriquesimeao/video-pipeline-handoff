@@ -38,7 +38,7 @@ it('seeds templates and prices but no user or demo data outside local, and is id
         'voices' => 0,
         'characters' => 0,
         'channels' => 0,
-        'templates' => 3,
+        'templates' => 4,
         'provider_prices' => 13,
     ])->and(domainRowCounts())->toBe($afterFirstRun);
 });
@@ -97,7 +97,25 @@ it('does not overwrite or duplicate global templates changed in the panel', func
 
     expect(Template::query()->where('key', 'timeline')->sole()->params_schema)->toBe(['type' => 'object'])
         ->and(Template::query()->where('key', 'labeled_diagram')->exists())->toBeFalse()
-        ->and(Template::withTrashed()->count())->toBe(3);
+        ->and(Template::withTrashed()->count())->toBe(4);
+});
+
+it('seeds the global generated_animation template of the animation pilot (decision 110)', function (): void {
+    $this->seed(TemplateSeeder::class);
+    $this->seed(TemplateSeeder::class);
+
+    $template = Template::query()->whereNull('channel_id')->where('key', 'generated_animation')->sole();
+
+    expect($template->params_schema)->toBeJsonEquivalentTo([
+        '$schema' => 'https://json-schema.org/draft/2020-12/schema',
+        'type' => 'object',
+        'additionalProperties' => false,
+        'required' => ['brief'],
+        'properties' => [
+            'brief' => ['type' => 'string', 'minLength' => 20, 'maxLength' => 1500],
+            'layout' => ['enum' => ['full', 'right'], 'default' => 'full'],
+        ],
+    ]);
 });
 
 it('seeds the reference prices valid from 2026-12-05 and the Omni prices from 2026-12-06', function (): void {
@@ -154,7 +172,7 @@ it('seeds the demo channel of the contract example in local, once', function ():
         'voices' => 1,
         'characters' => 1,
         'channels' => 1,
-        'templates' => 3,
+        'templates' => 4,
         'provider_prices' => 13,
     ])->and(domainRowCounts())->toBe($afterFirstRun)
         ->and($channel->getKey())->toBe($example['channel_id'])

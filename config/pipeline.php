@@ -192,4 +192,39 @@ return [
         'omni_estimated_tokens_per_reference_image' => 1120,
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Custom animation pilot (Claude)
+    |--------------------------------------------------------------------------
+    |
+    | `pipeline:animation-pilot` (decision 110): Claude writes the HyperFrames
+    | page of one scene (`generated_animation`). model / effort: the Messages
+    | API model id and `output_config.effort`; max_tokens: output cap of one
+    | call; max_attempts: calls per run (the first + corrections).
+    | estimated_output_tokens and chars_per_token feed the estimate shown
+    | before each call (input ≈ characters / chars_per_token); the ledger
+    | records the real usage at the `anthropic` prices `<model>-input` and
+    | `<model>-output` (per 1M tokens). render_wait_seconds: longest wait for
+    | the MP4 of one attempt once the service runs it; queue_wait_seconds:
+    | longest wait while it is still queued in the service (not counted in
+    | render_wait_seconds); both polled every render_poll_seconds.
+    | snapshot_fractions: where the 3 stills are taken (share of the scene).
+    | output_path: where the run's files are copied (gitignored `/spikes/`).
+    |
+    */
+
+    'animation' => [
+        'model' => 'claude-opus-5-5',
+        'effort' => 'high',
+        'max_tokens' => 32_000,
+        'max_attempts' => 3,
+        'estimated_output_tokens' => 24_000,
+        'chars_per_token' => 3.5,
+        'render_wait_seconds' => 900,
+        'queue_wait_seconds' => 3600,
+        'render_poll_seconds' => 3,
+        'snapshot_fractions' => [0.1, 0.5, 0.9],
+        'output_path' => base_path('spikes/generated'),
+    ],
+
 ];

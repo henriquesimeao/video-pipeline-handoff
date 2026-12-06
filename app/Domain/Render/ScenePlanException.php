@@ -99,6 +99,15 @@ final class ScenePlanException extends RuntimeException
     }
 
     /**
+     * A `generated_animation` scene (decision 110): the page is written by `pipeline:animation-pilot` for now; the
+     * pipeline step that writes it for a video (etapa 2) does not exist yet, so such a video cannot be rendered.
+     */
+    public static function generatedAnimationPilotOnly(): self
+    {
+        return new self('Cenas «generated_animation» ainda são só do piloto (`pipeline:animation-pilot`)');
+    }
+
+    /**
      * The animation the `lottie` scene names is gone (deleted after the import) or its file is missing.
      */
     public static function missingAnimation(string $sceneId, string $key): self
