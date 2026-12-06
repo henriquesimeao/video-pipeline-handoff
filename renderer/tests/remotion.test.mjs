@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
-import { cp, mkdir, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { cp, mkdir, readdir, readFile, realpath, stat, symlink, writeFile } from 'node:fs/promises';
 import { request as httpRequest } from 'node:http';
 import path from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { DURATION_TOLERANCE_S, parseRemotionRequest, parseRenderRequest, remotionArgs, remotionCompositionId, remotionFfmpegArgs, remotionJob } from '../lib/args.mjs';
+import { killJobProcesses, readCmdline } from '../lib/procfs.mjs';
 import { RenderQueue } from '../lib/queue.mjs';
-import { remotionProgressFromLine } from '../lib/remotion.mjs';
-import { serveMedia } from '../bin/remotion-render.mjs';
-import { bundleContentHash } from '../remotion/bundle-hash.mjs';
-import { FAKE_BUNDLE_SHA, makeMediaRoot, readCalls, startService, statusFile, waitFor } from './support/helpers.mjs';
+import { BROWSER_MARKER as LIB_BROWSER_MARKER, browserPidFromLine, outputProblem, parseOutputProbe, remotionProgressFromLine } from '../lib/remotion.mjs';
+import { BROWSER_MARKER, mediaFolder, serveMedia } from '../bin/remotion-render.mjs';
+import { bundleContentHash, sourceHash } from '../remotion/bundle-hash.mjs';
+import { FAKE_BUNDLE_SHA, isAlive, makeMediaRoot, readCalls, startService, statusFile, testConfig, waitFor } from './support/helpers.mjs';
 
 const base = { id: 'scene-1', engine: 'remotion', template: 'timeline', composition_dir: 'renders/v/scenes/s001/h/composition', output: 'renders/v/scenes/s001/h/scene.mp4', frames: 127 };
 
@@ -121,6 +123,40 @@ describe('remotion requests', () => {
       assert.equal(remotionProgressFromLine(line), null, line);
     }
   });
+
+  it('reads the browser pid line of the child (same marker on both sides), nothing else', () => {
+    assert.equal(LIB_BROWSER_MARKER, BROWSER_MARKER);
+    assert.equal(browserPidFromLine('@remotion-browser {"pid":4242}'), 4242);
+    for (const line of ['@remotion-browser {"pid":1}', '@remotion-browser {"pid":-5}', '@remotion-browser {"pid":"12"}', '@remotion-browser {bad', 'x @remotion-browser {"pid":4242}', '']) {
+      assert.equal(browserPidFromLine(line), null, line);
+    }
+  });
+
+  it('checks the output: H.264, 1920x1080, the request fps, yuv420p, no audio, exact frames (L1)', () => {
+    const answer = (video = {}, audio = false) => JSON.stringify({
+      streams: [{ codec_type: 'video', codec_name: 'h264', width: 1920, height: 1080, r_frame_rate: '30/1', pix_fmt: 'yuv420p', nb_frames: '127', ...video }, ...(audio ? [{ codec_type: 'audio' }] : [])],
+      format: { format_name: 'mov,mp4,m4a,3gp,3g2,mj2', duration: '4.233333' },
+    });
+    const request = { fps: 30, frames: 127 };
+    assert.equal(outputProblem(parseOutputProbe(answer()), request), null);
+    assert.equal(parseOutputProbe(answer()).durationS, 4.233333);
+    const cases = [
+      [answer({ codec_name: 'vp9' }), 'invalid_output', /not an H\.264 video \(vp9\)/],
+      [answer({ width: 1080, height: 1920 }), 'invalid_output', /1080x1920; 1920x1080 expected/],
+      [answer({ r_frame_rate: '30000/1001' }), 'invalid_output', /30000\/1001 fps; 30 expected/],
+      [answer({ pix_fmt: 'yuvj420p' }), 'invalid_output', /yuvj420p; yuv420p expected/],
+      [answer({}, true), 'invalid_output', /1 audio stream/],
+      [answer({ nb_frames: '126' }), 'frame_mismatch', /126 frames written; 127 requested/],
+      ['{"streams":[{"codec_type":"audio"}]}', 'invalid_output', /no readable video stream/],
+      ['not json', 'invalid_output', /no readable video stream/],
+    ];
+    for (const [stdout, code, message] of cases) {
+      const problem = outputProblem(parseOutputProbe(stdout), request);
+      assert.equal(problem?.code, code, stdout);
+      assert.match(problem.message, message);
+    }
+    assert.equal(outputProblem(parseOutputProbe(answer({ r_frame_rate: '25/1', nb_frames: '100' })), { fps: 25, frames: 100 }), null);
+  });
 });
 
 describe('remotion renders over HTTP', () => {
@@ -154,7 +190,7 @@ describe('remotion renders over HTTP', () => {
 
   afterEach(async () => {
     await api.close();
-    for (const name of ['FAKE_CALLS_FILE', 'FAKE_HF_MODE', 'FAKE_HF_SLEEP_MS', 'FAKE_REMOTION_FRAME_DELTA']) {
+    for (const name of ['FAKE_CALLS_FILE', 'FAKE_HF_MODE', 'FAKE_HF_SLEEP_MS', 'FAKE_REMOTION_FRAME_DELTA', 'FAKE_REMOTION_BROWSER', 'FAKE_BROWSER_PID_FILE', 'FAKE_REMOTION_PROBE']) {
       delete process.env[name];
     }
   });
@@ -177,19 +213,21 @@ describe('remotion renders over HTTP', () => {
 
     const calls = await readCalls(callsFile);
     const child = calls.find((call) => call.tool === 'remotion' && call.args[0] === 'render');
-    const jobFile = path.join(media.mediaRoot, 'renders', '.service', 'rm-ok', 'remotion-job.json');
+    const workDir = path.join(media.mediaRoot, 'renders', '.service', 'rm-ok', 'work');
+    const jobFile = path.join(workDir, 'remotion-job.json');
     assert.deepEqual(child.args, ['render', `--job=${jobFile}`]);
     assert.ok(!child.args.join(' ').includes('1854'), 'variables never go on the command line');
-    const { job } = calls.find((call) => call.tool === 'remotion-job');
+    const { job, tmpdir } = calls.find((call) => call.tool === 'remotion-job');
+    assert.equal(tmpdir, workDir, 'the child runs with TMPDIR = the job work folder');
     assert.equal(job.serve_url, media.remotionBundleDir);
     assert.equal(job.composition, 'timeline');
     assert.equal(job.composition_dir, path.join(media.mediaRoot, 'rscenes', 's1'));
-    assert.equal(job.output, path.join(media.mediaRoot, 'renders', '.service', 'rm-ok', 'work', 'output.mp4'));
+    assert.equal(job.output, path.join(workDir, 'output.mp4'));
     assert.deepEqual([job.fps, job.frames, job.video_bitrate, job.concurrency], [30, 120, '20M', 1]);
     assert.equal(job.browser_executable, process.execPath, 'the image headless shell (PRODUCER_HEADLESS_SHELL_PATH; the fake chromium here)');
     assert.equal(calls.some((call) => call.tool === 'hyperframes' && call.args[0] === 'render'), false, 'HyperFrames is not used');
-    await assert.rejects(stat(jobFile), 'the job file is removed');
-    await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'rm-ok', 'work')), 'the work folder is removed');
+    await assert.rejects(stat(workDir), 'the work folder (job file and the temporary files) is removed');
+    await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'rm-ok', 'remotion-job.json')));
     assert.equal(JSON.parse(await readFile(statusFile(media, 'rm-ok'), 'utf8')).engine, 'remotion');
   });
 
@@ -281,19 +319,125 @@ describe('remotion renders over HTTP', () => {
     assert.equal(failed.error_code, 'path_escape');
   });
 
-  it('answers 503 engine_unavailable when the image has no bundle', async () => {
+  it('without a bundle: /health stays 200 ok (HyperFrames healthy), remotion_ok false with the reason; submit 503 engine_unavailable', async () => {
     await api.close();
     api = await startService(media, { remotionBundleDir: path.join(media.base, 'no-bundle') });
     const health = await api.request('GET', '/health', { token: null });
-    assert.equal(health.status, 503);
+    assert.equal(health.status, 200);
+    assert.equal(health.body.ok, true);
+    assert.equal(health.body.remotion_ok, false);
+    assert.match(health.body.remotion_problem, /no Remotion bundle \(index\.html\) in .*no-bundle/);
     assert.equal(health.body.remotion_bundle, null);
     assert.equal(health.body.remotion, '4.0.548');
     const response = await api.request('POST', '/renders', { body: body('rm-nobundle') });
     assert.equal(response.status, 503);
     assert.equal(response.body.error.code, 'engine_unavailable');
+    assert.match(response.body.error.message, /no Remotion bundle/);
     const hyperframes = await api.request('POST', '/renders', { body: { id: 'hf-nobundle', composition_dir: 'compositions/smoke', output: 'renders/hf-nobundle/v.mp4' } });
     assert.equal(hyperframes.status, 202, 'HyperFrames renders still run');
   });
+
+  it('with a Remotion child that cannot even report its version: /health 200 ok, remotion null, remotion_ok false', async () => {
+    await api.close();
+    api = await startService(media, { commands: { ...testConfig(media).commands, remotion: ['/nonexistent/remotion-render'] } });
+    const health = await api.request('GET', '/health', { token: null });
+    assert.equal(health.status, 200);
+    assert.deepEqual(
+      [health.body.ok, health.body.hyperframes, health.body.remotion, health.body.remotion_bundle, health.body.remotion_ok],
+      [true, '0.10.15', null, FAKE_BUNDLE_SHA, false],
+    );
+    assert.match(health.body.remotion_problem, /did not report a version/);
+    assert.equal((await api.request('POST', '/renders', { body: body('rm-noversion') })).status, 503);
+  });
+
+  it('remotion_bundle_stale: false when bundle.json source_sha256 = the mounted sources, true otherwise (logged), null without it', async () => {
+    const copy = path.join(media.base, `bundle-stale-${Date.now()}`);
+    await cp(media.remotionBundleDir, copy, { recursive: true });
+    const warnings = [];
+    const staleOf = async (manifest) => {
+      await writeFile(path.join(copy, 'bundle.json'), JSON.stringify(manifest));
+      await api.close();
+      api = await startService(media, { remotionBundleDir: copy });
+      api.service.remotion.logger = { warn: (message) => warnings.push(message) };
+      return (await api.request('GET', '/health', { token: null })).body;
+    };
+    const fresh = await staleOf({ remotion: '4.0.548', source_sha256: await sourceHash() });
+    assert.deepEqual([fresh.remotion_bundle_stale, fresh.remotion_ok, fresh.ok], [false, true, true]);
+    const stale = await staleOf({ remotion: '4.0.548', source_sha256: '0'.repeat(64) });
+    assert.deepEqual([stale.remotion_bundle_stale, stale.remotion_ok, stale.ok], [true, true, true], 'stale is a warning, not an outage');
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /rebuild the image/);
+    assert.equal((await staleOf({ remotion: '4.0.548' })).remotion_bundle_stale, null);
+  });
+
+  for (const [mode, label] of [['report', 'reported by the child'], ['silent', 'found by its command line']]) {
+    for (const outcome of ['ok', 'fail']) {
+      it(`kills the detached browser (${label}) after a render that ends ${outcome}; no work folder left`, async () => {
+        const pidFile = path.join(media.base, `browser-${mode}-${outcome}.pid`);
+        process.env.FAKE_REMOTION_BROWSER = mode;
+        process.env.FAKE_BROWSER_PID_FILE = pidFile;
+        process.env.FAKE_HF_MODE = outcome;
+        const id = `rm-browser-${mode}-${outcome}`;
+        await api.request('POST', '/renders', { body: body(id) });
+        const status = await finished(id);
+        assert.equal(status.status, outcome === 'ok' ? 'done' : 'failed', JSON.stringify(status));
+        assert.ok(!status.log_tail.some((line) => line.includes('@remotion-browser')), 'the pid line is not a log line');
+        const pid = Number(await readFile(pidFile, 'utf8'));
+        await waitFor(async () => !(await isAlive(pid)), 3000);
+        await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', id, 'work')));
+      });
+    }
+  }
+
+  it('a timed-out render: the child group and the detached browser are killed, status failed, no work folder', async () => {
+    await api.close();
+    api = await startService(media, { renderTimeoutMs: 1500 });
+    const pidFile = path.join(media.base, 'browser-timeout.pid');
+    Object.assign(process.env, { FAKE_REMOTION_BROWSER: 'report', FAKE_BROWSER_PID_FILE: pidFile, FAKE_HF_MODE: 'slow' });
+    await api.request('POST', '/renders', { body: body('rm-timeout') });
+    const failed = await finished('rm-timeout');
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error, /timed out/);
+    const pid = Number(await readFile(pidFile, 'utf8'));
+    await waitFor(async () => !(await isAlive(pid)), 3000);
+    await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'rm-timeout', 'work')));
+  });
+
+  it('a shutdown during a render: interrupted, the detached browser killed, no work folder', async () => {
+    const pidFile = path.join(media.base, 'browser-shutdown.pid');
+    Object.assign(process.env, { FAKE_REMOTION_BROWSER: 'silent', FAKE_BROWSER_PID_FILE: pidFile, FAKE_HF_MODE: 'slow' });
+    await api.request('POST', '/renders', { body: body('rm-shutdown') });
+    await waitFor(async () => (await api.request('GET', '/renders/rm-shutdown')).body.status === 'running');
+    await waitFor(async () => (await readFile(pidFile, 'utf8').catch(() => '')) !== '');
+    await api.close();
+    const stopped = JSON.parse(await readFile(statusFile(media, 'rm-shutdown'), 'utf8'));
+    assert.deepEqual([stopped.status, stopped.error_code], ['failed', 'interrupted']);
+    const pid = Number(await readFile(pidFile, 'utf8'));
+    await waitFor(async () => !(await isAlive(pid)), 3000);
+    await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'rm-shutdown', 'work')));
+    process.env.FAKE_HF_MODE = 'ok';
+    api = await startService(media);
+  });
+
+  const badOutputs = [
+    [{ r_frame_rate: '25/1' }, /runs at 25\/1 fps; 30 expected/],
+    [{ width: 1280, height: 720 }, /1280x720; 1920x1080 expected/],
+    [{ pix_fmt: 'yuv444p' }, /pixel format is yuv444p; yuv420p expected/],
+    [{ audio: true }, /1 audio stream\(s\); none expected/],
+    [{ codec_name: 'hevc' }, /not an H\.264 video \(hevc\)/],
+  ];
+  for (const [probe, message] of badOutputs) {
+    it(`fails with invalid_output when ffprobe says ${JSON.stringify(probe)}, and leaves no output`, async () => {
+      process.env.FAKE_REMOTION_PROBE = JSON.stringify(probe);
+      const id = `rm-probe-${Object.keys(probe).join('-').replace(/_/g, '-')}`;
+      await api.request('POST', '/renders', { body: body(id) });
+      const failed = await finished(id);
+      assert.equal(failed.status, 'failed');
+      assert.equal(failed.error_code, 'invalid_output');
+      assert.match(failed.error, message);
+      await assert.rejects(stat(path.join(media.mediaRoot, 'renders', id, 'scene.mp4')));
+    });
+  }
 
   it('reports the bundle hash in /health', async () => {
     const health = await api.request('GET', '/health', { token: null });
@@ -357,6 +501,47 @@ describe('RenderQueue engines', () => {
       assert.deepEqual([status.status, status.error_code, status.engine], ['failed', 'interrupted', 'remotion']);
       await assert.rejects(stat(path.join(serviceDir, 'rm-1', 'work')));
     } finally {
+      await media.cleanup();
+    }
+  });
+
+  it('recover() removes the job file, Chrome profile and temporary files of an interrupted Remotion job (and an old-style job file)', async () => {
+    const media = await makeMediaRoot();
+    try {
+      const serviceDir = path.join(media.mediaRoot, 'renders', '.service');
+      const work = path.join(serviceDir, 'rm-2', 'work');
+      await mkdir(path.join(work, 'puppeteer_dev_chrome_profile-abc', 'Default'), { recursive: true });
+      await mkdir(path.join(work, 'remotion-v4-0-548-assets-xyz'), { recursive: true });
+      await writeFile(path.join(work, 'remotion-job.json'), '{}');
+      await writeFile(path.join(work, 'output.mp4'), 'partial');
+      await writeFile(path.join(serviceDir, 'rm-2', 'remotion-job.json'), '{}');
+      await writeFile(path.join(serviceDir, 'rm-2', 'status.json'), JSON.stringify({ id: 'rm-2', kind: 'render', engine: 'remotion', status: 'running' }));
+      const queue = new RenderQueue({ serviceDir, concurrency: 1, run: async () => ({}) });
+      assert.equal(await queue.recover(), 1);
+      assert.deepEqual(await readdir(path.join(serviceDir, 'rm-2')), ['status.json']);
+    } finally {
+      await media.cleanup();
+    }
+  });
+});
+
+describe('killJobProcesses', () => {
+  it('never kills a process whose command line does not name the work folder, even when its pid is reported', async () => {
+    const media = await makeMediaRoot();
+    const other = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', path.join(media.base, 'other', 'work-x')], { detached: true, stdio: 'ignore' });
+    try {
+      const marker = path.join(media.base, 'job', 'work');
+      const sibling = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', '--', `${marker}2/x`], { detached: true, stdio: 'ignore' });
+      const target = spawn(process.execPath, ['-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000)", '--', `--user-data-dir=${marker}/profile`], { detached: true, stdio: 'ignore' });
+      await waitFor(async () => (await readCmdline(target.pid))?.includes(marker) === true, 3000);
+      const killed = await killJobProcesses(marker, { reportedPids: [other.pid, sibling.pid, process.pid] });
+      assert.deepEqual(killed, [target.pid]);
+      assert.equal(await isAlive(target.pid), false);
+      assert.equal(await isAlive(other.pid), true, 'a reported pid that does not name the folder is left alone');
+      assert.equal(await isAlive(sibling.pid), true, '`<work>2/…` is another folder');
+      sibling.kill('SIGKILL');
+    } finally {
+      other.kill('SIGKILL');
       await media.cleanup();
     }
   });
@@ -427,6 +612,32 @@ describe('Remotion child media server', () => {
       assert.equal((await rawGet(url.port, `${url.pathname}/media/index.html`)).status, 404);
     } finally {
       await server.close();
+      await media.cleanup();
+    }
+  });
+
+  it('refuses media/ as a symlink (inside or outside the folder) or as a file, before serving anything (L2)', async () => {
+    const media = await makeMediaRoot();
+    try {
+      const scenes = path.join(media.mediaRoot, 'rscenes');
+      await mkdir(path.join(scenes, 'inside', 'real'), { recursive: true });
+      await symlink('real', path.join(scenes, 'inside', 'media'));
+      await mkdir(path.join(scenes, 'outside'), { recursive: true });
+      await symlink(media.base, path.join(scenes, 'outside', 'media'));
+      await mkdir(path.join(scenes, 'dangling'), { recursive: true });
+      await symlink('/nonexistent', path.join(scenes, 'dangling', 'media'));
+      await mkdir(path.join(scenes, 'file'), { recursive: true });
+      await writeFile(path.join(scenes, 'file', 'media'), 'not a folder');
+      for (const name of ['inside', 'outside', 'dangling']) {
+        await assert.rejects(serveMedia(path.join(scenes, name)), /media must not be a symlink/, name);
+      }
+      await assert.rejects(mediaFolder(path.join(scenes, 'file')), /media must be a folder/);
+      await mkdir(path.join(scenes, 'ok', 'media'), { recursive: true });
+      assert.equal(await mediaFolder(path.join(scenes, 'ok')), path.join(await realpath(scenes), 'ok', 'media'));
+      // The scene folder itself reached through a symlink: media resolves inside its real path, which is fine.
+      await symlink(path.join(scenes, 'ok'), path.join(scenes, 'ok-link'));
+      assert.equal(await mediaFolder(path.join(scenes, 'ok-link')), path.join(await realpath(scenes), 'ok', 'media'));
+    } finally {
       await media.cleanup();
     }
   });

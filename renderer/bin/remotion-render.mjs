@@ -12,18 +12,25 @@
  * 2. opens the image's chrome-headless-shell (`browser_executable`; never downloads a browser) and renders with
  *    `renderMedia()`: H.264, yuv420p, BT.709, no audio track, exactly `frames` frames, `video_bitrate`;
  * 3. prints `@remotion-progress {"progress":…}` lines (stdout) and exits 0, or prints the error (stderr) and
- *    exits 1. SIGTERM/SIGINT cancel the render and close the browser before exiting.
+ *    exits 1. SIGTERM/SIGINT cancel the render and close the browser before exiting. Right after the browser
+ *    starts it prints `@remotion-browser {"pid":…}`: Remotion launches Chrome `detached` (its own process group),
+ *    so the service kills that group itself after this process ends (lib/remotion.mjs). The service runs this
+ *    process with TMPDIR = the job's work folder, so Chrome's profile and Remotion's temporary files live there.
  *
  * Nothing goes to the network: the bundle is local, media come from 127.0.0.1, fonts are the image's, and the
  * Remotion licence usage event is not sent (no `licenseKey`; free licence, decision 70).
  */
 import { createReadStream } from 'node:fs';
-import { readFile, realpath, stat } from 'node:fs/promises';
+import { lstat, readFile, realpath, stat } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { remotionFfmpegArgs } from '../lib/args.mjs';
+import { detachedChildren } from '../lib/procfs.mjs';
+
+/** Line printed (stdout) with the pid of the browser `openBrowser()` started; lib/remotion.mjs reads it. */
+export const BROWSER_MARKER = '@remotion-browser ';
 
 const MODULES_DIR = process.env.REMOTION_MODULES_DIR || '/opt/renderer-modules';
 const require = createRequire(path.join(MODULES_DIR, 'package.json'));
@@ -48,13 +55,40 @@ function isInside(root, candidate) {
 }
 
 /**
- * Static server for one scene's `media/` folder. URLs are `<base>/media/<relative path>`; anything else, a `..`
- * segment, a dot file, a path that resolves outside the folder or a non-file is 404.
+ * Real path of `<compositionDir>/media`, or null when the scene has no `media/` folder (every request is then a
+ * 404 and a template that needs a file fails the render). Refused (throws): `media` as a symlink or anything other
+ * than a folder, and a `media` whose real path is not inside the real `compositionDir`. The service already
+ * refused folders that contain a symlink; this is the child's own check (T16d L2).
+ */
+export async function mediaFolder(compositionDir) {
+  const root = await realpath(compositionDir);
+  const candidate = path.join(compositionDir, 'media');
+  const info = await lstat(candidate).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+  if (info === null) {
+    return null;
+  }
+  if (info.isSymbolicLink()) {
+    throw new Error('composition_dir/media must not be a symlink');
+  }
+  if (!info.isDirectory()) {
+    throw new Error('composition_dir/media must be a folder');
+  }
+  const real = await realpath(candidate);
+  if (!isInside(root, real)) {
+    throw new Error('composition_dir/media must be inside composition_dir');
+  }
+
+  return real;
+}
+
+/**
+ * Static server for one scene's `media/` folder ({@link mediaFolder}). URLs are `<base>/media/<relative path>`;
+ * anything else, a `..` segment, a dot file, a path that resolves outside the folder or a non-file is 404.
  *
  * @returns {Promise<{base: string, close: () => Promise<void>}>}
  */
 export async function serveMedia(compositionDir) {
-  const mediaRoot = await realpath(path.join(compositionDir, 'media')).catch(() => null);
+  const mediaRoot = await mediaFolder(compositionDir);
   const prefix = `/${randomUUID()}/media/`;
   const server = createServer(async (req, res) => {
     const notFound = () => {
@@ -157,6 +191,11 @@ async function render(jobFile) {
       chromiumOptions: common.chromiumOptions,
       logLevel: common.logLevel,
     });
+    // Remotion starts Chrome in its own process group (`detached: true` in BrowserRunner.js), out of reach of
+    // the service's group kill: tell the service its pid, so it can kill it whatever happens to this process.
+    for (const pid of await detachedChildren()) {
+      process.stdout.write(`${BROWSER_MARKER}${JSON.stringify({ pid })}\n`);
+    }
     if (stopping) {
       throw new Error('cancelled');
     }

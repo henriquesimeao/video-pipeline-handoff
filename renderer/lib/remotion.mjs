@@ -1,19 +1,27 @@
-import { mkdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { remotionArgs, remotionJob } from './args.mjs';
-import { parseVideoProbe, probeVideoArgs } from './assembly.mjs';
+import { FILE_ONLY, parseVideoProbe } from './assembly.mjs';
 import { REMOTION_CHILD } from './config.mjs';
 import { HttpError } from './errors.mjs';
 import { MISSING_TOOL_CACHE_MS, ProcessFailed, describeFailure } from './hyperframes.mjs';
 import { SERVICE_DIR, assertNoSymlinks, assertNotSymlink } from './paths.mjs';
+import { killJobProcesses } from './procfs.mjs';
 import { runProcess } from './process.mjs';
 import { WORK_DIR } from './queue.mjs';
-import { bundleContentHash } from '../remotion/bundle-hash.mjs';
+import { BUNDLE_MANIFEST, RENDERER_ROOT, bundleContentHash, sourceHash } from '../remotion/bundle-hash.mjs';
 
 const PROBE_TIMEOUT_MS = 30_000;
 const VERSION_TIMEOUT_MS = 15_000;
 /** Marker of the progress lines printed by `bin/remotion-render.mjs`. */
 export const PROGRESS_MARKER = '@remotion-progress ';
+/** Marker of the line with the browser pid printed by `bin/remotion-render.mjs` (same value as there). */
+export const BROWSER_MARKER = '@remotion-browser ';
+/** Name of the job file the child reads, inside the job's work folder (removed with it; T16d L3). */
+export const JOB_FILE = 'remotion-job.json';
+/** Size of every Remotion composition (decision 67). */
+export const REMOTION_WIDTH = 1920;
+export const REMOTION_HEIGHT = 1080;
 
 /**
  * Progress (0–1) from a line of the Remotion child (`@remotion-progress {"progress":0.42,…}`), or null.
@@ -32,6 +40,81 @@ export function remotionProgressFromLine(line) {
   }
 }
 
+/** Browser pid from a `@remotion-browser {"pid":…}` line of the child, or null. */
+export function browserPidFromLine(line) {
+  if (!line.startsWith(BROWSER_MARKER)) {
+    return null;
+  }
+  try {
+    const pid = JSON.parse(line.slice(BROWSER_MARKER.length)).pid;
+    return Number.isInteger(pid) && pid > 1 ? pid : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * ffprobe of a Remotion output: every stream (to see an audio track) plus the container.
+ */
+export function probeOutputArgs(file) {
+  return [
+    ...FILE_ONLY, '-v', 'error',
+    '-show_entries', 'stream=codec_type,codec_name,profile,width,height,r_frame_rate,pix_fmt,nb_frames:format=format_name,duration',
+    '-of', 'json', file,
+  ];
+}
+
+/**
+ * Parsed {@link probeOutputArgs} answer: the first video stream (as {@link parseVideoProbe}) and the number of audio
+ * streams; null when it has no readable video stream.
+ */
+export function parseOutputProbe(stdout) {
+  let data;
+  try {
+    data = JSON.parse(stdout);
+  } catch {
+    return null;
+  }
+  const streams = Array.isArray(data?.streams) ? data.streams : [];
+  const video = streams.find((stream) => stream.codec_type === 'video');
+  const parsed = video ? parseVideoProbe(JSON.stringify({ streams: [video], format: data.format ?? {} })) : null;
+
+  return parsed && { ...parsed, audioStreams: streams.filter((stream) => stream.codec_type === 'audio').length };
+}
+
+/**
+ * What is wrong with a Remotion output for its request (T16d L1), or null when it is what the contract promises:
+ * H.264, 1920×1080, exactly `fps`, `yuv420p`, no audio stream, exactly `frames` frames.
+ *
+ * @returns {{code: string, message: string}|null}
+ */
+export function outputProblem(probe, request) {
+  const fail = (message, code = 'invalid_output') => ({ code, message: `remotion render: ${message}` });
+  if (!probe) {
+    return fail('the output has no readable video stream');
+  }
+  if (probe.codec !== 'h264') {
+    return fail(`the output is not an H.264 video (${probe.codec ?? 'unknown codec'})`);
+  }
+  if (probe.width !== REMOTION_WIDTH || probe.height !== REMOTION_HEIGHT) {
+    return fail(`the output is ${probe.width}x${probe.height}; ${REMOTION_WIDTH}x${REMOTION_HEIGHT} expected`);
+  }
+  if (probe.fps !== request.fps) {
+    return fail(`the output runs at ${probe.rate || 'an unknown rate'} fps; ${request.fps} expected`);
+  }
+  if (probe.pixFmt !== 'yuv420p') {
+    return fail(`the output pixel format is ${probe.pixFmt ?? 'unknown'}; yuv420p expected`);
+  }
+  if (probe.audioStreams > 0) {
+    return fail(`the output has ${probe.audioStreams} audio stream(s); none expected`);
+  }
+  if (probe.frames !== request.frames) {
+    return fail(`${probe.frames ?? 'an unknown number of'} frames written; ${request.frames} requested`, 'frame_mismatch');
+  }
+
+  return null;
+}
+
 /**
  * Remotion engine of `POST /renders` (decision 102). Same queue, ids, statuses, timeouts, cancellation and
  * restart handling as HyperFrames renders; only the work differs:
@@ -40,20 +123,28 @@ export function remotionProgressFromLine(line) {
  *   React compositions of the bundle built into the image (REMOTION_BUNDLE_DIR), never bundled at runtime;
  * - the render runs in a child process (`bin/remotion-render.mjs`, argument array, own process group, no
  *   RENDERER_TOKEN) that serves the folder's `media/` on 127.0.0.1 for the page and calls `renderMedia()`
- *   with the image's chrome-headless-shell; variables travel in a job file, never on the command line;
- * - the MP4 (H.264 yuv420p, no audio, exactly `frames` frames, checked with ffprobe) is written in the job's
- *   work folder and renamed over `output` only when it succeeded.
+ *   with the image's chrome-headless-shell; variables travel in a job file in the job's work folder, never on
+ *   the command line;
+ * - the child runs with TMPDIR (and TMP, TEMP) = the job's work folder, so Chrome's profile and Remotion's
+ *   temporary files are removed with that folder (also by `recover()` after a crash). Remotion starts Chrome
+ *   `detached` (its own process group), so the group kill of `runProcess` does not reach it: after the child ends,
+ *   however it ended, the browser group the child reported (`@remotion-browser`) is killed, then any process whose
+ *   command line still names the work folder (T16d M1/M4);
+ * - the MP4 (H.264 yuv420p 1920×1080, `fps`, no audio, exactly `frames` frames, checked with ffprobe) is written in
+ *   the work folder and renamed over `output` only when it passed the checks.
  */
 export class Remotion {
   /**
-   * @param {{paths: import('./paths.mjs').MediaPaths, config: ReturnType<typeof import('./config.mjs').loadConfig>, assertFreeSpace: () => Promise<void>, now?: () => number}} options
+   * @param {{paths: import('./paths.mjs').MediaPaths, config: ReturnType<typeof import('./config.mjs').loadConfig>, assertFreeSpace: () => Promise<void>, now?: () => number, sourcesRoot?: string, logger?: {warn: (...args: unknown[]) => void}}} options
    */
-  constructor({ paths, config, assertFreeSpace, now = Date.now }) {
+  constructor({ paths, config, assertFreeSpace, now = Date.now, sourcesRoot = RENDERER_ROOT, logger = console }) {
     this.paths = paths;
     this.config = config;
     this.assertFreeSpace = assertFreeSpace;
     this.serviceDir = paths.reservedPath(SERVICE_DIR);
     this.now = now;
+    this.sourcesRoot = sourcesRoot;
+    this.logger = logger;
     this.healthCache = null;
     /** The child command; a config without one (older test configs) gets the default `node bin/remotion-render.mjs`. */
     this.command = config.commands.remotion ?? [process.execPath, REMOTION_CHILD];
@@ -76,10 +167,11 @@ export class Remotion {
     await this.assertAvailable();
   }
 
-  /** 503 `engine_unavailable` when the image has no Remotion bundle or renderer (`/health` says why). */
+  /** 503 `engine_unavailable` when the engine is not usable (`/health` says why in `remotion_problem`). */
   async assertAvailable() {
-    if (!(await this.health()).ok) {
-      throw new HttpError(503, 'engine_unavailable', 'Remotion is not available in this image (no bundle or no @remotion/renderer; see /health)');
+    const health = await this.health();
+    if (!health.ok) {
+      throw new HttpError(503, 'engine_unavailable', `Remotion is not available: ${health.problem}`);
     }
   }
 
@@ -98,7 +190,7 @@ export class Remotion {
     await rm(workDir, { recursive: true, force: true });
     await mkdir(workDir, { recursive: true });
     const partial = path.join(workDir, 'output.mp4');
-    const jobFile = path.join(jobDir, 'remotion-job.json');
+    const jobFile = path.join(workDir, JOB_FILE);
     await writeFile(jobFile, JSON.stringify(remotionJob(request, {
       bundleDir: this.config.remotionBundleDir,
       compositionDir,
@@ -108,12 +200,19 @@ export class Remotion {
       timeoutMs: this.config.renderTimeoutMs,
     })));
 
+    const browserPids = new Set();
     try {
       const lines = [];
       const result = await runProcess(this.command, remotionArgs(jobFile), {
         timeoutMs: this.config.renderTimeoutMs,
         signal: hooks.signal,
+        env: { ...process.env, TMPDIR: workDir, TMP: workDir, TEMP: workDir },
         onLine: (line) => {
+          const pid = browserPidFromLine(line);
+          if (pid !== null) {
+            browserPids.add(pid);
+            return;
+          }
           const value = remotionProgressFromLine(line);
           if (value !== null) {
             hooks.progress(value);
@@ -126,7 +225,7 @@ export class Remotion {
           hooks.log([...lines]);
         },
       });
-      const tail = result.tail.filter((line) => !line.includes(PROGRESS_MARKER));
+      const tail = result.tail.filter((line) => !line.includes(PROGRESS_MARKER) && !line.startsWith(BROWSER_MARKER));
       hooks.log(tail);
 
       const size = result.code === 0 ? await stat(partial).then((info) => (info.isFile() ? info.size : 0), () => 0) : 0;
@@ -135,14 +234,9 @@ export class Remotion {
       }
 
       const probe = await this.probe(partial);
-      if (!probe || probe.codec !== 'h264') {
-        throw new ProcessFailed(`remotion render: the output is not an H.264 video (${probe?.codec ?? 'unreadable'})`, tail);
-      }
-      if (probe.frames !== request.frames) {
-        throw Object.assign(
-          new ProcessFailed(`remotion render: ${probe.frames ?? 'an unknown number of'} frames written; ${request.frames} requested`, tail),
-          { code: 'frame_mismatch' },
-        );
+      const problem = outputProblem(probe, request);
+      if (problem) {
+        throw Object.assign(new ProcessFailed(problem.message, tail), { code: problem.code });
       }
 
       const target = await this.paths.writable(request.output, 'output');
@@ -156,32 +250,54 @@ export class Remotion {
         log_tail: tail,
       };
     } finally {
+      const killed = await killJobProcesses(workDir, { reportedPids: browserPids });
+      if (killed.length > 0) {
+        this.logger.warn(`[renderer] ${request.id}: killed ${killed.length} leftover Remotion process(es): ${killed.join(', ')}`);
+      }
       await rm(workDir, { recursive: true, force: true });
-      await rm(jobFile, { force: true });
     }
   }
 
   async probe(file) {
-    const result = await runProcess(this.config.commands.ffprobe, probeVideoArgs(file), { timeoutMs: PROBE_TIMEOUT_MS });
+    const result = await runProcess(this.config.commands.ffprobe, probeOutputArgs(file), { timeoutMs: PROBE_TIMEOUT_MS });
 
-    return result.code === 0 ? parseVideoProbe(result.stdout) : null;
+    return result.code === 0 ? parseOutputProbe(result.stdout) : null;
   }
 
   /**
-   * `/health` part of the engine: `remotion` (version of `@remotion/renderer`, from the child's `--version`) and
-   * `remotion_bundle` (SHA-256 of the bundle content, `bundleContentHash()`, computed from the files of
-   * REMOTION_BUNDLE_DIR). `ok` needs both and the bundle's `index.html`. Cached for good once complete (the bundle
-   * is part of the image and never changes while the service runs); a missing part is reused for
-   * {@link MISSING_TOOL_CACHE_MS} like the other tools.
+   * Remotion part of `/health`:
+   * - `remotion`: version of `@remotion/renderer` (from the child's `--version`), null when it cannot be read;
+   * - `remotion_bundle`: SHA-256 of the bundle content (`bundleContentHash()` of REMOTION_BUNDLE_DIR, computed on
+   *   the first `/health`), null when the bundle (its `index.html`) is missing;
+   * - `ok` (reported as `remotion_ok`): both are there and the image's headless shell is configured; `problem`
+   *   (`remotion_problem`) says what is missing, null when ok;
+   * - `stale` (`remotion_bundle_stale`): the bundle's `bundle.json` `source_sha256` differs from `sourceHash()` of
+   *   the sources mounted at runtime (the image was not rebuilt after a change of `remotion/src` or the HTML
+   *   templates; logged once); null when either is unknown.
    *
-   * @returns {Promise<{ok: boolean, remotion: string|null, remotion_bundle: string|null}>}
+   * Cached for good once ok (the bundle is part of the image); otherwise reused for {@link MISSING_TOOL_CACHE_MS}.
+   *
+   * @returns {Promise<{ok: boolean, remotion: string|null, remotion_bundle: string|null, stale: boolean|null, problem: string|null}>}
    */
   async health() {
     if (this.healthCache && (this.healthCache.value.ok || this.now() < this.healthCache.expiresAt)) {
       return this.healthCache.value;
     }
-    const [version, bundle] = await Promise.all([this.version(), this.bundleHash()]);
-    const value = { ok: Boolean(version && bundle), remotion: version, remotion_bundle: bundle };
+    const [version, bundle, stale] = await Promise.all([this.version(), this.bundleHash(), this.bundleStale()]);
+    const problems = [];
+    if (!version) {
+      problems.push('@remotion/renderer did not report a version');
+    }
+    if (!bundle) {
+      problems.push(`no Remotion bundle (index.html) in ${this.config.remotionBundleDir}`);
+    }
+    if (!this.config.commands.chromium) {
+      problems.push('no chrome-headless-shell configured (PRODUCER_HEADLESS_SHELL_PATH)');
+    }
+    const value = { ok: problems.length === 0, remotion: version, remotion_bundle: bundle, stale, problem: problems.length ? problems.join('; ') : null };
+    if (stale === true && !this.healthCache?.value.stale) {
+      this.logger.warn(`[renderer] the Remotion bundle in ${this.config.remotionBundleDir} was built from other sources than the mounted ones: rebuild the image (docker compose build renderer)`);
+    }
     this.healthCache = { value, expiresAt: this.now() + MISSING_TOOL_CACHE_MS };
 
     return value;
@@ -199,6 +315,18 @@ export class Remotion {
     try {
       const index = await stat(path.join(dir, 'index.html'));
       return index.isFile() ? await bundleContentHash(dir) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async bundleStale() {
+    try {
+      const manifest = JSON.parse(await readFile(path.join(this.config.remotionBundleDir, BUNDLE_MANIFEST), 'utf8'));
+      if (typeof manifest?.source_sha256 !== 'string') {
+        return null;
+      }
+      return manifest.source_sha256 !== await sourceHash(this.sourcesRoot);
     } catch {
       return null;
     }

@@ -217,5 +217,21 @@ describe('real Remotion engine', { skip: enabled ? false : 'set RENDERER_INTEGRA
     assert.equal(done.frames, 177);
     assert.equal(await countFrames(path.join(media.mediaRoot, done.output)), 177);
     assert.deepEqual(done.video, { codec: 'h264', profile: 'High', width: 1920, height: 1080, fps: 30, gop: 15 });
+
+    // The picture of each segment is its scene (T16d): frame k of a scene = frame start + k of the final, after the
+    // delivery re-encode (8M), and the whole final decodes without a single error.
+    const final = path.join(media.mediaRoot, done.output);
+    const decode = await runProcess(['ffmpeg'], ['-v', 'error', '-xerror', '-i', final, '-f', 'null', '-'], { timeoutMs: 120_000 });
+    assert.equal(decode.code, 0, decode.tail.join(' | '));
+    assert.deepEqual(decode.tail, [], 'clean decode: no error lines');
+    for (const [label, scene, sceneFrame, finalFrame] of [['HyperFrames timeline', hf.file, 60, 60], ['Remotion narrator_card', rm.file, 25, 127 + 25], ['Remotion narrator_card end', rm.file, 40, 127 + 40]]) {
+      const ours = path.join(media.base, 'mix', `${label.replace(/\W+/g, '-')}-scene.png`);
+      const theirs = path.join(media.base, 'mix', `${label.replace(/\W+/g, '-')}-final.png`);
+      await framePng(scene, sceneFrame, ours);
+      await framePng(final, finalFrame, theirs);
+      const score = await similarity(ours, theirs);
+      t.diagnostic(`${label}: scene frame ${sceneFrame} vs final frame ${finalFrame}: SSIM ${score.ssim}, PSNR ${score.psnr} dB`);
+      assert.ok(score.ssim > 0.97, `${label}: SSIM ${score.ssim}`);
+    }
   });
 });

@@ -3,53 +3,48 @@
  * bundles at runtime.
  *
  *   REMOTION_MODULES_DIR=/opt/renderer-modules node remotion/build.mjs /opt/remotion-bundle
+ *   node remotion/build.mjs --print-css        prints the generated src/templates.css (no bundling)
  *
- * Writes the bundle into the given folder (replaced) plus `bundle.json`:
+ * First regenerates `src/templates.css` from the HTML templates' <style> blocks (templates-css.mjs; T16d M3), so
+ * the bundle always carries the HyperFrames CSS even if the committed copy were stale (the tests keep the copy in
+ * step). Then writes the bundle into the given folder (replaced) plus `bundle.json`:
  * `{remotion, bundle_sha256, source_sha256, compositions}` — `bundle_sha256` is `bundleContentHash()` of the
- * written bundle (what `/health` reports as `remotion_bundle`; the service recomputes it from the files at
- * runtime, the manifest value is for people reading the image); `source_sha256` covers the files the bundle is
- * built from (remotion/src/** and templates/hyperframes/_shared/scene.css), for information only.
+ * written bundle (what `/health` reports as `remotion_bundle`; the service recomputes it from the files on the
+ * first `/health`, the manifest value is for people reading the image); `source_sha256` is `sourceHash()` of the
+ * files the bundle is built from, which `/health` compares with the mounted sources (`remotion_bundle_stale`).
  */
-import { createHash } from 'node:crypto';
-import { readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BUNDLE_MANIFEST, bundleContentHash } from './bundle-hash.mjs';
+import { BUNDLE_MANIFEST, bundleContentHash, sourceHash } from './bundle-hash.mjs';
+import { generateTemplatesCss } from './templates-css.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const RENDERER_ROOT = path.dirname(HERE);
 const MODULES_DIR = process.env.REMOTION_MODULES_DIR || '/opt/renderer-modules';
 const require = createRequire(path.join(MODULES_DIR, 'package.json'));
-const SOURCES = [path.join(HERE, 'src'), path.join(RENDERER_ROOT, 'templates', 'hyperframes', '_shared', 'scene.css')];
+const TEMPLATES_CSS = path.join(HERE, 'src', 'templates.css');
 
-async function files(entry) {
-  const info = await readdir(entry, { withFileTypes: true }).catch((error) => (error.code === 'ENOTDIR' ? null : Promise.reject(error)));
-  if (info === null) {
-    return [entry];
+export { sourceHash };
+
+/** Writes the generated templates.css when it differs from the file on disk; returns whether it changed. */
+async function refreshTemplatesCss() {
+  const css = await generateTemplatesCss();
+  const current = await readFile(TEMPLATES_CSS, 'utf8').catch(() => null);
+  if (current === css) {
+    return false;
   }
-  const nested = await Promise.all(info.filter((item) => !item.name.startsWith('.')).map((item) => files(path.join(entry, item.name))));
+  await writeFile(TEMPLATES_CSS, css);
 
-  return nested.flat();
-}
-
-/** SHA-256 of the bundle's sources: relative path and content of each file, in sorted order. */
-export async function sourceHash() {
-  const all = (await Promise.all(SOURCES.map(files))).flat().sort();
-  const hash = createHash('sha256');
-  for (const file of all) {
-    hash.update(path.relative(RENDERER_ROOT, file).split(path.sep).join('/'));
-    hash.update('\0');
-    hash.update(await readFile(file));
-    hash.update('\0');
-  }
-
-  return hash.digest('hex');
+  return true;
 }
 
 async function main(outDir) {
   if (!outDir || !path.isAbsolute(outDir)) {
-    throw new Error('usage: node remotion/build.mjs <absolute output folder>');
+    throw new Error('usage: node remotion/build.mjs <absolute output folder> | --print-css');
+  }
+  if (await refreshTemplatesCss()) {
+    process.stderr.write('remotion bundle: src/templates.css regenerated (the committed copy was stale)\n');
   }
   const { bundle } = require('@remotion/bundler');
   const { version } = JSON.parse(await readFile(path.join(MODULES_DIR, 'node_modules', 'remotion', 'package.json'), 'utf8'));
@@ -85,7 +80,10 @@ async function main(outDir) {
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  main(process.argv[2]).catch((error) => {
+  const run = process.argv[2] === '--print-css'
+    ? generateTemplatesCss().then((css) => process.stdout.write(css))
+    : main(process.argv[2]);
+  run.catch((error) => {
     process.stderr.write(`remotion bundle failed: ${error?.stack ?? error}\n`);
     process.exit(1);
   });

@@ -244,34 +244,83 @@ for every HyperFrames status, also those persisted before this field existed). T
 
 | Code | When |
 |---|---|
-| 503 `engine_unavailable` | at submit, the image has no bundle or no `@remotion/renderer` (`/health` is 503 too) |
+| 503 `engine_unavailable` | at submit, Remotion is not usable (no bundle, no `@remotion/renderer`, no headless shell); the message says why, as `/health` `remotion_problem` does. `/health` itself stays 200 when HyperFrames is fine |
 | `frame_mismatch` (job `failed`) | the MP4 does not have exactly `frames` frames |
-| `path_escape` / `not_found` | as for HyperFrames, at submit and again when the job starts |
-| null + `error` text | the Remotion child failed (`remotion render: exit 1 — …`), wrote nothing, or wrote something that is not H.264 |
+| `invalid_output` (job `failed`) | the MP4 is not H.264, not 1920×1080, not at `fps`, not `yuv420p`, or has an audio stream (checked with ffprobe before the rename) |
+| `path_escape` / `not_found` | as for HyperFrames, at submit and again when the job starts; the child also refuses a `media` that is a symlink or not a folder |
+| null + `error` text | the Remotion child failed (`remotion render: exit 1 — …`) or wrote nothing |
 
 Output: H.264 High, `yuv420p`, BT.709 tags, `fps`, exactly `frames` frames, no audio track, time base 1/15360 (the
 same as the HyperFrames scenes: Remotion's forced 90000 timescale is removed, otherwise the concat in `/assemblies`
 miscounts frames — a 127 + 50 frame mix became 1037). Written in the job's work folder, renamed over `output`.
-`/assemblies` accepts Remotion and HyperFrames scenes in the same list (tested: 127 + 50 frames → 177).
+`/assemblies` accepts Remotion and HyperFrames scenes in the same list (tested: 127 + 50 frames → 177; each segment
+of the final matches its scene, SSIM ≥ 0.994 after the 8M delivery encode, and the final decodes without errors).
+The same scene rendered twice gives identical frames (`framemd5`, tested).
 
-`/health` adds `remotion` (version of `@remotion/renderer`) and `remotion_bundle`: the **SHA-256 of the bundle
-content** (every regular file below `/opt/remotion-bundle` except `bundle.json`, sorted by path, hashed as
-`<path>\0<bytes>\0`; `remotion/bundle-hash.mjs`), computed from the files at startup. Any change of what the browser
-loads changes it; rebuilding the image from the same sources gives the same value (checked). `ok` needs both.
+**Missing media.** A media file named in the variables but absent from `media/` **fails** a Remotion render
+(`Error loading image with src: …/media/image.jpg. Failed 3 times`), after Remotion's retries. HyperFrames renders the
+same scene without the image (tested both). T16b's writer copies every media file the plan names, so this only
+happens when a file is lost between planning and rendering.
+
+**Processes and temporary files (T16d).** The Remotion child runs with `TMPDIR` (and `TMP`, `TEMP`) set to the job's
+work folder `renders/.service/<id>/work/`; its job file `remotion-job.json` is written there too. Chrome's profile
+(`--user-data-dir=<work>/puppeteer_dev_chrome_profile-…`) and Remotion's temporary folders therefore live below it
+and go away with it: after every render (done, failed, timed out, cancelled) and in `recover()` after a crash.
+Remotion 4.0.548 starts Chrome with `detached: true` (`@remotion/renderer/dist/browser/BrowserRunner.js:167`), so
+Chrome leads its own process group and the service's group kill does not reach it (Remotion also wraps it in
+`setpriv --pdeathsig SIGKILL`, present in the image). The child prints the browser pid (`@remotion-browser
+{"pid":…}`); after the child ends the service SIGKILLs that pid's group, then any process whose command line still
+names the work folder (`/proc/*/cmdline`; a pid whose command line does not name it is never touched). Tested with a
+real Chrome: a timeout and a shutdown leave no Chrome process, no work folder and nothing new in `/tmp`.
+
+**Network.** While a Remotion render runs, every listening socket of the container other than the service port is on
+loopback: Remotion's bundle server (`127.0.0.1:3000`…), the per-job media server (`127.0.0.1:<random>`), Chrome's
+DevTools (`127.0.0.1:<random>`) and Docker's DNS (`127.0.0.11`) (tested by reading `/proc/net/tcp*` during a render).
+Remotion has no host option for its server and does not need one: `serve-static.js` binds `127.0.0.1`. Before it
+binds, its port finder (`get-port.js`) briefly opens and closes a test listener on each of `::1`, `127.0.0.1`, `::`
+(only when the container has a non-internal IPv6 address) and `0.0.0.0` for the candidate port, and closes each one
+as soon as it is listening; no request is served on those. The test samples only after frames started, past that
+phase.
+
+`/health` reports Remotion apart from the service status (T16d): `ok` and the 200/503 status depend only on the
+HyperFrames tools (`hyperframes`, `ffmpeg`, `chromium`), so a broken Remotion never takes HyperFrames down.
+
+| Field | Meaning |
+|---|---|
+| `remotion` | version of `@remotion/renderer`, null when the child cannot report it |
+| `remotion_bundle` | **SHA-256 of the bundle content** (every regular file below `/opt/remotion-bundle` except `bundle.json`, sorted by path, hashed as `<path>\0<bytes>\0`; `remotion/bundle-hash.mjs`), computed from the files on the **first** `/health` and then cached; null when there is no bundle |
+| `remotion_ok` | Remotion renders can run: version, bundle, the headless shell and FFmpeg are there |
+| `remotion_problem` | why not (null when `remotion_ok`), e.g. `no Remotion bundle (index.html) in /opt/remotion-bundle` |
+| `remotion_bundle_stale` | true when the bundle's `bundle.json` `source_sha256` differs from the sources mounted at runtime (`remotion/src/**`, `_shared/scene.css`, the four `index.html`): the image was not rebuilt after a change (also logged once); null when unknown. A warning only: renders keep running |
+
+Any change of what the browser loads changes `remotion_bundle`; rebuilding the image from the same sources gives the
+same value: the bundle stage builds the bundle **twice** and fails unless both hashes are equal.
+
+`remotion/src/templates.css` is **generated** from the `<style>` blocks of the four HTML templates
+(`remotion/templates-css.mjs`; each rule scoped to `#root[data-composition-id="<key>"]`); the build regenerates it and
+`tests/remotion-parity.test.mjs` fails when the committed copy differs. After changing a template's CSS:
+`docker compose run --rm --no-deps -T renderer node remotion/build.mjs --print-css > renderer/remotion/src/templates.css`.
+The same test runs each HTML template's inline script in `vm` (real `_shared/scene.js`, a recording GSAP stub) and
+requires the same tweens as `remotion/src/scenes.js` (target, from/to, duration, ease, position, in order).
 
 Dev: `docker compose run --rm --no-deps -T renderer node bin/compare-engines.mjs <key> [--at=2] [--duration=4] > out.png`
 renders a template with both engines and writes the two frames side by side (times and SSIM on stderr).
 
-### Measured (arm64 Mac, 05/12/2026; `quality: high` HyperFrames vs Remotion defaults, 20M, 1 worker / 1 tab)
+### Measured (arm64 Mac, 06/12/2026; 20M, 1 worker / 1 tab)
+
+Settings: HyperFrames `quality: high` = frames captured as **JPEG q100**, x264 preset **`fast`** (its `ENCODER_PRESETS.high`),
+no B-frames; Remotion defaults = frames captured as **JPEG q95** (`jpegQuality`), x264 preset **`medium`**
+(`lib/args.mjs` `remotionEncoding`), 2 B-frames. Both at `-b:v 20M`. Part of the gap below is the slower x264
+preset on the Remotion side.
 
 | Template | 4 s: HyperFrames | 4 s: Remotion | 30 s: HyperFrames | 30 s: Remotion | SSIM at 50 % |
 |---|---|---|---|---|---|
-| `image_motion` | 7.5 s | 11.2 s | 47.4 s | 64.5 s | 0.980 |
-| `timeline` | 8.2 s | 11.5 s | 53.4 s | 65.3 s | 0.989 |
-| `labeled_diagram` | 8.4 s | 10.5 s | 49.8 s | 63.8 s | 0.978 |
-| `narrator_card` | 8.8 s | 10.6 s | 55.0 s | 64.0 s | 0.987 |
+| `image_motion` | 7.3 s | 10.3 s | 47.4 s | 66.4 s | 0.980 |
+| `timeline` | 7.3 s | 10.4 s | 47.6 s | 63.7 s | 0.989 |
+| `labeled_diagram` | 8.5 s | 11.1 s | 48.5 s | 66.4 s | 0.978 |
+| `narrator_card` | 7.9 s | 10.9 s | 52.3 s | 64.0 s | 0.987 |
 
-Remotion costs ~2.1–2.2 s per video second against ~1.6–1.8 s for HyperFrames, here, at the same output.
+Remotion costs ~2.1–2.2 s per video second against ~1.6–1.7 s for HyperFrames, here, at the same output.
 
 ## `POST /assemblies` — final mix and delivery encode (decisions 68, 75, 90)
 

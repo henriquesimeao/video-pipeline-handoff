@@ -85,8 +85,11 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     && rm -rf /root/.npm
 
 # --- Remotion bundle (decision 102): built here with the devDependency @remotion/bundler, copied into the final
-# image below. Only the Remotion sources and the shared CSS they import are copied, so other source changes
-# do not rebuild it. remotion/build.mjs writes bundle.json (Remotion version + SHA-256 of the sources).
+# image below. Only the Remotion sources and the template files they are generated from are copied (the shared
+# CSS they import and the HTML templates whose <style> blocks become src/templates.css), so other source changes
+# do not rebuild it. remotion/build.mjs writes bundle.json (Remotion version, bundle hash, SHA-256 of the sources).
+# The bundle is built twice and the two bundle hashes must be equal (T16d L4): a non-reproducible bundle would
+# make the Laravel scene hashes (which include `remotion_bundle`) change on every image rebuild.
 FROM base AS remotion-bundle
 COPY renderer/package.json renderer/package-lock.json /opt/renderer-modules/
 RUN cd /opt/renderer-modules \
@@ -94,7 +97,14 @@ RUN cd /opt/renderer-modules \
     && rm -rf /root/.npm
 COPY renderer/remotion /srv/renderer/remotion
 COPY renderer/templates/hyperframes/_shared/scene.css /srv/renderer/templates/hyperframes/_shared/scene.css
+COPY renderer/templates/hyperframes/image_motion/landscape/index.html /srv/renderer/templates/hyperframes/image_motion/landscape/index.html
+COPY renderer/templates/hyperframes/timeline/landscape/index.html /srv/renderer/templates/hyperframes/timeline/landscape/index.html
+COPY renderer/templates/hyperframes/labeled_diagram/landscape/index.html /srv/renderer/templates/hyperframes/labeled_diagram/landscape/index.html
+COPY renderer/templates/hyperframes/narrator_card/landscape/index.html /srv/renderer/templates/hyperframes/narrator_card/landscape/index.html
 RUN REMOTION_MODULES_DIR=/opt/renderer-modules node /srv/renderer/remotion/build.mjs /opt/remotion-bundle \
+    && REMOTION_MODULES_DIR=/opt/renderer-modules node /srv/renderer/remotion/build.mjs /tmp/remotion-bundle-again \
+    && node -e 'const read = (dir) => require(dir + "/bundle.json"); const a = read("/opt/remotion-bundle"), b = read("/tmp/remotion-bundle-again"); if (a.bundle_sha256 !== b.bundle_sha256 || a.source_sha256 !== b.source_sha256) { console.error("remotion bundle is not reproducible:", a.bundle_sha256, b.bundle_sha256); process.exit(1); } console.log("remotion bundle reproducible:", a.bundle_sha256);' \
+    && rm -rf /tmp/remotion-bundle-again \
     && test -s /opt/remotion-bundle/index.html \
     && test -s /opt/remotion-bundle/bundle.json \
     && chmod -R a+rX /opt/remotion-bundle

@@ -123,8 +123,9 @@ export function readJson(req) {
 /**
  * Request handler of the render service.
  *
- * - `GET /health` (no token) → 200 `{ok: true, hyperframes, ffmpeg, chromium, remotion, remotion_bundle}`; 503 with
- *   `ok: false` when a tool or the Remotion bundle is missing
+ * - `GET /health` (no token) → 200 `{ok: true, hyperframes, ffmpeg, chromium, remotion, remotion_bundle,
+ *   remotion_bundle_stale, remotion_ok, remotion_problem}`; 503 with `ok: false` when a HyperFrames tool is missing
+ *   (Remotion never changes `ok` or the status code)
  * - `POST /renders` → 202 with the new job's status; 200 with the current status when the id is known
  *   (`engine`: `hyperframes` by default, or `remotion`; the same id with the other engine is 409)
  * - `GET /renders/{id}` → status, 404 when unknown
@@ -153,10 +154,25 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
     { pattern: /^\/snapshots$/, methods: { POST: snapshot } },
   ];
 
+  /**
+   * `ok` (and 200/503) depends only on the HyperFrames tools: a broken Remotion never takes the service down
+   * (T16d H1). Remotion is reported apart (`remotion_ok`, `remotion_problem`); its renders get 503
+   * `engine_unavailable` at submit.
+   */
   async function health(_req, res) {
     const [versions, engine] = await Promise.all([hyperframes.versions(), remotion.health()]);
-    const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium && engine.ok);
-    send(res, ok ? 200 : 503, { ok, ...versions, remotion: engine.remotion, remotion_bundle: engine.remotion_bundle });
+    const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium);
+    const shared = [!versions.chromium && 'chrome-headless-shell not available', !versions.ffmpeg && 'FFmpeg not available'].filter(Boolean);
+    const remotionProblem = [engine.problem, ...shared].filter(Boolean).join('; ') || null;
+    send(res, ok ? 200 : 503, {
+      ok,
+      ...versions,
+      remotion: engine.remotion,
+      remotion_bundle: engine.remotion_bundle,
+      remotion_bundle_stale: engine.stale,
+      remotion_ok: remotionProblem === null,
+      remotion_problem: remotionProblem,
+    });
   }
 
   async function submitRender(req, res) {

@@ -149,8 +149,11 @@ export class RenderQueue {
       if (!entry.isDirectory() || !validId(entry.name)) {
         continue;
       }
-      // Nothing runs before recover(): any work folder is a leftover of an interrupted render.
+      // Nothing runs before recover(): any work folder is a leftover of an interrupted render (HyperFrames
+      // output, or a Remotion job file, Chrome profile and temporary files: the child runs with TMPDIR there).
       await rm(path.join(this.serviceDir, entry.name, WORK_DIR), { recursive: true, force: true });
+      // Remotion job file of renders started before T16d (it lived next to status.json then).
+      await rm(path.join(this.serviceDir, entry.name, 'remotion-job.json'), { force: true });
       for (const leftover of await readdir(path.join(this.serviceDir, entry.name)).catch(() => [])) {
         if (leftover.startsWith(`${STATUS_FILE}.`) && leftover.endsWith('.tmp')) {
           await rm(path.join(this.serviceDir, entry.name, leftover), { force: true });

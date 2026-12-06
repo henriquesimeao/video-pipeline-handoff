@@ -62,7 +62,15 @@ describe('HTTP API', () => {
     const response = await api.request('GET', '/health', { token: null });
     assert.equal(response.status, 200);
     assert.deepEqual(response.body, {
-      ok: true, hyperframes: '0.10.15', ffmpeg: 'n8.0.1-fake', chromium: 'Chromium 149.0.7827.0', remotion: '4.0.548', remotion_bundle: FAKE_BUNDLE_SHA,
+      ok: true,
+      hyperframes: '0.10.15',
+      ffmpeg: 'n8.0.1-fake',
+      chromium: 'Chromium 149.0.7827.0',
+      remotion: '4.0.548',
+      remotion_bundle: FAKE_BUNDLE_SHA,
+      remotion_bundle_stale: null,
+      remotion_ok: true,
+      remotion_problem: null,
     });
   });
 
@@ -457,7 +465,17 @@ describe('/health with a missing tool', () => {
     try {
       const first = await api.request('GET', '/health', { token: null });
       assert.equal(first.status, 503);
-      assert.deepEqual(first.body, { ok: false, hyperframes: '0.10.15', ffmpeg: 'n8.0.1-fake', chromium: null, remotion: '4.0.548', remotion_bundle: FAKE_BUNDLE_SHA });
+      assert.deepEqual(first.body, {
+        ok: false,
+        hyperframes: '0.10.15',
+        ffmpeg: 'n8.0.1-fake',
+        chromium: null,
+        remotion: '4.0.548',
+        remotion_bundle: FAKE_BUNDLE_SHA,
+        remotion_bundle_stale: null,
+        remotion_ok: false,
+        remotion_problem: 'chrome-headless-shell not available',
+      });
       assert.equal((await api.request('GET', '/health', { token: null })).status, 503);
       const versionCalls = (await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === '--version');
       assert.equal(versionCalls.length, 1, 'the second call is served from the cache');
