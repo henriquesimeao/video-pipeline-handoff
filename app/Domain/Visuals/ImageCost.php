@@ -70,7 +70,7 @@ final readonly class ImageCost
      */
     public function estimate(ImagePrompt $prompt): string
     {
-        return $this->costOf($prompt->model, GeminiUsage::estimate($prompt->size));
+        return $this->costOf($prompt->model, GeminiUsage::estimate($prompt->size, count($prompt->references)));
     }
 
     /**

@@ -22,7 +22,9 @@ use Throwable;
  * - a `done` step, or one that is not a scene visual step, is left alone;
  * - the scene's prompt: a video whose Short is not in the revision, or a scene with an empty `prompt`/`query`,
  *   fails the step with a pt_BR reason;
- * - the asset is the scene's `visual` asset ({@see SceneImageSlot}); reuse follows decisions 56 and 84.
+ * - the asset is the scene's `visual` asset ({@see SceneImageSlot}); reuse follows decisions 56 and 84;
+ * - a character scene of a channel with a ready `reference` character (decision 104) goes to
+ *   {@see CharacterVisuals} (a bank clip, or an image drawn from the character's references).
  */
 final readonly class SceneImageGenerator implements ImageStepGenerator
 {
@@ -39,6 +41,7 @@ final readonly class SceneImageGenerator implements ImageStepGenerator
     public function __construct(
         private ImageGeneration $images,
         private SceneImageAssets $assets,
+        private CharacterVisuals $characters,
     ) {}
 
     /**
@@ -63,6 +66,24 @@ final readonly class SceneImageGenerator implements ImageStepGenerator
 
         if ($step->status === PipelineStepStatus::Done || $step->step !== PipelineStepName::Visual || $step->scene_key === null) {
             return null;
+        }
+
+        // A character scene (decision 104) resolves to a bank clip or a reference image.
+        $video = Video::query()->find($step->video_id);
+        try {
+            $script = $video === null ? null : VisualScript::for($video);
+        } catch (VisualScriptException) {
+            $script = null;
+        }
+
+        $characterScene = $script?->characterScene((string) $step->scene_key);
+        if ($script !== null && $characterScene !== null) {
+            return $this->characters->generate($step, $force, $script, $characterScene);
+        }
+
+        // A character scene whose channel character is not ready any more (T18f M1): never the plain image path.
+        if ($video !== null && $script !== null && in_array((string) $step->scene_key, $script->payloadCharacterSceneIds(), true)) {
+            return $this->characters->unavailable($step, $video);
         }
 
         return $this->images->generate($step, $force, function (PipelineStep $step, Video $video): ImageTarget|string {

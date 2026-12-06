@@ -264,7 +264,7 @@ describe('images relation manager', function (): void {
     });
 
     it('accepts images above the Livewire default of 12 MB, up to 20 MB', function (): void {
-        expect(config('livewire.temporary_file_upload.rules'))->toBe(['required', 'file', 'max:20480'])
+        expect(config('livewire.temporary_file_upload.rules'))->toBe(['required', 'file', 'max:65536'])
             ->and(config('livewire.temporary_file_upload.max_upload_time'))->toBe(5)
             ->and(config('livewire.temporary_file_upload.preview_mimes'))->toContain('png', 'jpg', 'webp')
             ->and(config('livewire.payload.max_size'))->toBe(1024 * 1024);

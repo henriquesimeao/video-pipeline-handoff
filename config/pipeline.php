@@ -112,6 +112,10 @@ return [
         'image_tokens' => ['1K' => 1120, '2K' => 1680, '4K' => 3780],
         'estimated_thought_tokens' => 400,
         'estimated_input_tokens' => 100,
+        // Input tokens of each reference image sent with a character scene's prompt (decision 104); estimate only.
+        'estimated_input_image_tokens' => 1120,
+        // Reference images above this size are sent as a JPEG with the longest side at 1536 px (decision 104, T18f).
+        'max_reference_image_bytes' => 7_340_032,
         // generation_config.thinking_level: minimal | medium | high; null = not sent (model default, medium). Minimal by decision 95.
         'thinking_level' => 'minimal',
     ],

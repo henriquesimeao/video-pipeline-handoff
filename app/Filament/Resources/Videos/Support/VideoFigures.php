@@ -66,6 +66,15 @@ final class VideoFigures
 
         $url = e(AssetMediaController::url($asset));
 
+        // A character scene's bank clip (decision 104): a muted player instead of an image.
+        if (AssetMediaController::isClip($asset)) {
+            return sprintf(
+                '<video controls muted preload="none" style="max-width: 10rem; max-height: 6rem; border-radius: 0.25rem" src="%s" title="%s"></video>',
+                $url,
+                e('Clipe da cena '.($asset->scene_key ?? '')),
+            );
+        }
+
         return sprintf(
             '<a href="%s" target="_blank" rel="noopener noreferrer"><img src="%s" alt="%s" loading="lazy" '
             .'style="max-width: 10rem; max-height: 6rem; border-radius: 0.25rem"></a>',

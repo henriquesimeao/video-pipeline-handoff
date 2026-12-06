@@ -45,6 +45,9 @@ final class GeminiImageClient
     /** Largest relative difference between the image's aspect ratio and the requested one. */
     public const float ASPECT_TOLERANCE = 0.02;
 
+    /** Reference images accepted by Nano Banana 2.1 in one request. */
+    public const int MAX_INPUT_IMAGES = 14;
+
     private const string ASPECT_RATIO_PATTERN = '/^[1-9]\d?:[1-9]\d?$/';
 
     private readonly ?string $apiKey;
@@ -94,11 +97,19 @@ final class GeminiImageClient
      * @param  string|null  $model  model id; null = the configured one ({@see $model})
      * @param  ?string  $thinkingLevel  `minimal|medium|high`; null = `config('pipeline.visuals.thinking_level')`, and when that is
      *                                  null too the field is not sent (the model's default applies)
+     * @param  list<InputImage>  $inputImages  reference images sent before the prompt as inline image parts, in order
+     *                                         (decision 104); empty: `input` is the prompt text, as before
      *
-     * @throws GeminiException (invalid size, aspect ratio, model, thinking level or empty prompt are refused before calling)
+     * @throws GeminiException (invalid size, aspect ratio, model, thinking level, input image or empty prompt are refused before calling)
      */
-    public function generate(string $prompt, string $aspectRatio, string $size = '1K', ?string $model = null, ?string $thinkingLevel = null): GeneratedImage
-    {
+    public function generate(
+        string $prompt,
+        string $aspectRatio,
+        string $size = '1K',
+        ?string $model = null,
+        ?string $thinkingLevel = null,
+        array $inputImages = [],
+    ): GeneratedImage {
         $thinkingLevel ??= $this->thinkingLevel;
         if ($thinkingLevel !== null && ! in_array($thinkingLevel, self::THINKING_LEVELS, true)) {
             throw GeminiInvalidRequest::withoutStatus('invalid_thinking_level', sprintf('thinking level must be one of %s.', implode(', ', self::THINKING_LEVELS)));
@@ -120,9 +131,22 @@ final class GeminiImageClient
             throw GeminiInvalidRequest::withoutStatus('invalid_aspect_ratio', 'aspect ratio must look like 16:9.');
         }
 
+        if (count($inputImages) > self::MAX_INPUT_IMAGES) {
+            throw GeminiInvalidRequest::withoutStatus('too_many_input_images', sprintf('at most %d input images.', self::MAX_INPUT_IMAGES));
+        }
+
+        $parts = [];
+        foreach ($inputImages as $image) {
+            if (! in_array($image->mimeType, InputImage::MIME_TYPES, true) || $image->bytes === '') {
+                throw GeminiInvalidRequest::withoutStatus('invalid_input_image', 'input images must be non-empty PNG, JPEG or WebP.');
+            }
+
+            $parts[] = ['type' => 'image', 'mime_type' => $image->mimeType, 'data' => base64_encode($image->bytes)];
+        }
+
         $body = [
             'model' => $model ?? $this->model,
-            'input' => $prompt,
+            'input' => $parts === [] ? $prompt : [...$parts, ['type' => 'text', 'text' => $prompt]],
             'response_format' => [
                 'type' => 'image',
                 'mime_type' => GeneratedImage::MIME_JPEG,
@@ -142,7 +166,7 @@ final class GeminiImageClient
             throw GeminiInvalidResponse::because(sprintf('the response has %d bytes; the maximum is %d.', $length, self::MAX_RESPONSE_BYTES));
         }
 
-        $image = $this->parse($response->json(), $size);
+        $image = $this->parse($response->json(), $size, count($inputImages));
 
         if (! $image->matchesAspectRatio($aspectRatio, self::ASPECT_TOLERANCE)) {
             throw GeminiInvalidResponse::because(sprintf('the image is %d×%d px, not %s.', $image->width, $image->height, $aspectRatio))
@@ -184,10 +208,11 @@ final class GeminiImageClient
 
     /**
      * @param  string  $size  requested size, for the token estimate when the response has no usable `usage`
+     * @param  int  $inputImages  input images sent, for the same estimate
      *
      * @throws GeminiException
      */
-    private function parse(mixed $data, string $size): GeneratedImage
+    private function parse(mixed $data, string $size, int $inputImages = 0): GeneratedImage
     {
         if (! is_array($data)) {
             throw GeminiInvalidResponse::because('the response is not a JSON object.');
@@ -261,7 +286,7 @@ final class GeminiImageClient
         }
 
         try {
-            return GeneratedImage::fromBytes($bytes, $usage ?? GeminiUsage::estimate($size), $shape);
+            return GeneratedImage::fromBytes($bytes, $usage ?? GeminiUsage::estimate($size, $inputImages), $shape);
         } catch (GeminiInvalidResponse $exception) {
             throw $exception->withUsage($usage);
         }

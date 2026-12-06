@@ -105,6 +105,16 @@ final class Character extends Model
     }
 
     /**
+     * The clip bank of a `reference` character (decision 104).
+     *
+     * @return HasMany<CharacterClip, $this>
+     */
+    public function clips(): HasMany
+    {
+        return $this->hasMany(CharacterClip::class);
+    }
+
+    /**
      * The approved image of a role, or null. Uses the loaded `images` relation when there is one.
      */
     public function approvedImage(CharacterImageRole $role): ?CharacterImage

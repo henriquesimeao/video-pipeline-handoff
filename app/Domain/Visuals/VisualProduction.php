@@ -29,6 +29,12 @@ use Throwable;
  *
  * Steps are never deleted and recreated (assets and ledger rows point to them): redoing resets the status.
  * A step is queued only when it has no queued marker ({@see SceneImageMarkers}): never twice in the queue.
+ *
+ * Character scenes (decision 104): when the channel has a ready `reference` character, every character scene also gets
+ * a `visual` step ({@see CharacterVisuals}: a bank clip, or an image drawn from the character's references). Its clip
+ * choice needs the scene's real length, so it is queued only once every scene has its audio ({@see dispatch()} leaves
+ * it `pending` until then, {@see stepsWaitingForAudio()}); `VideoAudioCompleted` queues it
+ * ({@see dispatchCharacterScenes()}).
  */
 final readonly class VisualProduction
 {
@@ -37,6 +43,7 @@ final readonly class VisualProduction
         private SceneImageGenerator $generator,
         private SceneImageAssets $assets,
         private RenderActivity $render,
+        private CharacterVisuals $characters,
     ) {}
 
     /**
@@ -65,12 +72,13 @@ final readonly class VisualProduction
     public function plan(Video $video): array
     {
         $plans = [];
+        $script = VisualScript::for($video);
 
-        foreach (VisualScript::for($video)->prompts as $prompt) {
+        foreach ($script->prompts as $prompt) {
             $hash = $prompt->inputHash();
             $reused = $this->assets->findReusable($hash, $video, $prompt->sceneId) !== null;
 
-            $plans[] = new ScenePlan(
+            $plans[$prompt->sceneId] = new ScenePlan(
                 prompt: $prompt,
                 inputHash: $hash,
                 reused: $reused,
@@ -78,7 +86,32 @@ final readonly class VisualProduction
             );
         }
 
-        return $plans;
+        $choices = $this->characters->choices($video, $script, allowEstimate: true) ?? [];
+
+        foreach ($script->characterScenes as $scene) {
+            $choice = $choices[$scene->sceneId] ?? null;
+
+            if ($choice !== null && $choice->isClip()) {
+                $hash = $scene->prompt->inputHash();
+                $fallback = $this->assets->findReusable($hash, $video, $scene->sceneId) !== null ? CostMath::amount('0') : $this->estimateOrNull($scene->prompt);
+                $plans[$scene->sceneId] = new ScenePlan($scene->prompt, $choice->inputHash, true, CostMath::amount('0'), (string) $choice->clip?->getKey(), true, $fallback);
+
+                continue;
+            }
+
+            $hash = $scene->prompt->inputHash();
+            $reused = $this->assets->findReusable($hash, $video, $scene->sceneId) !== null;
+            $plans[$scene->sceneId] = new ScenePlan($scene->prompt, $hash, $reused, $reused ? CostMath::amount('0') : $this->estimateOrNull($scene->prompt), character: true);
+        }
+
+        $ordered = [];
+        foreach ($script->sceneIds() as $sceneId) {
+            if (isset($plans[$sceneId])) {
+                $ordered[] = $plans[$sceneId];
+            }
+        }
+
+        return $ordered;
     }
 
     /**
@@ -225,10 +258,151 @@ final readonly class VisualProduction
     }
 
     /**
+     * Queues the video's `pending` character scene steps (decision 104) that are not queued, once every scene has its
+     * audio (called when `VideoAudioCompleted` fires). First the finished steps are checked against the real slots
+     * ({@see CharacterVisuals::reconcile()}): those whose clip no longer fits go back to `pending` and are queued
+     * with the others. The character scenes are read from the payload, so a step whose character is no longer ready is
+     * queued too (it ends with the narrator card).
+     *
+     * @return int number of jobs queued
+     */
+    public function dispatchCharacterScenes(Video $video): int
+    {
+        try {
+            $ids = VisualScript::for($video)->payloadCharacterSceneIds();
+        } catch (VisualScriptException) {
+            return 0;
+        }
+
+        if ($ids === []) {
+            return 0;
+        }
+
+        $this->characters->reconcile($video);
+
+        $steps = array_values(array_filter(
+            $this->steps($video, PipelineStepStatus::Pending),
+            static fn (PipelineStep $step): bool => in_array((string) $step->scene_key, $ids, true),
+        ));
+
+        return $steps === [] ? 0 : $this->dispatchSteps($video, $steps);
+    }
+
+    /**
+     * Ids of the video's `pending` character scene steps that wait for the audio of every scene (not queued on purpose:
+     * they are not stuck). Decided from the step rows and the payload's character scenes, not from the character being
+     * ready now (T18f M1).
+     *
+     * @return list<string>
+     */
+    public function stepsWaitingForAudio(Video $video): array
+    {
+        try {
+            $ids = VisualScript::for($video)->payloadCharacterSceneIds();
+        } catch (VisualScriptException) {
+            return [];
+        }
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $pending = PipelineStep::query()
+            ->where('video_id', $video->getKey())
+            ->where('step', PipelineStepName::Visual)
+            ->where('status', PipelineStepStatus::Pending)
+            ->whereIn('scene_key', $ids)
+            ->pluck('id')
+            ->map(static fn (mixed $id): string => (string) $id)
+            ->all();
+
+        return $pending === [] || $this->characters->audioReady($video) ? [] : array_values($pending);
+    }
+
+    /**
+     * «Usar imagem» on a character scene (decision 104): the scene draws the image from the character's references
+     * instead of its bank clip (reused when that image already exists), and keeps it on later runs.
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
+     *
+     * @throws InvalidArgumentException when the step is not a finished character scene step
+     * @throws RenderInProgress while the video's render is under way (nothing changed)
+     */
+    public function useImage(PipelineStep $step): bool
+    {
+        $step->refresh();
+        $video = Video::query()->find($step->video_id);
+        $scene = null;
+
+        if ($video !== null && $step->scene_key !== null && $step->step === PipelineStepName::Visual) {
+            try {
+                $scene = VisualScript::for($video)->characterScene((string) $step->scene_key);
+            } catch (VisualScriptException) {
+                $scene = null;
+            }
+        }
+
+        if ($scene === null || ! in_array($step->status, [PipelineStepStatus::Done, PipelineStepStatus::Failed], true)) {
+            throw new InvalidArgumentException(sprintf('Step %s is not a finished character scene step.', $step->getKey()));
+        }
+
+        $this->render->assertIdle((string) $step->video_id);
+        $stepId = (string) $step->getKey();
+
+        // A job is already queued for the step: it does what it was asked; write nothing (T18f L2).
+        if (SceneImageMarkers::isQueued($stepId)) {
+            return false;
+        }
+
+        SceneImageMarkers::markUseImage($stepId);
+        SceneImageMarkers::clearUnreadable($stepId);
+
+        $step->forceFill([
+            'status' => PipelineStepStatus::Pending,
+            'error' => null,
+            'finished_at' => null,
+            'estimated_cost_usd' => $this->estimateOrNull($scene->prompt),
+        ])->save();
+
+        return $this->dispatchOne($step, false);
+    }
+
+    /**
+     * «Voltar à escolha automática» on a character scene (T18f L3): the manual choice is dropped and the scene chooses
+     * again like the first time (a matching bank clip, else the image: see {@see automaticEstimate()}).
+     *
+     * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
+     *
+     * @throws InvalidArgumentException when the step is not a finished character scene step
+     * @throws RenderInProgress while the video's render is under way (nothing changed)
+     */
+    public function returnToAutomatic(PipelineStep $step): bool
+    {
+        if (SceneImageMarkers::isQueued((string) $step->getKey())) {
+            return false;
+        }
+
+        $this->characters->automatic($step);
+
+        return $this->dispatchOne($step, false);
+    }
+
+    /**
+     * What {@see returnToAutomatic()} would cost: `0.0000` for a bank clip or an image that already exists, else the
+     * image estimate; null without a usable price.
+     */
+    public function automaticEstimate(PipelineStep $step): ?string
+    {
+        return $this->characters->automaticEstimate($step);
+    }
+
+    /**
      * @param  list<PipelineStep>  $steps
      */
     private function dispatchSteps(Video $video, array $steps): int
     {
+        $waiting = $this->stepsWaitingForAudio($video);
+        $steps = array_values(array_filter($steps, static fn (PipelineStep $step): bool => ! in_array((string) $step->getKey(), $waiting, true)));
         $marked = array_values(array_filter($steps, static fn (PipelineStep $step): bool => SceneImageMarkers::markQueued((string) $step->getKey())));
 
         if ($marked === []) {
@@ -255,6 +429,13 @@ final readonly class VisualProduction
     private function dispatchOne(PipelineStep $step, bool $force): bool
     {
         $stepId = (string) $step->getKey();
+
+        // A character scene step waits for the audio of every scene on purpose (decision 104): nothing to queue now,
+        // `VideoAudioCompleted` does it (T18f). The step is `pending`, so the action is not lost.
+        $video = Video::query()->find($step->video_id);
+        if ($video !== null && in_array($stepId, $this->stepsWaitingForAudio($video), true)) {
+            return true;
+        }
 
         if (! SceneImageMarkers::markQueued($stepId)) {
             return false;
@@ -294,10 +475,12 @@ final readonly class VisualProduction
         }
 
         try {
-            return VisualScript::for($video)->prompt($step->scene_key);
+            $script = VisualScript::for($video);
         } catch (VisualScriptException) {
             return null;
         }
+
+        return $script->prompt($step->scene_key) ?? $script->characterScene($step->scene_key)?->prompt;
     }
 
     private function estimateOrNull(ImagePrompt $prompt): ?string
