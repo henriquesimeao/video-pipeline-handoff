@@ -67,6 +67,9 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
      └─ T16 Teste lado a lado HyperFrames × Remotion: T16a (renderer) ┐ paralelo
                                                       T16b (Laravel)  ┘
 T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo com T15)
+ ├─ T18a Cenas de personagem: banco de clipes + imagem com referências ┐ paralelo
+ ├─ T18c Spike do clipe Gemini Omni                                   ┘
+ └─ T18b Renderer: /probe + template character_clip (depois da T16a/T16d)
 ```
 
 | Tarefa | Status |
@@ -83,6 +86,9 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T16a | Remotion 4.0.548 como 2º motor no renderer (decisão 102) — implementada (366 testes node), revisada: 1 alta (/health derrubava o HyperFrames), 4 médias → T16d |
 | T16d | correções da revisão da T16a — em execução no worktree t16a |
 | T16b | concluída, revisada e integrada (com T16c); 2112 testes na main; Remotion bloqueado no painel até integrar a T16a (renderer) |
+| T18a | cenas de personagem: banco de clipes + imagem com referências (decisão 104; Opus 5.5 high) — em execução no worktree t18a |
+| T18b | renderer: `/probe` + template `character_clip` nos dois motores (Opus 5.5 high) — aguarda a integração da T16a/T16d |
+| T18c | spike do clipe com Gemini Omni Flash (Opus 5.5 high) — em execução no worktree t18c |
 | T17 | concluída, revisada e integrada (com T17b); 1998 testes; Professor Cogwick importado com `pipeline:character-import` (6 imagens, 9 expressões, pronto) |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)

@@ -75,6 +75,24 @@ erDiagram
 | approved | bool | no máximo uma aprovada por papel; não aprovadas = histórico, nunca usadas |
 | label | string, null | ex.: «folha 2» |
 
+
+### character_clips
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| character_id | uuid FK | cascade |
+| disk, path | string | `characters/<character_id>/clips/<ulid>.mp4` |
+| duration_ms, frames | int | |
+| width, height | int | |
+| fps | decimal(6,3) | |
+| sha256 | char(64) | único por personagem |
+| codes | json | códigos de expressão/gesto (`["G1","E2"]`), podem ser vazios |
+| label | string, null | ex.: «C03 aponta o contrapeso» |
+| reusable | bool, default true | entra na escolha automática (decisão 104) |
+| source | enum | `upload`, `omni` |
+| prompt | text, null | prompt usado (clipes gerados) |
+| meta | json, null | custo (`cost_ledger_ids`), modelo, uso |
+
 ### templates
 | Coluna | Tipo | Nota |
 |---|---|---|

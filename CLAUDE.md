@@ -65,7 +65,7 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
   e pede aprovação no painel.
 - Referência de preços (conferidos em 05/12/2026): ElevenLabs Pro US$ 99/mês com 600 mil
   créditos (1 crédito por caractere); Storyblocks Unlimited All Access ~US$ 30/mês (anual);
-  Claude Opus 5.5 US$ 4/US$ 20 por milhão de tokens; Veo 3.1 Lite US$ 0,05/s; Gemini image
+  Claude Opus 5.5 US$ 4/US$ 20 por milhão de tokens; Gemini Omni Flash 1.2 (vídeo) ~US$ 0,07/s em 720p e ~US$ 0,104/s em 1080p (o Veo 3.1 foi desligado na API do Gemini em 22/10/2026); Gemini image
   (`gemini-nano-banana-2.1`) ~US$ 0,034 por imagem 1K; ElevenLabs Music US$ 0,15/min. A conta da ElevenLabs está hoje no plano
   free: assinar o Pro antes do primeiro vídeo de produção (decisão 66).
 - Estimativa MVP: ~US$ 9–15 por vídeo longo de 30 min; ~US$ 0,25–0,55 por Short.
@@ -82,7 +82,7 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
 1. Import e validação do roteiro + cadastro de canais, vozes e personagens (Filament).
 2. Áudio por cena (ElevenLabs com timestamps) + legendas.
 3. Visuais com templates + montagem, com teste lado a lado HyperFrames × Remotion.
-4. Personagem (sprites + Rhubarb).
+4. Personagem: por referências em níveis — banco de clipes → imagem Gemini com as referências → clipe Omni (decisão 104); sprites + Rhubarb depois, se algum canal usar.
 5. Shorts, revisão final e upload.
 
 ## Fluxo de trabalho (Claude → Kiro)
