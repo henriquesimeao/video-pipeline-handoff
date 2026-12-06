@@ -1,0 +1,94 @@
+# T23 — Spike: local lip-sync (Rhubarb + mouth layers × MuseTalk native)
+
+Phase 4 (decisions 87, 95, 100, 104, 108, 109). A spike: **nothing enters the template catalog, `ScenePlanner`, steps, migrations or
+the panel**. Two parts:
+- **Part A (Kiro)** — Rhubarb in the renderer image, a spike command that builds Cogwick's mouth set with Gemini, and a HyperFrames
+  composition that swaps mouths on Rhubarb's cues. **Kiro: `claude-opus-5.5`, effort `high`** (decision 103: native library built into
+  the image, frame-exact timing, paid API cost). Worktree `t23` (agent `laravel-dev-worktree`, test DB `video_pipeline_testing_t23`),
+  from `main`. Touch only: `docker/renderer/Dockerfile` (new build stage + copy), `renderer/spikes/lipsync/**`,
+  `app/Console/Commands/MouthSpikeCommand.php`, `app/Console/Commands/LipsyncInputCommand.php`, their tests, `.gitignore`. Allowed:
+  `docker compose build renderer`, `docker compose run --rm --no-deps renderer …`, `docker compose run --rm --no-deps app …`; every command
+  under ~8 minutes. **T22b also changes the renderer image** (dotlottie-web): start T23 after T22b is merged, or branch from `t22b`.
+  The agent **never calls Gemini for real** (tests fake it); the paid run is done by Claude after the owner approves.
+- **Part B (Claude, on the Mac host, outside Docker)** — MuseTalk 1.5 on a bank clip. The Kiro agents only run `docker compose`, so they
+  cannot do this part. Starts only after the owner approves the host install (see Prerequisites).
+
+## Prerequisites (owner)
+1. **Approve the host install for Part B**: Homebrew `ffmpeg`; a Python 3.12 venv made with `uv` (the host has Python 3.15, too new for
+   the ML wheels); MuseTalk and its weights, all under `~/video-pipeline-spikes/musetalk/` (outside the repository, nothing committed).
+2. **Cogwick clips**: the bank has **0 clips** today. Give the folder of the 21 Flow clips to import with
+   `pipeline:character-clips-import <folder> --character=<cogwick> --codes-from-name` (T18a), or point at one file for Part B: face
+   visible and front-facing, head mostly still, ≥ 5 s.
+3. **Test audio**: two scenes of the elevator demo (Demo Channel, voice of the channel, en-US, test mode 24 kHz): one short (5–8 s) and
+   one long (20–30 s). Claude picks them and tells the owner which.
+
+## Part A
+### A1. Rhubarb in the renderer image
+New stage `rhubarb` in `docker/renderer/Dockerfile`: builds **Rhubarb Lip Sync v1.14.0** from the source tarball of the official
+release (sha256 pinned in the Dockerfile; cmake + boost from Debian). The runtime image is `node:22-bookworm-slim`, so build on
+**`debian:bookworm-slim`** (same glibc). The 05/12 test built on trixie, and that binary would not run on bookworm. If bookworm's toolchain
+fails, link statically and say so. Copy the binary and its `res/` (PocketSphinx models) to `/opt/rhubarb/`, with the LICENSE (MIT).
+Nothing in `server.mjs` uses it. Check: `docker compose run --rm --no-deps renderer /opt/rhubarb/rhubarb --version`.
+
+### A2. Inputs and mouth set (Laravel, spike commands, no ledger row)
+- `pipeline:lipsync-input {video} {scene_id}`: copies the scene's narration WAV and its narration text (without audio tags) to
+  `spikes/lipsync/input/<scene_id>/{audio.wav,dialog.txt}` on the `local` disk (the renderer reads it under `MEDIA_ROOT`). Prints
+  duration and sample rate.
+- `pipeline:mouth-spike {--character=} {--base=} {--force}`: builds one mouth set in `spikes/lipsync/mouths/<timestamp>/`:
+  1. **Base** (`base.jpg`, 16:9): Gemini image (same model, size and `minimal` thinking as scenes) with the approved **sheet and set** as
+     input images, in that order: medium close-up of the character from the bible, front-facing, head still, centred, relaxed closed mouth
+     (Rhubarb X), in the set, no text. With `--base=<path on the local disk>` (e.g. a frame of a bank clip), that image is used instead,
+     with no call.
+  2. **Mouths A–H** (`mouth-A.jpg` … `mouth-H.jpg`): one Gemini edit per shape with **only the base as input image**: "Return the same
+     image unchanged in every pixel except the mouth, which now shows: {shape}". Shapes (Rhubarb): A closed, lips pressed (P B M); B
+     slightly open, teeth together (K S T EE); C open (EH AE); D wide open (AA); E slightly rounded (AO ER); F puckered (UW OW W); G upper
+     teeth on lower lip (F V); H tongue behind upper teeth, open (L). X = the base itself.
+  3. **Eyes closed** (`blink.jpg`): one more edit, same rule, eyes closed.
+  4. **Boxes**: for each variant, the bounding box of the pixel difference to the base (threshold configurable, padded 15%). Union for
+     the mouths → `mouth_box`; blink → `eye_box`. **Drift**: mean absolute difference outside the box per variant. If it is above the
+     threshold, Gemini moved the whole image and the patch approach fails for that variant: print it.
+  5. `manifest.json`: files, boxes, drift per variant, prompts, tokens and real cost per call (from `usage`, else estimated and labelled
+     so), elapsed time.
+  Shows the estimate (10 images, ~US$ 0.40) and asks for confirmation unless `--force`. Missing key, unknown character, no approved
+  sheet/set → clear error, nothing sent. Records **no** `cost_ledger` row (like `pipeline:clip-spike`).
+
+### A3. Composition `renderer/spikes/lipsync/talking_rhubarb/` (HyperFrames, 1920×1080, 30 fps, duration = audio + 1 s)
+- Layers: `base.jpg` full frame (cover); the **mouth patch** = the crop of `mouth-<shape>.jpg` at `mouth_box`, placed at the same spot,
+  with feathered edges (CSS radial mask); the **eye patch** (`blink.jpg` at `eye_box`) shown for 4 frames every 3–5 s (seeded PRNG, never
+  during a D/C shape).
+- Mouth cues from Rhubarb's JSON (`mouthCues[{start,end,value}]`), shape at a frame = the cue covering `t`, pure function of the seek time
+  (no timers). Idle motion on the **whole group** (base + patches together, so the mouth stays aligned): breathing scale 1.000 ↔ 1.006
+  and a slow drift, both sines of `t`.
+- `renderer/spikes/lipsync/run.mjs <scene_id> <mouth-set> [--recognizer=pocketSphinx|phonetic]`: runs
+  `rhubarb -f json --extendedShapes GHX -r <recognizer> --dialogFile dialog.txt audio.wav` (times it), stages the composition like the
+  T21 runner (`_shared`, GSAP vendor), lints, renders with `renderArgs()` from `lib/args.mjs` (same arguments as scenes), then **muxes the
+  scene WAV** with FFmpeg so the owner can judge sync. Writes `spikes/lipsync/out/<scene>-rhubarb-<recognizer>.mp4` + `.json` (Rhubarb
+  s per audio second, render s per video second, peak RSS like T21) + `.framemd5`; `compare` like T21 (two renders frame-identical).
+- Run both recognizers: `pocketSphinx` (English only, uses the dialog) and `phonetic` (any language, needed for pt-BR channels).
+
+### Tests (Part A)
+Commands: request bodies (base: sheet then set; mouths: base only), prompts per shape, estimate and confirmation, decline → nothing sent,
+`--base` skips the call, box and drift maths on fixture images (known diff rectangle, whole-image shift flagged), no ledger row, files
+written, input command copies WAV and strips audio tags. Renderer: `node --test` still green; the composition lints clean.
+
+## Part B (Claude, host)
+1. Setup under `~/video-pipeline-spikes/musetalk/`: `uv venv --python 3.12`. **First** try the MLX port (`mlx-community/MuseTalk-1.5-*`,
+   follow its model card). If it has no runnable inference, use the official repository (`TMElyralab/MuseTalk`, v1.5) with PyTorch on
+   `mps`. Weights only from the official Hugging Face repos. Record the commit, versions, sha256 of the weights and the license of every
+   component (MuseTalk, whisper, DWPose, face parsing, VAE).
+2. Inputs (copied out of the media volume with `docker compose cp`): the same two scene WAVs; base video = a Cogwick bank clip trimmed or
+   looped (ping-pong) to the audio length; also the A2 `base.jpg` turned into a still video, for a same-frame comparison with Part A.
+3. Measure: wall time per video second, peak memory, frames where the face was not detected, output resolution and sharpness of the mouth
+   area in 1080p, artifacts (glasses, moustache, teeth), sync by eye. Mux the WAV in the same way.
+4. Nothing leaves the machine except the weight downloads.
+
+## Report and comparison
+- `renderer/spikes/lipsync/README.md` (Part A by the agent; Claude appends Part B): a table per scene and method with s per video second,
+  cost (one-time / per video), frame-identical yes/no, failures, plus what a production version would need (mouth set per character
+  stored where; 9:16 for Shorts; scenes longer than a clip).
+- `spikes/lipsync/out/compare-<scene>.mp4` (gitignored): Rhubarb pocketSphinx | Rhubarb phonetic | MuseTalk side by side, with the audio.
+  The owner watches and decides (next decision).
+
+Acceptance (Part A): `rhubarb --version` in the image; pest green (`-e DB_DATABASE=video_pipeline_testing_t23`); `pint --test`; Larastan;
+never `pest --parallel`; composition lints clean; with the fixture mouth set in `renderer/spikes/lipsync/fixtures/` (flat coloured patches,
+no Gemini), a render exists, has audio, and two renders are frame-identical. Do not commit. Report real output and deviations.
