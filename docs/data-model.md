@@ -93,6 +93,26 @@ erDiagram
 | prompt | text, null | prompt usado (clipes gerados) |
 | meta | json, null | custo (`cost_ledger_ids`), modelo, uso |
 
+### animations
+| Coluna | Tipo | Nota |
+|---|---|---|
+| id | uuid | PK |
+| channel_id | uuid FK, nullable | null = animação global; a do canal substitui a global de mesma `key` (como templates, decisão 34) |
+| key | string | `^[a-z0-9_]+$`, máx. 64; única por canal e entre as globais (coluna gerada `global_key`, como em templates) |
+| name | string | |
+| disk, path | string | `animations/<id>.json` ou `.lottie` |
+| format | enum | `json` (Lottie) ou `lottie` (dotLottie) |
+| frames | int | `op − ip` da animação |
+| fps | decimal(6,3) | `fr` |
+| width, height | int | `w`, `h` |
+| sha256 | char(64) | |
+| size_bytes | int | máx. 5 MB |
+| loopable | bool, default false | repete até o fim da cena (decisão 107) |
+| license | string, null | ex.: «Lottie Simple License» |
+| source_url | string, null | |
+| tags | json, null | |
+| deleted_at | timestamp, null | soft delete |
+
 ### templates
 | Coluna | Tipo | Nota |
 |---|---|---|
