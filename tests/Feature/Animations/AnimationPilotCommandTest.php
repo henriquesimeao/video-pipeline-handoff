@@ -81,7 +81,9 @@ describe('pipeline:animation-pilot', function (): void {
             ->and(File::get($folder.'/scene.mp4'))->toStartWith('MP4-pilot-s003-')
             ->and($report['prompt_version'])->toBe(AnimationPromptBuilder::PROMPT_VERSION)
             ->and($report['model'])->toBe('claude-opus-5-5')
-            ->and($report['effort'])->toBe('high')
+            ->and($report['effort'])->toBe('medium')
+            ->and($report['max_tokens'])->toBe(64_000)
+            ->and((float) $report['estimate']['call_ceiling_usd'])->toBeGreaterThan(1.28)->toBeLessThan(1.4)
             ->and($report['success'])->toBeTrue()
             ->and($report['successful_attempt'])->toBe(1)
             ->and($report['usage']['input_tokens'])->toBe(6_000)
@@ -206,7 +208,37 @@ describe('pipeline:animation-pilot', function (): void {
         'renderer down' => [fn () => RenderFakes::fakeService(healthy: false), 'O renderer não está pronto'],
         'no three.js (no /lint)' => [fn () => RenderFakes::fakeService(three: null), 'O renderer não tem o three.js (/health sem «three»)'],
         'no guard.js' => [fn () => File::delete(PilotFakes::templatesPath().'/generated_animation/landscape/guard.js'), 'Os templates do renderer não têm generated_animation/landscape/guard.js'],
+        'invalid effort' => [fn () => config()->set('pipeline.animation.effort', 'extreme'), 'ANIMATION_EFFORT inválido («extreme»): use low, medium, high, xhigh.'],
+        'invalid max tokens' => [fn () => config()->set('pipeline.animation.max_tokens', 'abc'), 'ANIMATION_MAX_TOKENS inválido («abc»): use um número inteiro de 1000 a 128000.'],
+        'max tokens too high' => [fn () => config()->set('pipeline.animation.max_tokens', '200000'), 'ANIMATION_MAX_TOKENS inválido («200000»)'],
+        'invalid estimated output' => [fn () => config()->set('pipeline.animation.estimated_output_tokens', '0'), 'ANIMATION_ESTIMATED_OUTPUT_TOKENS inválido («0»)'],
     ]);
+
+    it('prints the effort, the output cap and the ceiling of one call next to the estimate', function (): void {
+        $video = PilotFakes::video(PilotFakes::generatedScene('s003'));
+        config()->set('pipeline.animation.effort', 'xhigh');
+        config()->set('pipeline.animation.max_tokens', '100000');
+        fakeClaude([AnthropicFakes::answer()]);
+
+        // 100 000 tokens of output at US$ 20 per 1M = 2.0000, plus the input (about 6 000 tokens = 0.02…).
+        $this->artisan('pipeline:animation-pilot', ['video' => $video->getKey(), 'scene' => 's003', '--yes' => true])
+            ->expectsOutputToContain('Modelo claude-opus-5-5, effort xhigh, máx. 100000 tokens de saída por chamada, até 3 chamadas, prompt animation-pilot.4.')
+            ->expectsOutputToContain('Estimativa da 1ª chamada: ~')
+            ->expectsOutputToContain('Teto de uma chamada (entrada estimada + 100000 tokens de saída ao preço de saída): US$ 2.0')
+            ->assertExitCode(0);
+    });
+
+    it('sends the configured effort and output cap to the API', function (): void {
+        $video = PilotFakes::video(PilotFakes::generatedScene('s003'));
+        config()->set('pipeline.animation.effort', 'low');
+        config()->set('pipeline.animation.max_tokens', '40000');
+        $client = fakeClaude([AnthropicFakes::answer()]);
+
+        $this->artisan('pipeline:animation-pilot', ['video' => $video->getKey(), 'scene' => 's003', '--yes' => true])->assertExitCode(0);
+
+        expect($client->requests[0]->effort)->toBe('low')
+            ->and($client->requests[0]->maxTokens)->toBe(40_000);
+    });
 
     it('refuses an unknown video and a scene without brief', function (): void {
         $client = fakeClaude([AnthropicFakes::answer()]);

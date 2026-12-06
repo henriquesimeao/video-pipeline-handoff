@@ -21,7 +21,7 @@ use RuntimeException;
 final class AnimationPilotExport
 {
     /**
-     * @param  array{first: AnthropicUsage, first_usd: string, worst_usd: string}|null  $estimate
+     * @param  array{first: AnthropicUsage, first_usd: string, worst_usd: string, ceiling_usd?: string}|null  $estimate
      * @return array{directory: string, files: list<string>, report: array<string, mixed>}
      *
      * @throws RuntimeException when the folder cannot be written
@@ -75,7 +75,7 @@ final class AnimationPilotExport
 
     /**
      * @param  list<string>  $files
-     * @param  array{first: AnthropicUsage, first_usd: string, worst_usd: string}|null  $estimate
+     * @param  array{first: AnthropicUsage, first_usd: string, worst_usd: string, ceiling_usd?: string}|null  $estimate
      * @return array<string, mixed>
      */
     private static function report(AnimationScene $scene, PilotRun $run, array $files, ?array $estimate): array
@@ -106,6 +106,7 @@ final class AnimationPilotExport
                 'first_call' => $estimate['first']->toArray(),
                 'first_call_usd' => $estimate['first_usd'],
                 'all_attempts_usd' => $estimate['worst_usd'],
+                'call_ceiling_usd' => $estimate['ceiling_usd'] ?? null,
             ],
             'attempts' => array_map(static fn (PilotAttempt $attempt): array => $attempt->toArray(), $run->attempts),
             'usage' => $run->usage()->toArray(),

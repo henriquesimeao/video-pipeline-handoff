@@ -17,11 +17,15 @@ namespace App\Domain\Animations\Pilot;
  *   brand variables of `_shared/scene.css`, the layouts and the answer format.
  * - {@see user()}: the scene — brief, narration, word times from the scene start, length, time limit, texts, layout.
  * - {@see correction()}: a new single-turn request with the scene, the previous page (when there was one) and the
- *   errors to fix. Thinking blocks are never replayed.
+ *   errors to fix; after an answer cut at the output limit, the scene and the instruction to think briefly and write
+ *   a complete page of at most 25 KB. Thinking blocks are never replayed.
  */
 final class AnimationPromptBuilder
 {
-    public const string PROMPT_VERSION = 'animation-pilot.3';
+    public const string PROMPT_VERSION = 'animation-pilot.4';
+
+    /** Size asked for the page of the correction that follows an answer cut at the output limit. */
+    public const int CUT_PAGE_MAX_KB = 25;
 
     /**
      * Longest text of one error sent back to Claude: a page message of the renderer (up to 2 000 characters) with
@@ -311,10 +315,25 @@ JSON;
     /**
      * The correction request: the scene again, the errors, and the previous page when the answer had one.
      *
+     * After an answer cut at the output limit (`$cut`) the same request would be cut again, so the correction does
+     * not resend the errors or the previous page: it says the answer ran out of output, and asks for a brief think
+     * and a complete, smaller page ({@see CUT_PAGE_MAX_KB}).
+     *
      * @param  list<string>  $errors
      */
-    public function correction(AnimationScene $scene, ?string $previousHtml, array $errors): string
+    public function correction(AnimationScene $scene, ?string $previousHtml, array $errors, bool $cut = false): string
     {
+        if ($cut) {
+            $kb = self::CUT_PAGE_MAX_KB;
+
+            return implode("\n", [
+                $this->user($scene),
+                '',
+                "Your previous answer for this scene ran out of output before the page was complete, so none of it could be used.\n\n"
+                ."Think briefly, then write the complete page directly: at most {$kb} KB. Use a simpler scene if needed (fewer elements and tweens), still in sync with the narration and following every rule. Answer with the complete page in one ```html code block and nothing else.",
+            ]);
+        }
+
         $list = implode("\n", array_map(
             static fn (string $error): string => '- '.mb_strimwidth(trim($error), 0, self::MAX_ERROR_CHARS, '…'),
             $errors === [] ? ['(no details)'] : $errors,

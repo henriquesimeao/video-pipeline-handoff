@@ -75,6 +75,7 @@ final class AnimationPilotCommand extends Command
         $layout = $this->option('layout');
 
         try {
+            AnimationPilot::assertConfigured();
             $cost->assertPriced(AnimationPilot::model());
             $folder->assertReady();
             $this->assertRenderer($renderer);
@@ -99,7 +100,14 @@ final class AnimationPilotCommand extends Command
             $this->warn('Outras cenas do vídeo ainda não têm áudio: a duração foi calculada só com o áudio desta cena (mais a cauda).');
         }
         $this->info('Brief: '.$scene->brief);
-        $this->info(sprintf('Modelo %s, effort %s, até %d chamadas, prompt %s.', AnimationPilot::model(), AnimationPilot::effort(), AnimationPilot::maxAttempts(), AnimationPromptBuilder::PROMPT_VERSION));
+        $this->info(sprintf(
+            'Modelo %s, effort %s, máx. %d tokens de saída por chamada, até %d chamadas, prompt %s.',
+            AnimationPilot::model(),
+            AnimationPilot::effort(),
+            AnimationPilot::maxTokens(),
+            AnimationPilot::maxAttempts(),
+            AnimationPromptBuilder::PROMPT_VERSION,
+        ));
         $this->info(sprintf(
             'Estimativa da 1ª chamada: ~%d tokens de entrada + ~%d de saída = US$ %s; com todas as %d chamadas: até ~US$ %s.',
             $estimate['first']->inputTokens,
@@ -107,6 +115,11 @@ final class AnimationPilotCommand extends Command
             $estimate['first_usd'],
             AnimationPilot::maxAttempts(),
             $estimate['worst_usd'],
+        ));
+        $this->info(sprintf(
+            'Teto de uma chamada (entrada estimada + %d tokens de saída ao preço de saída): US$ %s.',
+            AnimationPilot::maxTokens(),
+            $estimate['ceiling_usd'],
         ));
         $this->info('O custo real de cada chamada é registrado no cost_ledger com este vídeo e entra no orçamento dele.');
 

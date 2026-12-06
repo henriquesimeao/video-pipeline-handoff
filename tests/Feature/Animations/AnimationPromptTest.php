@@ -111,7 +111,7 @@ describe('AnimationPromptBuilder', function (): void {
         $system = prompts()->system();
         $flat = (string) preg_replace('/\s+/', ' ', $system);
 
-        expect(AnimationPromptBuilder::PROMPT_VERSION)->toBe('animation-pilot.3')
+        expect(AnimationPromptBuilder::PROMPT_VERSION)->toBe('animation-pilot.4')
             ->and($system)->toContain("<!DOCTYPE html>\n<html lang=\"en\" data-composition-variables=")
             ->and($system)->toContain("<head>\n".GeneratedPage::CSP_META."\n".GeneratedPage::GUARD_SCRIPT)
             ->and($system)->toContain("<style>\n  ".GeneratedPage::SHARED_CSS_IMPORT)

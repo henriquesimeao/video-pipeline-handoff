@@ -199,9 +199,13 @@ return [
     |
     | `pipeline:animation-pilot` (decision 110): Claude writes the HyperFrames
     | page of one scene (`generated_animation`). model / effort: the Messages
-    | API model id and `output_config.effort`; max_tokens: output cap of one
-    | call; max_attempts: calls per run (the first + corrections).
-    | estimated_output_tokens and chars_per_token feed the estimate shown
+    | API model id and `output_config.effort` (low, medium, high or xhigh; env
+    | ANIMATION_EFFORT; medium because at high the thinking used the whole
+    | output budget and no page was written); max_tokens: output cap of one
+    | call, thinking included (env ANIMATION_MAX_TOKENS, 1 000–128 000);
+    | max_attempts: calls per run (the first + corrections).
+    | estimated_output_tokens (env ANIMATION_ESTIMATED_OUTPUT_TOKENS) and
+    | chars_per_token feed the estimate shown
     | before each call (input ≈ characters / chars_per_token); the ledger
     | records the real usage at the `anthropic` prices `<model>-input` and
     | `<model>-output` (per 1M tokens). render_wait_seconds: longest wait for
@@ -215,10 +219,10 @@ return [
 
     'animation' => [
         'model' => 'claude-opus-5-5',
-        'effort' => 'high',
-        'max_tokens' => 32_000,
+        'effort' => env('ANIMATION_EFFORT', 'medium'),
+        'max_tokens' => env('ANIMATION_MAX_TOKENS', 64_000),
         'max_attempts' => 3,
-        'estimated_output_tokens' => 24_000,
+        'estimated_output_tokens' => env('ANIMATION_ESTIMATED_OUTPUT_TOKENS', 24_000),
         'chars_per_token' => 3.5,
         'render_wait_seconds' => 900,
         'queue_wait_seconds' => 3600,

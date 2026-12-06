@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use App\Domain\Animations\Claude\AnimationSettings;
 use App\Domain\Animations\Claude\AnthropicClient;
 use App\Domain\Animations\Claude\AnthropicFailure;
 use App\Domain\Animations\Claude\AnthropicUsage;
 use App\Domain\Animations\Pilot\AnimationPilot;
+use App\Domain\Animations\Pilot\AnimationPilotException;
 use App\Domain\Animations\Pilot\AnimationPromptBuilder;
 use App\Domain\Animations\Pilot\AnimationScene;
 use App\Domain\Animations\Pilot\AnimationSceneLoader;
@@ -72,8 +74,8 @@ describe('AnimationPilot', function (): void {
             ->and($run->attempts)->toHaveCount(1)
             ->and($client->requests)->toHaveCount(1)
             ->and($client->requests[0]->model)->toBe('claude-opus-5-5')
-            ->and($client->requests[0]->effort)->toBe('high')
-            ->and($client->requests[0]->maxTokens)->toBe(32_000)
+            ->and($client->requests[0]->effort)->toBe('medium')
+            ->and($client->requests[0]->maxTokens)->toBe(64_000)
             ->and($client->requests[0]->system)->toBe(app(AnimationPromptBuilder::class)->system())
             ->and($client->requests[0]->user)->toBe(app(AnimationPromptBuilder::class)->user($scene))
             // The folder: the page with the scene length, the guard and _shared, nothing else.
@@ -202,29 +204,56 @@ describe('AnimationPilot', function (): void {
             ->and(CostLedger::query()->count())->toBe(2);
     });
 
-    it('asks again after an answer cut at max_tokens, without a previous page', function (): void {
-        [$run, $client] = runPilot([AnthropicFailure::maxTokens(new AnthropicUsage(3_000, 32_000), 32_000), AnthropicFakes::answer()]);
+    it('asks again after an answer cut at max_tokens, without a previous page and without the same request', function (): void {
+        [$run, $client] = runPilot([AnthropicFailure::maxTokens(new AnthropicUsage(3_000, 64_000), 64_000), AnthropicFakes::answer()]);
+        $correction = $client->requests[1]->user;
 
         expect($run->succeeded())->toBeTrue()
             ->and($client->requests)->toHaveCount(2)
-            ->and($client->requests[1]->user)->toContain('Your previous answer for this scene failed')
-            ->and($client->requests[1]->user)->toContain('stop_reason max_tokens')
-            ->and($client->requests[1]->user)->toContain('Write the page again from scratch')
+            ->and($correction)->not->toBe($client->requests[0]->user)
+            ->and($correction)->toStartWith($client->requests[0]->user)
+            ->and($correction)->toContain('ran out of output before the page was complete')
+            ->and($correction)->toContain('Think briefly, then write the complete page directly: at most 25 KB.')
+            ->and($correction)->toContain('Use a simpler scene if needed')
+            ->and($correction)->not->toContain('Your previous answer for this scene failed')
+            ->and($correction)->not->toContain('Write the page again from scratch')
             ->and(CostLedger::query()->count())->toBe(4);
     });
 
-    it('keeps the last page for the correction when a later answer has none', function (): void {
+    it('treats an answer cut at the context window like a cut at max_tokens', function (): void {
+        [$run, $client] = runPilot([AnthropicFailure::contextWindow(new AnthropicUsage(3_000, 40_000)), AnthropicFakes::answer()]);
+
+        expect($run->succeeded())->toBeTrue()
+            ->and($client->requests[1]->user)->toContain('Think briefly, then write the complete page directly: at most 25 KB.');
+    });
+
+    it('goes back to the generic correction when the call after a cut fails for another reason', function (): void {
+        $bad = str_replace(GeneratedPage::GUARD_SCRIPT, '', AnthropicFakes::page());
+
+        [, $client] = runPilot([
+            AnthropicFailure::maxTokens(new AnthropicUsage(3_000, 64_000), 64_000),
+            AnthropicFakes::answer($bad),
+            AnthropicFakes::answer(),
+        ]);
+
+        expect($client->requests[1]->user)->toContain('Think briefly')
+            ->and($client->requests[2]->user)->toContain('rejected with these errors')
+            ->and($client->requests[2]->user)->toContain('[guard_script]')
+            ->and($client->requests[2]->user)->not->toContain('Think briefly');
+    });
+
+    it('does not resend the earlier page when a cut follows a rejected page', function (): void {
         $bad = str_replace(GeneratedPage::GUARD_SCRIPT, '', AnthropicFakes::page());
 
         [, $client] = runPilot([
             AnthropicFakes::answer($bad),
-            AnthropicFailure::maxTokens(new AnthropicUsage(3_000, 32_000), 32_000),
+            AnthropicFailure::maxTokens(new AnthropicUsage(3_000, 64_000), 64_000),
             AnthropicFakes::answer(),
         ]);
 
-        expect($client->requests[2]->user)->toContain("```html\n".$bad."\n```")
-            ->and($client->requests[2]->user)->toContain('[guard_script]')
-            ->and($client->requests[2]->user)->toContain('stop_reason max_tokens');
+        expect($client->requests[1]->user)->toContain("```html\n".$bad."\n```")
+            ->and($client->requests[2]->user)->toContain('ran out of output before the page was complete')
+            ->and($client->requests[2]->user)->not->toContain("```html\n".$bad);
     });
 
     it('stops without another call when the renderer is unreachable', function (): void {
@@ -263,6 +292,8 @@ describe('AnimationPilot', function (): void {
         expect($estimate['first']->inputTokens)->toBe($input)
             ->and($estimate['first']->outputTokens)->toBe(24_000)
             ->and($estimate['first_usd'])->toBe(CostMath::add(CostMath::cost((string) $input, '4.000000', 1_000_000), '0.4800'))
+            // The ceiling of one call: its input plus max_tokens (64 000) of output at US$ 20 per 1M = 1.2800.
+            ->and($estimate['ceiling_usd'])->toBe(CostMath::add(CostMath::cost((string) $input, '4.000000', 1_000_000), '1.2800'))
             // Two corrections, each sending back a page of about the estimated output.
             ->and($estimate['worst_usd'])->toBe(CostMath::add(
                 CostMath::cost((string) (3 * $input + 2 * 24_000), '4.000000', 1_000_000),
@@ -555,5 +586,124 @@ describe('AnimationPilot and the renderer (T24d)', function (): void {
                 ->and($client->requests)->toHaveCount(1)
                 ->and(CostLedger::query()->count())->toBe(2);
         }
+    });
+});
+
+/**
+ * The `pipeline.animation` block as the config file builds it with these environment variables set.
+ *
+ * @param  array<string, string>  $env
+ * @return array<string, mixed>
+ */
+function animationConfigWithEnv(array $env): array
+{
+    foreach ($env as $name => $value) {
+        putenv("{$name}={$value}");
+    }
+
+    try {
+        return (require config_path('pipeline.php'))['animation'];
+    } finally {
+        foreach (array_keys($env) as $name) {
+            putenv($name);
+        }
+    }
+}
+
+describe('AnimationPilot output budget (T24h)', function (): void {
+    it('defaults to effort medium, 64 000 output tokens and a 24 000 token estimate', function (): void {
+        $config = animationConfigWithEnv([]);
+
+        expect($config['effort'])->toBe('medium')
+            ->and($config['max_tokens'])->toBe(64_000)
+            ->and($config['estimated_output_tokens'])->toBe(24_000)
+            ->and(AnimationSettings::problems())->toBe([]);
+    });
+
+    it('reads effort, max tokens and the estimated output from the environment', function (): void {
+        $config = animationConfigWithEnv([
+            'ANIMATION_EFFORT' => 'xhigh',
+            'ANIMATION_MAX_TOKENS' => '100000',
+            'ANIMATION_ESTIMATED_OUTPUT_TOKENS' => '30000',
+        ]);
+        config()->set('pipeline.animation', [...config('pipeline.animation'), ...$config]);
+
+        $scene = pilotScene();
+        [, $client] = runPilot([AnthropicFakes::answer()], $scene);
+        $estimate = app(AnimationPilot::class)->estimate($scene);
+
+        // Env values are strings; the request carries them as the integer and the lower-case effort.
+        expect($config['effort'])->toBe('xhigh')
+            ->and($config['max_tokens'])->toBe('100000')
+            ->and($client->requests[0]->effort)->toBe('xhigh')
+            ->and($client->requests[0]->maxTokens)->toBe(100_000)
+            ->and($estimate['first']->outputTokens)->toBe(30_000)
+            ->and($estimate['ceiling_usd'])->toBe(CostMath::add(CostMath::cost((string) $estimate['first']->inputTokens, '4.000000', 1_000_000), '2.0000'));
+    });
+
+    it('accepts the effort in any case and the limits of the range', function (string $effort, string $maxTokens, string $estimated): void {
+        config()->set('pipeline.animation.effort', $effort);
+        config()->set('pipeline.animation.max_tokens', $maxTokens);
+        config()->set('pipeline.animation.estimated_output_tokens', $estimated);
+
+        expect(AnimationSettings::problems())->toBe([])
+            ->and(AnimationSettings::effort())->toBe(strtolower(trim($effort)))
+            ->and(AnimationSettings::maxTokens())->toBe((int) $maxTokens)
+            ->and(AnimationSettings::estimatedOutputTokens())->toBe((int) $estimated);
+    })->with([
+        'low, minimum' => ['low', '1000', '1'],
+        'spaces and case' => [' High ', ' 64000 ', '24000'],
+        'xhigh, maximum' => ['XHIGH', '128000', '128000'],
+    ]);
+
+    it('refuses invalid settings before any paid call, naming the variable', function (string $key, mixed $value, string $message): void {
+        config()->set("pipeline.animation.{$key}", $value);
+        $client = AnthropicFakes::client([AnthropicFakes::answer()]);
+        app()->instance(AnthropicClient::class, $client);
+        $scene = pilotScene();
+
+        expect(AnimationSettings::problems())->toHaveCount(1)
+            ->and(fn () => AnimationPilot::assertConfigured())->toThrow(AnimationPilotException::class, $message)
+            ->and(fn () => AnimationPilot::assertConfigured())->toThrow(AnimationPilotException::class, 'Corrija o .env; nada foi enviado ao Claude.')
+            ->and(fn () => app(AnimationPilot::class)->run($scene))->toThrow(AnimationPilotException::class, $message)
+            ->and($client->requests)->toBe([])
+            ->and(CostLedger::query()->count())->toBe(0);
+    })->with([
+        'effort unknown' => ['effort', 'extreme', 'ANIMATION_EFFORT inválido («extreme»): use low, medium, high, xhigh.'],
+        'effort empty' => ['effort', '', 'ANIMATION_EFFORT inválido («»): use low, medium, high, xhigh.'],
+        'max tokens text' => ['max_tokens', 'lots', 'ANIMATION_MAX_TOKENS inválido («lots»): use um número inteiro de 1000 a 128000.'],
+        'max tokens below range' => ['max_tokens', '999', 'ANIMATION_MAX_TOKENS inválido («999»)'],
+        'max tokens above range' => ['max_tokens', 128_001, 'ANIMATION_MAX_TOKENS inválido («128001»)'],
+        'max tokens decimal' => ['max_tokens', '64000.5', 'ANIMATION_MAX_TOKENS inválido («64000.5»)'],
+        'max tokens negative' => ['max_tokens', '-5', 'ANIMATION_MAX_TOKENS inválido («-5»)'],
+        'estimated zero' => ['estimated_output_tokens', '0', 'ANIMATION_ESTIMATED_OUTPUT_TOKENS inválido («0»): use um número inteiro de 1 a 128000.'],
+        'estimated above range' => ['estimated_output_tokens', '128001', 'ANIMATION_ESTIMATED_OUTPUT_TOKENS inválido («128001»)'],
+    ]);
+
+    it('lists every invalid setting at once', function (): void {
+        config()->set('pipeline.animation.effort', 'x');
+        config()->set('pipeline.animation.max_tokens', '5');
+        config()->set('pipeline.animation.estimated_output_tokens', 'y');
+
+        expect(AnimationSettings::problems())->toHaveCount(3)
+            ->and(AnimationSettings::effort())->toBe('medium')
+            ->and(AnimationSettings::maxTokens())->toBe(64_000)
+            ->and(AnimationSettings::estimatedOutputTokens())->toBe(24_000);
+    });
+
+    it('asks, after a cut, for a shorter page without the previous page or the errors', function (): void {
+        $scene = pilotScene();
+        $builder = app(AnimationPromptBuilder::class);
+        $generic = $builder->correction($scene, '<html>old</html>', ['[lint] bad']);
+        $afterCut = $builder->correction($scene, '<html>old</html>', ['[lint] bad'], cut: true);
+
+        expect($afterCut)->not->toBe($generic)
+            ->and($afterCut)->toStartWith($builder->user($scene))
+            ->and($afterCut)->toContain('ran out of output before the page was complete, so none of it could be used.')
+            ->and($afterCut)->toContain('Think briefly, then write the complete page directly: at most 25 KB.')
+            ->and($afterCut)->toContain('Use a simpler scene if needed')
+            ->and($afterCut)->not->toContain('<html>old</html>')
+            ->and($afterCut)->not->toContain('[lint] bad')
+            ->and($generic)->not->toContain('Think briefly');
     });
 });

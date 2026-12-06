@@ -22,7 +22,7 @@ use InvalidArgumentException;
  * force at the São Paulo date ({@see CostEstimator}).
  *
  * Estimate before a call: input ≈ characters of system + user / `pipeline.animation.chars_per_token` (rounded up),
- * output = `pipeline.animation.estimated_output_tokens`.
+ * output = `pipeline.animation.estimated_output_tokens` ({@see AnimationSettings}).
  */
 final readonly class AnimationCost
 {
@@ -62,9 +62,7 @@ final readonly class AnimationCost
 
     public static function estimatedOutputTokens(): int
     {
-        $tokens = config('pipeline.animation.estimated_output_tokens');
-
-        return is_int($tokens) && $tokens > 0 ? $tokens : 24_000;
+        return AnimationSettings::estimatedOutputTokens();
     }
 
     /**

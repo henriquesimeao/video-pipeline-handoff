@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Domain\Animations\Pilot;
 
 use App\Domain\Animations\Claude\AnimationCost;
+use App\Domain\Animations\Claude\AnimationSettings;
 use App\Domain\Animations\Claude\AnthropicClient;
 use App\Domain\Animations\Claude\AnthropicFailure;
 use App\Domain\Animations\Claude\AnthropicRequest;
@@ -32,7 +33,10 @@ use Throwable;
  *
  * Only failures of the page go back to Claude in the next call (at most `pipeline.animation.max_attempts` calls per
  * run): the PHP checks, a `/lint` result with errors, a 422 `invalid_composition`, a 500 `snapshot_failed`, and a
- * render job that failed with the page's message (`generated_animation page failed|refused: …`). The renderer's page
+ * render job that failed with the page's message (`generated_animation page failed|refused: …`). An answer cut at
+ * `max_tokens` (or at the context window) gets a different correction: the same scene, no previous page, and the
+ * instruction to think briefly and write a smaller page ({@see AnimationPromptBuilder::correction()}). The
+ * renderer's page
  * messages go back in full (up to 2 000 characters). Every other failure ends the run without another paid call
  * ({@see PilotStopped}, pt_BR): missing key, HTTP or connection error of the API, refusal, any other renderer answer
  * (503 `engine_unavailable` or still `busy`, 507, other 422s, 404, 5xx, unreachable, the token refused), a render job
@@ -66,16 +70,27 @@ final readonly class AnimationPilot
 
     public static function effort(): string
     {
-        $effort = config('pipeline.animation.effort');
-
-        return is_string($effort) && $effort !== '' ? $effort : 'high';
+        return AnimationSettings::effort();
     }
 
     public static function maxTokens(): int
     {
-        $tokens = config('pipeline.animation.max_tokens');
+        return AnimationSettings::maxTokens();
+    }
 
-        return is_int($tokens) && $tokens > 0 ? $tokens : 32_000;
+    /**
+     * Fails before any paid call when `ANIMATION_EFFORT`, `ANIMATION_MAX_TOKENS` or
+     * `ANIMATION_ESTIMATED_OUTPUT_TOKENS` is invalid.
+     *
+     * @throws AnimationPilotException
+     */
+    public static function assertConfigured(): void
+    {
+        $problems = AnimationSettings::problems();
+
+        if ($problems !== []) {
+            throw new AnimationPilotException(implode(' ', $problems).' Corrija o .env; nada foi enviado ao Claude.');
+        }
     }
 
     public static function maxAttempts(): int
@@ -86,10 +101,11 @@ final readonly class AnimationPilot
     }
 
     /**
-     * Estimate of the first call, and of a run that uses every attempt (each correction also sends back a page of
-     * about the estimated output).
+     * Estimate of the first call, of a run that uses every attempt (each correction also sends back a page of about
+     * the estimated output), and the ceiling of one call: its input plus `max_tokens` of output at the output price
+     * (what a call that thinks until the cap would cost).
      *
-     * @return array{first: AnthropicUsage, first_usd: string, worst_usd: string}
+     * @return array{first: AnthropicUsage, first_usd: string, worst_usd: string, ceiling_usd: string}
      */
     public function estimate(AnimationScene $scene): array
     {
@@ -105,16 +121,20 @@ final readonly class AnimationPilot
             'first' => $first,
             'first_usd' => $this->cost->costOf(self::model(), $first),
             'worst_usd' => $this->cost->costOf(self::model(), $worst),
+            'ceiling_usd' => $this->cost->costOf(self::model(), new AnthropicUsage($first->inputTokens, self::maxTokens())),
         ];
     }
 
     /**
      * @param  (Closure(string): void)|null  $say
      *
+     * @throws AnimationPilotException when the output budget settings are invalid (before any call)
      * @throws PilotInterrupted on an unexpected error, with the attempts made so far
      */
     public function run(AnimationScene $scene, ?Closure $say = null): PilotRun
     {
+        self::assertConfigured();
+
         $say ??= static function (string $line): void {};
         $runId = now(self::timezone())->format('Ymd-His').'-'.Str::lower(substr((string) Str::ulid(), -6));
         $runDir = AnimationPilotFolder::runDir($scene, $runId);
@@ -124,9 +144,10 @@ final readonly class AnimationPilot
         $unexpected = null;
         $previousHtml = null;
         $errors = [];
+        $cut = false;
 
         for ($number = 1; $number <= self::maxAttempts(); $number++) {
-            $user = $number === 1 ? $this->prompts->user($scene) : $this->prompts->correction($scene, $previousHtml, $errors);
+            $user = $number === 1 ? $this->prompts->user($scene) : $this->prompts->correction($scene, $previousHtml, $errors, $cut);
             $estimated = AnimationCost::estimatedUsage($system, $user);
             $attempt = new PilotAttempt($number, $number === 1 ? 'initial' : 'correction', $this->cost->costOf(self::model(), $estimated), $estimated);
             $attempts[] = $attempt;
@@ -154,6 +175,7 @@ final readonly class AnimationPilot
 
             $previousHtml = $attempt->html ?? $previousHtml;
             $errors = $attempt->html === null && $previousHtml !== null ? [...$errors, ...$attempt->errors] : $attempt->errors;
+            $cut = in_array($attempt->stopReason, [AnthropicFailure::MAX_TOKENS, AnthropicFailure::CONTEXT_WINDOW], true);
         }
 
         $run = new PilotRun($runId, $runDir, self::model(), self::effort(), $attempts, $stopped);
