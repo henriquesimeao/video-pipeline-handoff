@@ -87,7 +87,8 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T16b | concluída, revisada e integrada (com T16c); 2112 testes na main; Remotion bloqueado no painel até integrar a T16a (renderer) |
 | T18a | cenas de personagem: banco de clipes + imagem com referências (decisão 104; Opus 5.5 high) — em execução no worktree t18a |
 | T18b | renderer: `/probe` + template `character_clip` nos dois motores (Opus 5.5 high) — em execução no worktree t18b |
-| T18c | spike do clipe com Gemini Omni Flash (Opus 5.5 high) — em execução no worktree t18c |
+| T18c | spike do clipe com Gemini Omni Flash (Opus 5.5 high) — implementada (2189 testes), revisada: 2 médias + baixas → T18e |
+| T18e | correções da revisão da T18c (Sonnet 5.5 high: lista fechada num comando de spike) — em execução no worktree t18c |
 | T17 | concluída, revisada e integrada (com T17b); 1998 testes; Professor Cogwick importado com `pipeline:character-import` (6 imagens, 9 expressões, pronto) |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
