@@ -17,10 +17,16 @@ abstract class RendererException extends RuntimeException
 {
     private const int MAX_MESSAGE_LENGTH = 300;
 
+    /** Longest {@see $detail} kept (the service cuts the page messages of a generated page at 2 000 too). */
+    public const int MAX_DETAIL_LENGTH = 2_000;
+
     /**
      * @param  list<string>  $logTail  output tail of a failed HyperFrames run (snapshots), when the service sent it
      * @param  int|null  $retryAfterSeconds  the `Retry-After` header of the answer (e.g. a 503 when every snapshot slot
      *                                       is taken), in seconds
+     * @param  string|null  $detail  the service's message in full (token removed, at most {@see MAX_DETAIL_LENGTH}
+     *                               characters), where the exception message keeps only {@see MAX_MESSAGE_LENGTH}:
+     *                               the animation pilot sends it back to Claude
      */
     final public function __construct(
         string $message,
@@ -28,6 +34,7 @@ abstract class RendererException extends RuntimeException
         public readonly ?string $errorCode = null,
         public readonly array $logTail = [],
         public readonly ?int $retryAfterSeconds = null,
+        public readonly ?string $detail = null,
     ) {
         parent::__construct($message, $status ?? 0);
     }
@@ -78,7 +85,7 @@ abstract class RendererException extends RuntimeException
         $retryAfter = trim($response->header('Retry-After'));
         $retryAfter = preg_match('/^\d{1,6}$/', $retryAfter) === 1 ? (int) $retryAfter : null;
 
-        return new $class($message, $status, $code, $tail, $retryAfter);
+        return new $class($message, $status, $code, $tail, $retryAfter, $detail === null ? null : mb_substr(trim($detail), 0, self::MAX_DETAIL_LENGTH));
     }
 
     /**

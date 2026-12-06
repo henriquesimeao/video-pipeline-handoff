@@ -17,6 +17,10 @@ namespace App\Domain\Render;
  * `dotlottie` (T22b, decision 107) is the pinned version of the dotLottie player the service writes into the
  * `lottie` compositions (null when its files are missing, or on an older image); it enters the input hash of a
  * `lottie` scene and is not part of `ok`.
+ *
+ * `three` (T24b, decision 110) is the version of three.js the service writes into the `generated_animation`
+ * compositions (null when its files are missing, or on an older image); not part of `ok`. It arrived with `/lint`
+ * (same image), so null also means "no `/lint`": the animation pilot refuses to start without it.
  */
 final readonly class RendererHealth
 {
@@ -29,6 +33,7 @@ final readonly class RendererHealth
         public ?string $remotionBundle = null,
         public ?string $clipFit = null,
         public ?string $dotlottie = null,
+        public ?string $three = null,
     ) {}
 
     public static function fromApi(mixed $data): self
@@ -50,6 +55,7 @@ final readonly class RendererHealth
             remotionBundle: $bundle !== null && preg_match('/^[0-9a-f]{64}$/', $bundle) === 1 ? $bundle : null,
             clipFit: $clipFit !== null && preg_match('/^[0-9a-f]{64}$/', $clipFit) === 1 ? $clipFit : null,
             dotlottie: $string('dotlottie'),
+            three: $string('three'),
         );
     }
 }

@@ -479,13 +479,13 @@ describe('params_schema the importer cannot use (decision 46)', function (): voi
     it('saves the seeded templates unchanged', function (): void {
         (new TemplateSeeder)->run();
 
-        foreach (Template::query()->whereIn('key', ['timeline', 'labeled_diagram', 'lottie'])->get() as $template) {
+        foreach (Template::query()->whereIn('key', ['timeline', 'labeled_diagram', 'lottie', 'generated_animation'])->get() as $template) {
             Livewire::test(EditTemplate::class, ['record' => $template->getRouteKey()])
                 ->call('save')
                 ->assertHasNoFormErrors();
         }
 
-        expect(Template::query()->count())->toBe(3);
+        expect(Template::query()->count())->toBe(4);
     });
 
     it('creates a template with a recursive tree schema', function (): void {
