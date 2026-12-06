@@ -13,6 +13,7 @@ html, body { overflow: hidden; background: #000; }
   --color-background: #0f172a;
   --color-background-rgb: 15, 23, 42;
   --color-text: #f8fafc;
+  --fade-color: #0f172a;
   --font-heading: Inter, "Noto Sans", sans-serif;
   --font-body: Inter, "Noto Sans", sans-serif;
   /* Safe area: 5 % of each side. */
@@ -82,5 +83,5 @@ html, body { overflow: hidden; background: #000; }
 }
 .lower-third.is-long { font-size: 38px; }
 
-/* Fade from / to black at the scene edges (decision 90); always on top. */
-.fade { left: 0; top: 0; width: 100%; height: 100%; background: #000; opacity: 0; z-index: 100; pointer-events: none; }
+/* Fade from / to `fade_color` (default: the background colour) at the scene edges (decision 90); always on top. */
+.fade { left: 0; top: 0; width: 100%; height: 100%; background: var(--fade-color, var(--color-background)); opacity: 0; z-index: 100; pointer-events: none; }

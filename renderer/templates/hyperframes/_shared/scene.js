@@ -9,7 +9,8 @@
  * back to the declared default. Text reaches the page only through `textContent`.
  *
  * Motion is deterministic: one paused GSAP timeline with absolute positions, registered by the template in
- * `window.__timelines[<composition id>]`, ending exactly at `duration_s` ({@link finish}).
+ * `window.__timelines[<composition id>]`, ending exactly at the root `data-duration` ({@link finish}); the scene
+ * length comes from that attribute (what HyperFrames renders), `duration_s` only when the root has none.
  */
 (function () {
   'use strict';
@@ -19,13 +20,14 @@
   var MEDIA = /^media\/[A-Za-z0-9_][A-Za-z0-9._-]*(\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
   var CONTROL = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/g;
   var DEFAULT_FONT_STACK = 'Inter, "Noto Sans", sans-serif';
-  /** One frame at the delivery frame rate (30 fps, decision 67). */
-  var FRAME_S = 1 / 30;
+  /** Frame rate when the root has no valid `data-fps` (decision 67). */
+  var DEFAULT_FPS = 30;
 
   var COMMON_DEFAULTS = {
     duration_s: 5,
     fade_in_ms: 300,
     fade_out_ms: 300,
+    fade_color: '',
     color_primary: '#1e40af',
     color_background: '#0f172a',
     color_text: '#f8fafc',
@@ -104,12 +106,46 @@
     return name === 'Inter' ? DEFAULT_FONT_STACK : '"' + name + '", ' + DEFAULT_FONT_STACK;
   }
 
+  /** A positive finite number from an attribute value, or null. */
+  function positive(value) {
+    if (typeof value !== 'string' || value.trim() === '') {
+      return null;
+    }
+    var parsed = Number(value);
+
+    return isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+
   /**
-   * Common variables, cleaned. Fades are clamped so that together they never exceed the scene.
+   * The composition root's `data-duration` (what HyperFrames renders: ceil(data-duration × fps) frames) and
+   * `data-fps` (default 30). The root is the element with `data-composition-id`.
+   *
+   * @returns {{duration: number|null, fps: number}}
    */
-  function common(raw) {
+  function rootTiming(root) {
+    var element = root || (typeof document !== 'undefined' && document.querySelector ? document.querySelector('[data-composition-id]') : null);
+    var read = function (name) {
+      return element && element.getAttribute ? element.getAttribute(name) : null;
+    };
+    var fps = positive(read('data-fps'));
+
+    return { duration: positive(read('data-duration')), fps: fps && fps <= 240 ? fps : DEFAULT_FPS };
+  }
+
+  /**
+   * Common variables, cleaned. The scene length is the root `data-duration` (T14c writes it, README "Frames");
+   * `duration_s` is only the fallback when the root has none. Fades are clamped so that together they never
+   * exceed the scene. `fade_color` defaults to `color_background` (decision 90: no dip to black).
+   *
+   * @param {object} raw variables from `window.__hyperframes.getVariables()`
+   * @param {Element} [root] composition root (default: the element with `data-composition-id`)
+   */
+  function common(raw, root) {
     var v = raw || {};
-    var duration = number(v.duration_s, COMMON_DEFAULTS.duration_s, 0.1, 86400);
+    var timing = rootTiming(root);
+    var duration = timing.duration !== null
+      ? Math.min(86400, Math.max(0.01, timing.duration))
+      : number(v.duration_s, COMMON_DEFAULTS.duration_s, 0.1, 86400);
     var fadeIn = number(v.fade_in_ms, COMMON_DEFAULTS.fade_in_ms, 0, 5000) / 1000;
     var fadeOut = number(v.fade_out_ms, COMMON_DEFAULTS.fade_out_ms, 0, 5000) / 1000;
     if (fadeIn + fadeOut > duration) {
@@ -117,13 +153,16 @@
       fadeIn *= scale;
       fadeOut *= scale;
     }
+    var colorBackground = color(v.color_background, COMMON_DEFAULTS.color_background);
 
     return {
       duration: duration,
+      fps: timing.fps,
       fadeIn: fadeIn,
       fadeOut: fadeOut,
+      fadeColor: color(v.fade_color, colorBackground),
       colorPrimary: color(v.color_primary, COMMON_DEFAULTS.color_primary),
-      colorBackground: color(v.color_background, COMMON_DEFAULTS.color_background),
+      colorBackground: colorBackground,
       colorText: color(v.color_text, COMMON_DEFAULTS.color_text),
       fontHeading: font(v.font_heading, COMMON_DEFAULTS.font_heading),
       fontBody: font(v.font_body, COMMON_DEFAULTS.font_body),
@@ -151,6 +190,7 @@
     root.style.setProperty('--color-text', scene.colorText);
     root.style.setProperty('--font-heading', fontStack(scene.fontHeading));
     root.style.setProperty('--font-body', fontStack(scene.fontBody));
+    root.style.setProperty('--fade-color', scene.fadeColor);
   }
 
   /** Shows an <img> with a media path; leaves it empty and invisible when the path is ''. */
@@ -167,13 +207,14 @@
   /**
    * Creates the paused timeline with the scene fades. The template registers it itself in
    * `window.__timelines` (HyperFrames lint looks for that line in the composition file).
-   * Frames are sampled at k / 30 s (decision 67), so the last frame of a scene is at duration − 1/30: the fade out
-   * ends there, and the first and last frames are fully black when the fades are on.
+   * Frames are sampled at k / fps (fps from the root `data-fps`, default 30), so the last frame of a scene is at
+   * duration − 1/fps: the fade out ends there, and the first and last frames are fully `fade_color` when the
+   * fades are on.
    */
   function timeline(scene) {
     var tl = gsap.timeline({ paused: true });
     var fade = byId('fade');
-    var lastFrame = Math.max(0, scene.duration - FRAME_S);
+    var lastFrame = Math.max(0, scene.duration - 1 / scene.fps);
     if (fade) {
       if (scene.fadeIn > 0) {
         tl.fromTo(fade, { opacity: 1 }, { opacity: 0, duration: scene.fadeIn, ease: 'power1.out' }, 0);
@@ -245,6 +286,7 @@
     media: media,
     choice: choice,
     graphemes: graphemes,
+    rootTiming: rootTiming,
     common: common,
     byId: byId,
     setText: setText,

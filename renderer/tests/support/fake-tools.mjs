@@ -6,8 +6,13 @@
  * FAKE_HF_SLEEP_MS: extra sleep before a render, snapshot or ffmpeg step does its work (any mode).
  * FAKE_PID_FILE: a render, snapshot or ffmpeg step writes its pid there when it starts.
  * FAKE_FF_FAIL_ON: an ffmpeg call with an argument containing this text exits 1.
+ * FAKE_FF_FRAME_DELTA: frames added to the concatenated video (e.g. -1 to simulate a dropped frame).
+ * FAKE_MUSIC_LUFS: integrated loudness reported for a single-file measure of a file named like music (default -10).
+ * FAKE_LOUDNORM_TYPE: normalization type of every loudnorm block (default: linear when `linear=true`, else dynamic).
+ * FAKE_EBUR128_I, FAKE_EBUR128_PEAK: integrated loudness and true peak of the ebur128 summary (default -14.1, -1.4).
+ * FAKE_FFPROBE_FAIL_ON: an ffprobe call whose file path contains this text exits 1.
  * ffmpeg (assembly steps) prints `-progress` lines, a loudnorm JSON block or an ebur128 summary when asked, and
- * writes `fake mp4 duration=<s>` to its output; ffprobe answers the assembly probes (see the branches below).
+ * writes `fake mp4 duration=<s> frames=<n>` to its output; ffprobe answers the assembly probes (see the branches below).
  */
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
@@ -17,6 +22,11 @@ const mode = process.env.FAKE_HF_MODE ?? 'ok';
 
 if (process.env.FAKE_CALLS_FILE) {
   appendFileSync(process.env.FAKE_CALLS_FILE, JSON.stringify({ tool, args }) + '\n');
+}
+
+if (tool === 'ffprobe' && process.env.FAKE_FFPROBE_FAIL_ON && args.at(-1)?.includes(process.env.FAKE_FFPROBE_FAIL_ON)) {
+  console.error(`${args.at(-1)}: moov atom not found`);
+  process.exit(1);
 }
 
 /** Value of `--name=value` or `--name value`. */
@@ -45,23 +55,27 @@ async function startWork() {
 }
 
 if (tool === 'ffprobe' && args.includes('json') && args.some((arg) => arg.includes('codec_name'))) {
-  // Video probe of the assembly: "portrait" in the name → 1080x1920, "fps25" → 25 fps, "broken" → unreadable;
-  // files written by the fake ffmpeg carry their duration.
+  // Video probe of the assembly: "portrait" in the name → 1080x1920, "fps25" → 25 fps, "broken" → unreadable,
+  // "notmp4" → a Matroska file; files written by the fake ffmpeg (or by tests) may carry `duration=<s>` and
+  // `frames=<n>` (default: duration × fps).
   const file = args.at(-1);
   if (file.includes('broken')) {
     console.error(`${file}: Invalid data found when processing input`);
     process.exit(1);
   }
-  let duration = '2.000000';
+  let content = '';
   try {
-    duration = /duration=([\d.]+)/.exec(readFileSync(file, 'utf8'))?.[1] ?? duration;
+    content = readFileSync(file, 'utf8');
   } catch {
-    // not readable as text: keep the default
+    // not readable as text: keep the defaults
   }
+  const duration = /duration=([\d.]+)/.exec(content)?.[1] ?? '2.000000';
+  const fps = file.includes('fps25') ? 25 : 30;
+  const frames = /frames=(\d+)/.exec(content)?.[1] ?? String(Math.round(Number(duration) * fps));
   const portrait = file.includes('portrait');
   console.log(JSON.stringify({
-    streams: [{ codec_name: 'h264', profile: 'High', width: portrait ? 1080 : 1920, height: portrait ? 1920 : 1080, r_frame_rate: file.includes('fps25') ? '25/1' : '30/1', pix_fmt: 'yuv420p' }],
-    format: { duration },
+    streams: [{ codec_name: 'h264', profile: 'High', width: portrait ? 1080 : 1920, height: portrait ? 1920 : 1080, r_frame_rate: `${fps}/1`, pix_fmt: 'yuv420p', nb_frames: frames }],
+    format: { format_name: file.includes('notmp4') ? 'matroska,webm' : 'mov,mp4,m4a,3gp,3g2,mj2', duration },
   }));
 } else if (tool === 'ffprobe' && args.includes('json') && args.some((arg) => arg.includes('codec_type'))) {
   const file = args.at(-1);
@@ -86,27 +100,48 @@ if (tool === 'ffprobe' && args.includes('json') && args.some((arg) => arg.includ
   }
   console.error('fake ffmpeg: working');
   if (args.some((arg) => arg.includes('print_format=json'))) {
+    // A single-file measure of a file named like music → FAKE_MUSIC_LUFS (default -10); anything else -20.5.
+    const single = args.includes('-af') ? args[args.indexOf('-i') + 1] : '';
+    const inputI = /music/.test(single) ? (process.env.FAKE_MUSIC_LUFS ?? '-10.00') : '-20.50';
     console.error('[Parsed_loudnorm_0 @ 0xfake] ');
     console.error(JSON.stringify({
-      input_i: '-20.50', input_tp: '-4.20', input_lra: '6.10', input_thresh: '-31.00',
+      input_i: inputI, input_tp: '-4.20', input_lra: '6.10', input_thresh: '-31.00',
       output_i: '-14.00', output_tp: '-1.50', output_lra: '5.00', output_thresh: '-24.50',
-      normalization_type: 'dynamic', target_offset: '0.10',
+      normalization_type: process.env.FAKE_LOUDNORM_TYPE ?? (args.some((arg) => arg.includes('linear=true')) ? 'linear' : 'dynamic'),
+      target_offset: '0.10',
     }, null, 1));
   }
   if (args.some((arg) => arg.includes('ebur128'))) {
-    console.error('[Parsed_ebur128_0 @ 0xfake] Summary:\n\n  Integrated loudness:\n    I:         -14.1 LUFS\n    Threshold: -24.5 LUFS\n\n'
-      + '  Loudness range:\n    LRA:         4.8 LU\n\n  True peak:\n    Peak:       -1.4 dBFS');
+    const integrated = process.env.FAKE_EBUR128_I ?? '-14.1';
+    const peak = process.env.FAKE_EBUR128_PEAK ?? '-1.4';
+    console.error(`[Parsed_ebur128_0 @ 0xfake] Summary:\n\n  Integrated loudness:\n    I:         ${integrated} LUFS\n    Threshold: -24.5 LUFS\n\n`
+      + `  Loudness range:\n    LRA:         4.8 LU\n\n  True peak:\n    Peak:       ${peak} dBFS`);
   }
   const output = args.at(-1);
   if (output !== '-') {
-    let duration = '0';
+    let content = 'fake mp4 duration=0';
     const list = args[args.indexOf('-i') + 1];
     if (args.includes('concat')) {
-      duration = String(readFileSync(list, 'utf8').split('\n').filter((line) => line.startsWith('file ')).length * 2);
+      // Frames of the listed scenes (their `frames=`, else duration × 30), plus FAKE_FF_FRAME_DELTA.
+      const files = readFileSync(list, 'utf8').split('\n').filter((line) => line.startsWith('file '))
+        .map((line) => line.slice(6, -1).replace(/'\\''/g, "'"));
+      let frames = 0;
+      for (const file of files) {
+        const text = readFileSync(file, 'utf8');
+        frames += Number(/frames=(\d+)/.exec(text)?.[1] ?? Math.round(Number(/duration=([\d.]+)/.exec(text)?.[1] ?? 2) * 30));
+      }
+      frames += Number(process.env.FAKE_FF_FRAME_DELTA ?? 0);
+      content = `fake mp4 duration=${Number((frames / 30).toFixed(6))} frames=${frames}`;
     } else if (args.includes('-t')) {
-      duration = args[args.indexOf('-t') + 1];
+      // A mux copies the video (`-c:v copy`): it keeps the frame count of its first input.
+      const seconds = args[args.indexOf('-t') + 1];
+      let frames = Math.round(Number(seconds) * 30);
+      if (args.includes('copy')) {
+        frames = Number(/frames=(\d+)/.exec(readFileSync(list, 'utf8'))?.[1] ?? frames);
+      }
+      content = `fake mp4 duration=${seconds} frames=${frames}`;
     }
-    writeFileSync(output, `fake mp4 duration=${duration}`);
+    writeFileSync(output, content);
   }
 } else if (tool === 'ffmpeg') {
   console.log('ffmpeg version n8.0.1-fake Copyright (c) the FFmpeg developers');

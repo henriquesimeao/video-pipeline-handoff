@@ -20,18 +20,20 @@ export const MUSIC_HZ = 1760;
 
 /**
  * @param {string} dir absolute folder under MEDIA_ROOT
- * @param {{scenes?: number, sceneSeconds?: number, size?: string, fps?: number}} [options]
+ * @param {{scenes?: number, sceneSeconds?: number, size?: string, fps?: number, prefix?: string, frames?: number[], colours?: string[]}} [options]
+ *   `frames`: exact frame count of each scene (overrides `scenes` and `sceneSeconds`)
  * @returns {Promise<string[]>} absolute scene paths
  */
-export async function makeScenes(dir, { scenes = 3, sceneSeconds = 2, size = '1920x1080', fps = 30, prefix = 'scene' } = {}) {
+export async function makeScenes(dir, { scenes = 3, sceneSeconds = 2, size = '1920x1080', fps = 30, prefix = 'scene', frames = null, colours = ['0x1e40af', '0xb91c1c', '0x15803d', '0xa16207'] } = {}) {
   await mkdir(dir, { recursive: true });
-  const colours = ['0x1e40af', '0xb91c1c', '0x15803d', '0xa16207'];
+  const count = frames ? frames.length : scenes;
   const files = [];
-  for (let index = 0; index < scenes; index += 1) {
+  for (let index = 0; index < count; index += 1) {
     const file = path.join(dir, `${prefix}-${index + 1}.mp4`);
+    const length = frames ? ['-frames:v', String(frames[index])] : [];
     await ffmpeg([
-      '-f', 'lavfi', '-i', `color=c=${colours[index % colours.length]}:size=${size}:rate=${fps}:duration=${sceneSeconds}`,
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-an', file,
+      '-f', 'lavfi', '-i', `color=c=${colours[index % colours.length]}:size=${size}:rate=${fps}${frames ? '' : `:duration=${sceneSeconds}`}`,
+      ...length, '-c:v', 'libx264', '-preset', 'ultrafast', '-crf', '18', '-pix_fmt', 'yuv420p', '-an', file,
     ]);
     files.push(file);
   }
@@ -39,11 +41,11 @@ export async function makeScenes(dir, { scenes = 3, sceneSeconds = 2, size = '19
   return files;
 }
 
-/** 6 s mono 44.1 kHz WAV: a tone in the {@link SPEECH} windows, silence in the gaps. With `peaky`, pink-noise
- * bursts with a high crest factor instead (closer to speech: loudnorm has to hold the true peak). */
-export async function makeNarration(file, seconds = 6, { peaky = false } = {}) {
+/** 6 s mono 44.1 kHz WAV: a tone in the {@link SPEECH} windows (or `windows`), silence in the gaps. With `peaky`,
+ * pink-noise bursts with a high crest factor instead (closer to speech: loudnorm has to hold the true peak). */
+export async function makeNarration(file, seconds = 6, { peaky = false, windows = SPEECH } = {}) {
   await mkdir(path.dirname(file), { recursive: true });
-  const gate = SPEECH.map(([from, to]) => `between(t,${from},${to})`).join('+');
+  const gate = windows.map(([from, to]) => `between(t,${from},${to})`).join('+');
   const source = peaky
     ? `anoisesrc=color=pink:amplitude=0.9:sample_rate=44100:duration=${seconds}:seed=7`
     : `sine=frequency=${NARRATION_HZ}:sample_rate=44100:duration=${seconds}`;
@@ -103,4 +105,47 @@ export async function topLevelBoxes(file) {
   }
 
   return boxes;
+}
+
+/** Decoded frame count of the first video stream (ffprobe `-count_frames`). */
+export async function countFrames(file) {
+  const result = await runProcess(['ffprobe'], ['-v', 'error', '-select_streams', 'v:0', '-count_frames', '-show_entries', 'stream=nb_read_frames', '-of', 'csv=p=0', file], { timeoutMs: 120_000 });
+  if (result.code !== 0) {
+    throw new Error(`ffprobe failed: ${result.tail.join(' | ')}`);
+  }
+
+  return Number(result.stdout.trim());
+}
+
+/**
+ * Average V (Cr) of every frame, in order (signalstats on a tiny scaled copy): tells red scenes (high V) from
+ * blue ones (low V).
+ */
+export async function frameChroma(file) {
+  const result = await runProcess(['ffmpeg'], [
+    '-hide_banner', '-nostats', '-i', file, '-map', '0:v:0',
+    '-vf', 'scale=32:18,signalstats,metadata=mode=print:key=lavfi.signalstats.VAVG:file=-', '-f', 'null', '-',
+  ], { timeoutMs: 300_000, stdoutLimit: 16 * 1024 * 1024 });
+  if (result.code !== 0) {
+    throw new Error(`ffmpeg failed: ${result.tail.join(' | ')}`);
+  }
+
+  return [...result.stdout.matchAll(/lavfi\.signalstats\.VAVG=([\d.]+)/g)].map((match) => Number(match[1]));
+}
+
+/** Lengths of the runs of consecutive values on the same side of `threshold`. */
+export function runLengths(values, threshold) {
+  const runs = [];
+  let previous = null;
+  for (const value of values) {
+    const side = value >= threshold;
+    if (side === previous) {
+      runs[runs.length - 1] += 1;
+    } else {
+      runs.push(1);
+      previous = side;
+    }
+  }
+
+  return runs;
 }

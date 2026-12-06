@@ -17,15 +17,35 @@ export const VARIANTS = ['landscape'];
 
 const DURATION_ATTRIBUTE = /\bdata-duration="[^"]*"/g;
 
+/** Decimals written into `data-duration` (enough for `n / fps` to name exactly `n` frames; README, "Frames"). */
+export const DURATION_DECIMALS = 6;
+
 /**
- * Seconds as written into `data-duration`: a positive finite number, at most 3 decimals, no exponent.
+ * Seconds as written into `data-duration`: a positive finite number, at most {@link DURATION_DECIMALS} decimals,
+ * no exponent, no trailing zeros.
  */
 export function formatSeconds(seconds) {
   if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0 || seconds > 86_400) {
     throw new RangeError('duration must be a number of seconds between 0 (exclusive) and 86400');
   }
+  const fixed = seconds.toFixed(DURATION_DECIMALS).replace(/\.?0+$/, '');
+  if (Number(fixed) <= 0) {
+    throw new RangeError('duration must be a number of seconds between 0 (exclusive) and 86400');
+  }
 
-  return String(Number(seconds.toFixed(3)));
+  return fixed;
+}
+
+/**
+ * `data-duration` for a scene of `frames` frames at `fps` (T14c rule, README "Frames"): `frames / fps` with
+ * {@link DURATION_DECIMALS} decimals.
+ */
+export function framesToSeconds(frames, fps = 30) {
+  if (!Number.isInteger(frames) || frames < 1 || !Number.isInteger(fps) || fps < 1) {
+    throw new RangeError('frames and fps must be positive integers');
+  }
+
+  return formatSeconds(frames / fps);
 }
 
 /**

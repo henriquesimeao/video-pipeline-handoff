@@ -73,7 +73,8 @@ try {
     } else {
       log(`render time: ${seconds} s, size: ${(await stat(output)).size} bytes`);
       const probe = await runProcess(config.commands.ffprobe, ['-v', 'error', '-select_streams', 'v:0',
-        '-show_entries', 'stream=codec_name,profile,width,height,r_frame_rate,nb_frames:format=duration', '-of', 'default=noprint_wrappers=1', output], { timeoutMs: 30_000 });
+        '-show_entries', 'stream=codec_name,profile,width,height,r_frame_rate,nb_frames,pix_fmt,color_space,color_primaries,color_transfer,color_range:format=duration',
+        '-of', 'default=noprint_wrappers=1', output], { timeoutMs: 30_000 });
       log(probe.stdout.trimEnd());
       if (option('frame') !== undefined) {
         // One frame of the rendered video as PNG on stdout (checks what the video shows, not only the snapshot path).

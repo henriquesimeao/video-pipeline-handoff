@@ -10,22 +10,26 @@ export const HIDDEN_ENV = ['RENDERER_TOKEN'];
 
 /**
  * Keeps the last `limit` lines of a process output (stdout and stderr together, in arrival order).
+ * Each stream has its own partial-line buffer, so a line that arrives in pieces on one stream is never glued
+ * to a piece of the other (FFmpeg writes `-progress` lines on stdout while logging on stderr).
  * Carriage returns split lines too, so progress bars do not pile up in one line.
  */
 export class OutputTail {
   constructor(limit = TAIL_LINES) {
     this.limit = limit;
     this.lines = [];
-    this.partial = '';
+    /** @type {Map<string, string>} incomplete last line of each stream */
+    this.partials = new Map();
   }
 
   /**
    * @param {string} chunk
+   * @param {string} [stream] name of the stream the chunk came from (`stdout`, `stderr`)
    * @returns {string[]} complete lines found in this chunk
    */
-  push(chunk) {
-    const parts = (this.partial + chunk).split(/\r\n|\n|\r/);
-    this.partial = parts.pop() ?? '';
+  push(chunk, stream = 'stdout') {
+    const parts = ((this.partials.get(stream) ?? '') + chunk).split(/\r\n|\n|\r/);
+    let partial = parts.pop() ?? '';
     const complete = parts.map((line) => line.slice(0, MAX_LINE_LENGTH)).filter((line) => line.trim() !== '');
     for (const line of complete) {
       this.lines.push(line);
@@ -33,18 +37,19 @@ export class OutputTail {
     if (this.lines.length > this.limit) {
       this.lines.splice(0, this.lines.length - this.limit);
     }
-    if (this.partial.length > MAX_LINE_LENGTH * 4) {
-      this.partial = this.partial.slice(-MAX_LINE_LENGTH);
+    if (partial.length > MAX_LINE_LENGTH * 4) {
+      partial = partial.slice(-MAX_LINE_LENGTH);
     }
+    this.partials.set(stream, partial);
 
     return complete;
   }
 
   /** @returns {string[]} */
   snapshot() {
-    const lines = this.partial.trim() !== '' ? [...this.lines, this.partial.slice(0, MAX_LINE_LENGTH)] : [...this.lines];
+    const partials = [...this.partials.values()].filter((partial) => partial.trim() !== '').map((partial) => partial.slice(0, MAX_LINE_LENGTH));
 
-    return lines.slice(-this.limit);
+    return [...this.lines, ...partials].slice(-this.limit);
   }
 }
 
@@ -148,7 +153,7 @@ export function runProcess(command, args, options = {}) {
       if (isStdout && stdout.length < stdoutLimit) {
         stdout += text.slice(0, stdoutLimit - stdout.length);
       }
-      for (const line of tail.push(text)) {
+      for (const line of tail.push(text, isStdout ? 'stdout' : 'stderr')) {
         onLine?.(line);
       }
     };

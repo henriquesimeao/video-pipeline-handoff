@@ -158,7 +158,7 @@ export class RenderQueue {
       }
       const job = await this.load(entry.name);
       if (job && (job.status === 'running' || job.status === 'queued')) {
-        await this.persist({ ...job, status: 'failed', error: INTERRUPTED, finished_at: this.now().toISOString() });
+        await this.persist({ ...job, status: 'failed', error: INTERRUPTED, error_code: 'interrupted', finished_at: this.now().toISOString() });
         changed += 1;
       }
     }
@@ -268,9 +268,11 @@ export class RenderQueue {
       const result = await this.run(job.request, hooks);
       changes = { status: 'done', progress: 1, error: null, ...result };
     } catch (error) {
+      const code = typeof error?.code === 'string' && /^[a-z][a-z0-9_]*$/.test(error.code) ? error.code : null;
       changes = {
         status: 'failed',
         error: signal.aborted ? INTERRUPTED : String(error?.message ?? error).slice(0, 1000),
+        error_code: signal.aborted ? 'interrupted' : code,
         ...(Array.isArray(error?.tail) ? { log_tail: error.tail } : {}),
       };
     }
@@ -292,7 +294,7 @@ export class RenderQueue {
    */
   async shutdown() {
     for (const job of this.pending.splice(0)) {
-      await this.finalise(job, { status: 'failed', error: INTERRUPTED, finished_at: this.now().toISOString() });
+      await this.finalise(job, { status: 'failed', error: INTERRUPTED, error_code: 'interrupted', finished_at: this.now().toISOString() });
     }
     for (const entry of this.running.values()) {
       entry.controller.abort();
@@ -303,10 +305,24 @@ export class RenderQueue {
 
 /**
  * The status answered by `GET /renders/{id}` and `GET /assemblies/{id}` (without the internal request).
- * Jobs persisted before `kind` existed are renders. Assemblies also carry `loudness` and `video` (null until done).
+ * Jobs persisted before `kind` existed are renders. Assemblies also carry the measured result (`frames`,
+ * `narration_ms`, `padded_ms`, `trimmed_ms`, `music_gain_db`, `loudness`, `video`; null until done) and
+ * `warnings` (empty until done).
  */
 export function publicStatus(job) {
   const kind = job.kind ?? 'render';
+  const assembly = kind === 'assembly'
+    ? {
+      frames: job.frames ?? null,
+      narration_ms: job.narration_ms ?? null,
+      padded_ms: job.padded_ms ?? null,
+      trimmed_ms: job.trimmed_ms ?? null,
+      music_gain_db: job.music_gain_db ?? null,
+      loudness: job.loudness ?? null,
+      video: job.video ?? null,
+      warnings: job.warnings ?? [],
+    }
+    : {};
 
   return {
     id: job.id,
@@ -316,8 +332,9 @@ export function publicStatus(job) {
     output: job.output ?? null,
     duration_ms: job.duration_ms ?? null,
     size_bytes: job.size_bytes ?? null,
-    ...(kind === 'assembly' ? { loudness: job.loudness ?? null, video: job.video ?? null } : {}),
+    ...assembly,
     error: job.error ?? null,
+    error_code: job.error_code ?? null,
     log_tail: job.log_tail ?? [],
     created_at: job.created_at ?? null,
     started_at: job.started_at ?? null,

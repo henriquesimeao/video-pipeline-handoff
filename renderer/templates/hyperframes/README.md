@@ -24,23 +24,68 @@ Only `landscape/` (1920×1080, decision 67) exists today; `portrait/` (1080×192
   _vendor/        written by the service before each render (GSAP); never copy or create it
 ```
 
-**`duration_s` → `data-duration`: T14c writes it into the copied `index.html`.** HyperFrames reads the root
-`data-duration` from the static HTML before any script runs; a script that changes the attribute has no effect
-(checked on 05/12/2026: static `2`, script sets `4` → the render is 2.000 s; static `6`, timeline of 4 s → 6.000 s).
-So:
+**`data-duration`: T14c writes it into the copied `index.html`.** HyperFrames reads the root `data-duration` from
+the static HTML before any script runs; a script that changes the attribute has no effect (checked on 05/12/2026:
+static `2`, script sets `4` → the render is 2.000 s; static `6`, timeline of 4 s → 6.000 s). So:
 
 1. Each template has **exactly one** `data-duration` attribute, on the root, with the default `5`.
-2. T14c replaces it: `data-duration="5"` → `data-duration="<seconds>"` (decimal point, at most 3 decimals, no
-   exponent; scene length **including the pause after it**, the same value sent as `duration_s`). PHP equivalent of
-   `setCompositionDuration()` in `renderer/lib/templates.mjs`: `preg_replace('/\bdata-duration="[^"]*"/', …)` after
-   checking `preg_match_all` finds exactly 1.
-3. `duration_s` in `variables` must be the same number: the GSAP timeline uses it (fades, motion, end of timeline).
+2. T14c replaces it: `data-duration="5"` → `data-duration="<n / fps>"` (decimal point, **6 decimals**, trailing
+   zeros dropped, no exponent; see "Frames" below). PHP equivalent of `setCompositionDuration()` /
+   `framesToSeconds()` in `renderer/lib/templates.mjs`: `preg_replace('/\bdata-duration="[^"]*"/', …)` after
+   checking `preg_match_all` finds exactly 1; the value is `rtrim(rtrim(number_format($n / $fps, 6, '.', ''), '0'), '.')`.
+3. **The templates read the scene length from the root `data-duration`** (T14e L8), not from `duration_s`.
+   `duration_s` is only a fallback for a root without a valid `data-duration`; T14c may still send it (same value).
 
-The render is then exactly `duration_s` long (4.000 s, 120 frames at 30 fps in the tests).
+### Frames (T14e H1, measured on the arm64 Mac, 05/12/2026)
 
-`POST /renders {id, composition_dir: "<scene dir>", output, quality: "high", video_bitrate, variables}`
-— `quality: "high"` (H.264 High) and a high `video_bitrate` (e.g. `20M`) for the intermediate; the delivery encode
-of decision 75 happens in `/assemblies`. `RENDER_WORKERS` stays 1 (decision 86).
+HyperFrames renders `ceil(data-duration × fps)` frames, with a small tolerance for float error:
+
+| `data-duration` | × 30 | frames rendered | MP4 duration |
+|---|---|---|---|
+| `4.2` | 126 | 126 | 4.200000 s |
+| `4.201` | 126.03 | 127 | 4.233333 s |
+| `4.21` | 126.3 | **127** | 4.233333 s |
+| `4.233` (127/30, 3 decimals) | 126.99 | 127 | 4.233333 s |
+| `4.233333` (127/30, 6 decimals) | 126.99999 | **127** | 4.233333 s |
+| `1.666666` (50/30, truncated) | 49.99998 | 50 | 1.666667 s |
+| `1.666667` (50/30, 6 decimals) | 50.00001 | **50** | 1.666667 s |
+| `1.6668` | 50.004 | 51 | 1.700000 s |
+| `1.667` | 50.01 | 51 | 1.700000 s |
+
+So a length that is not a whole number of frames is rounded **up** (4.21 s → 127 frames, 4.233 s), and every
+scene would add up to one frame of drift. `n / fps` written with 6 decimals is always exactly `n` frames (the
+error is below 2·10⁻⁵ frames at 30 fps; HyperFrames tolerates at least 10⁻⁵ and at most 4·10⁻³ frames: 50.00001
+→ 50, 50.004 → 51). The tests `renders fractional lengths to the frame` (templates integration) render these cases.
+
+**Rule for T14c:** work in cumulative cut times, not per-scene lengths.
+
+1. Cut times (ms from the start of the video) `cut_0 = 0 < cut_1 < … < cut_N` — see "Cuts and fades" below.
+2. `F_i = round(cut_i × fps / 1000)` (PHP `round()` and JS `Math.round()` agree for positive values).
+3. Scene `i` has `n_i = F_{i+1} − F_i` frames; its `data-duration` is `n_i / fps` with 6 decimals.
+4. Send `/assemblies` the frames of every scene (`{path, frames: n_i}`); the video is `F_N` frames,
+   `F_N / fps` seconds. Rounding never accumulates: the sum of the `n_i` is `F_N` by construction.
+
+`renderer/lib/scene-timing.mjs` (`sceneTimeline()`) is the reference implementation, with unit tests; the
+50-scene integration test assembles a video built that way and checks that every scene boundary lands on its frame.
+
+### Cuts and fades (T14e M4, decisions 55, 90)
+
+The narration is the scene audios joined with the pause rule of T09 §1 (`p_i` = pause before scene `i`, 300 ms,
+700 ms at a section change). Each cut sits **in the middle of a pause**:
+
+- scene `i` covers `[start_i − p_i/2, end_i + p_{i+1}/2]` of the narration timeline;
+- the first scene starts at 0; the last ends at the narration end plus its trailing pause, if any (the assembly pads
+  the narration with silence up to the video length and reports `padded_ms`);
+- `fade_in_ms` of scene `i` ≤ `p_i / 2` (0 for the first scene), `fade_out_ms` ≤ `p_{i+1} / 2` (the last scene:
+  ≤ the trailing pause, 0 without one): **150 ms** for 300 ms pauses, **350 ms** for 700 ms pauses. Fades then
+  happen while nobody speaks. The cut is snapped to a frame, so a fade may reach at most half a frame (≈ 17 ms)
+  into the speech;
+- the fade colour is `fade_color`, by default `color_background` (no dip to black).
+
+`renders/<video>/scenes/<scene_id>/` is rendered with `POST /renders {id, composition_dir: "<scene dir>", output,
+quality: "high", video_bitrate, variables}` — `quality: "high"` (H.264 High) and a high `video_bitrate` (e.g.
+`20M`) for the intermediate; the delivery encode of decision 75 happens in `/assemblies`. `RENDER_WORKERS` stays 1
+(decision 86).
 
 ## Variables
 
@@ -54,9 +99,10 @@ under `media/` (`media/x.jpg`, no `..`, no URL); invalid values fall back to the
 
 | Variable | Type | Default | Notes |
 |---|---|---|---|
-| `duration_s` | number | `5` | scene length incl. the pause after it; must equal the root `data-duration` |
-| `fade_in_ms` | number | `300` | `0` for the first scene; fade from black (decision 90) |
-| `fade_out_ms` | number | `300` | fade to black, ending on the last frame (duration − 1/30 s) |
+| `duration_s` | number | `5` | fallback scene length, used only when the root has no valid `data-duration` (L8) |
+| `fade_in_ms` | number | `300` | `0` for the first scene; ≤ half the pause before the scene (see "Cuts and fades") |
+| `fade_out_ms` | number | `300` | ≤ half the pause after the scene; ends on the last frame (length − 1/fps, fps from the root `data-fps`, default 30) |
+| `fade_color` | `#rrggbb` | `""` | colour of both fades; empty or invalid = `color_background` (decision 90) |
 | `color_primary` | `#rrggbb` | `#1e40af` | accents (bars, chip, lower-third stripe, glow) |
 | `color_background` | `#rrggbb` | `#0f172a` | background, lower-third panel |
 | `color_text` | `#rrggbb` | `#f8fafc` | |
@@ -65,7 +111,7 @@ under `media/` (`media/x.jpg`, no `..`, no URL); invalid values fall back to the
 | `section` | string ≤ 80 | `""` | kicker in `timeline`/`labeled_diagram`, subtitle in `narrator_card`; not shown in `image_motion` |
 | `on_screen_text` | string ≤ 120 | `""` | animated lower third, bottom left inside the 5 % safe area, at most 2 lines |
 
-When both fades do not fit in `duration_s`, they are scaled down to fit.
+When both fades do not fit in the scene length, they are scaled down to fit.
 
 ### Per template
 
@@ -97,7 +143,7 @@ When both fades do not fit in `duration_s`, they are scaled down to fit.
      transparent 1×1 `data:` GIF and scripts set the real `src`. An `<img>` whose `src` is set by a script showed in
      both the render and the snapshot;
    - one paused timeline, absolute positions, registered in the composition file itself:
-     `window.__timelines['<key>'] = tl;` (lint looks for it there). It ends exactly at `duration_s`
+     `window.__timelines['<key>'] = tl;` (lint looks for it there). It ends exactly at the root `data-duration`
      (`SceneKit.finish`). No `requestAnimationFrame`, timers, `Date.now()` or random values.
 4. **Variables** are declared on `<html data-composition-variables='[…]'>` and read only through
    `window.__hyperframes.getVariables()`.
@@ -134,23 +180,40 @@ Request (JSON, header `X-Renderer-Token`; unknown fields → 422 `unknown_field`
 | Field | Type | Default | Rule |
 |---|---|---|---|
 | `id` | string | — | `^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`; idempotent |
-| `scenes` | list of paths | — | 1–2000 `.mp4`, in order; all the same width, height, frame rate and codec |
-| `narration` | path | — | `.wav .mp3 .m4a .aac .flac .ogg .opus`, any rate, mono or stereo |
-| `music` | path | none | same extensions; omitted = no music (decision 83) |
-| `output` | path | — | `.mp4`, not one of the inputs |
+| `scenes` | list | — | 1–2000 entries, in order. Each is a path string or `{path, frames?}`; `.mp4` only; all the same width, height and codec, frame rate exactly `fps` |
+| `scene_frames` | list of int | none | optional, one frame count per scene (1–1 728 000), parallel to `scenes`; a scene must not get `frames` both ways |
+| `narration` | path | — | `.wav .mp3 .m4a .aac .flac .ogg .opus`, any rate, mono or stereo; at most 2 frames longer than the video |
+| `music` | path | none | same extensions, ≥ 1 s; omitted = no music (decision 83) |
+| `output` | path | — | `.mp4` below `renders/`, not one of the inputs |
 | `fps` | int | `30` | 1–120 |
 | `video_bitrate` | string | `"8M"` | `8M`, `8000k` or bits; 100k–100M; maxrate ×1.25, bufsize ×2 |
 | `gop` | int | `15` | 1–600; closed GOP, `-sc_threshold 0` |
 | `loudness` | object | `{integrated: -14, true_peak: -1, lra: 11}` | integrated −70…−5, true_peak −9…0, lra 1…50; keys optional |
-| `music_gain_db` | number | `-6` | −60…12 |
+| `music_gain_db` | number | `-18` | −60…12; music level in the pauses **relative to the narration** (see step 4) |
 | `duck` | object | `{reduction_db: 18, attack_ms: 20, release_ms: 400}` | 0…40, 0.01…2000, 0.01…9000; `reduction_db: 0` = no ducking |
 | `music_crossfade_ms` | int | `2000` | 0…30000; at most half the music length is used |
 | `music_fade_out_ms` | int | `3000` | 0…60000 |
 
-Paths: relative to `MEDIA_ROOT`, no `..`, no segment starting with `-`, no control characters, not under
-`renders/.service` or `renders/.staging`, no symlink leading outside (422 `invalid_path` / `path_escape`); inputs must
-exist (422 `not_found`). Every scene is probed with ffprobe at submit and again when the job starts: a scene without a
-readable video stream is 422 `invalid_media`, a scene that differs from the first is 422 `scene_mismatch`.
+T14c sends `scenes: [{path: "renders/<video>/scenes/<scene_id>/scene.mp4", frames: n_i}, …]` (frames from
+"Frames" above). Plain strings stay accepted; frames are then not checked per scene.
+
+Paths: relative to `MEDIA_ROOT`, no `..`, no segment starting with `-`, no control characters (also after following
+symlinks: the scene list is line based), not under `renders/.service` or `renders/.staging`, no symlink leading
+outside, no symlink at `output` (422 `invalid_path` / `path_escape`); inputs must exist (422 `not_found`).
+
+Checked at submit (422, nothing queued) **and again when the job starts** (job `failed` with the same `error_code`):
+
+| `error_code` | When |
+|---|---|
+| `invalid_media` | a scene without a readable video stream or not an MP4 (ffprobe `format_name` without `mp4`); narration or music without an audio stream |
+| `scene_mismatch` | a scene's width, height, frame rate or codec differs from the first scene's |
+| `fps_mismatch` | a scene's frame rate is not exactly `fps` |
+| `frame_mismatch` | a scene's frame count (`nb_frames`) differs from its `frames` |
+| `narration_longer_than_video` | narration > video + 2 frames (the video is the sum of the scene frames ÷ `fps`) |
+| `music_too_short` | music under 1 s, or more than 1000 loops needed to cover the video |
+
+Probing at submit costs one ffprobe per scene (4 at a time, ≈ 30–50 ms each: about 15–25 s for 2000 scenes) plus
+two for the audio; T14c's HTTP timeout for the submit must allow for it (L10).
 
 Answers: 202 with the status (new id), 200 with the current status (known id), 409 `id_conflict`, 401, 413, 422.
 
@@ -160,46 +223,70 @@ Answers: 202 with the status (new id), 200 with the current status (known id), 4
 {
   "id": "video-123-final", "kind": "assembly", "status": "queued|running|done|failed",
   "progress": 0.42, "output": "renders/video-123/final.mp4", "duration_ms": 1803000, "size_bytes": 1812345678,
-  "loudness": {"integrated": -14.0, "true_peak": -1.5, "lra": 6.2},
+  "frames": 54090, "narration_ms": 1802310, "padded_ms": 690, "trimmed_ms": 0, "music_gain_db": -25.3,
+  "loudness": {"integrated": -14.0, "true_peak": -1.5, "lra": 6.2, "normalization_type": "linear"},
   "video": {"codec": "h264", "profile": "High", "width": 1920, "height": 1080, "fps": 30, "gop": 15},
-  "error": null, "log_tail": ["[video] …", "[mux] …"],
+  "warnings": [{"code": "loudness_off_target", "message": "…"}],
+  "error": null, "error_code": null, "log_tail": ["[video] …", "[mux] …"],
   "created_at": "…", "started_at": "…", "finished_at": "…"
 }
 ```
 
-`loudness` and `video` are measured on the delivered file (ffmpeg `ebur128=peak=true`, ffprobe) and are null until
-`done`. `progress` comes from FFmpeg `-progress` (weights: video 70 %, audio passes 25 %, final check 5 %).
-`log_tail` keeps the last 50 FFmpeg lines (progress lines excluded), each prefixed with its step. A job running when
-the service stops or restarts ends `failed` with `error` starting `interrompido`. `output` is written only when the
-job succeeds (temporary file in `renders/.service/<id>/work/`, then renamed).
+- `frames`, `duration_ms`, `loudness`, `video` are measured on the delivered file (ffprobe, ffmpeg
+  `ebur128=peak=true`); `narration_ms` is the narration's length, `padded_ms` the silence added after it,
+  `trimmed_ms` what was cut (≤ 2 frames), `music_gain_db` the gain applied to the music track (null without music).
+  All null until `done`.
+- `loudness.normalization_type` is what loudnorm's second pass did: `linear` (one gain for the whole mix) or
+  `dynamic` (loudnorm switched to its limiter because the linear gain would break the true-peak ceiling; common
+  with speech-like peaks). Reported, not a warning.
+- `warnings` (job still `done`): `loudness_off_target` (|I − target| > 1 LU), `true_peak_over` (peak above
+  `true_peak`), `loudness_unmeasured`. T14c shows them on the video page.
+- `error_code` on `failed`: one of the codes above, `frame_mismatch` also when the encoded video does not have the
+  sum of the scene frames, `interrupted` (restart), or null for other failures (a step's exit status, timeout,
+  unreadable delivered file; the `error` text says which step).
+- `progress` comes from FFmpeg `-progress` (weights: video 65 %, audio passes 30 %, final check 5 %). `log_tail`
+  keeps the last 50 FFmpeg lines (progress lines excluded), each prefixed with its step. A job running when the
+  service stops or restarts ends `failed` with `error` starting `interrompido`. `output` is written only when the
+  job succeeds (temporary file in `renders/.service/<id>/work/`, then renamed).
 
-Pipeline, one FFmpeg/ffprobe process per step (argument arrays, no shell), work files in
-`renders/.service/<id>/work/`, each step limited by what is left of `RENDER_TIMEOUT_S`:
+Pipeline, one FFmpeg/ffprobe process per step (argument arrays, no shell, every input opened with
+`-protocol_whitelist file`), work files in `renders/.service/<id>/work/`, each step limited by what is left of
+`RENDER_TIMEOUT_S` (a step past it fails the job and the work folder is removed):
 
-1. ffprobe of every scene (same width/height/frame rate/codec).
+1. ffprobe of every scene, the narration and the music (the checks above).
 2. Video: concat demuxer over a list the service writes (absolute paths, `-safe 0`) → libx264 `medium`, High,
-   yuv420p, CFR `fps`, `video_bitrate` (maxrate ×1.25, bufsize ×2), `-g gop -keyint_min gop -sc_threshold 0
-   -flags +cgop -bf 2`, faststart. (x264 caps `keyint_min` at `gop/2+1`; with `scenecut=0` no extra key frames.)
-3. Loudness of the narration alone: sets the ducking key level (key normalised to −20 LUFS, compressor ratio 20,
-   threshold so speech is reduced by ≈ `reduction_db`).
-4. Loudness of the full mix (loudnorm pass 1). The mix: narration → 48 kHz stereo, padded/trimmed to the video;
-   music → 48 kHz stereo, looped by opening it once per copy with `acrossfade` at each loop point, trimmed, faded out,
-   at `music_gain_db`, `sidechaincompress` keyed by the narration; `amix` without normalisation.
-5. Same mix with loudnorm pass 2 (`linear=true`, measured values; falls back to one pass when the measure is not
+   yuv420p, CFR `fps`, BT.709 tags (`-colorspace/-color_primaries/-color_trc bt709 -color_range tv`, like the
+   HyperFrames scenes), `video_bitrate` (maxrate ×1.25, bufsize ×2), `-g gop -keyint_min gop -sc_threshold 0
+   -flags +cgop -bf 2`. No faststart on this intermediate. (x264 caps `keyint_min` at `gop/2+1`; with `scenecut=0`
+   no extra key frames.) Its frame count must equal the sum of the scenes' (`frame_mismatch`).
+3. Loudness of the narration and of the music track, each alone (loudnorm analysis). The narration sets the ducking
+   key level (key normalised to −20 LUFS, compressor ratio 20, threshold so speech is reduced by ≈ `reduction_db`).
+4. Music level (M5): gain = `narration LUFS + music_gain_db − music LUFS`, so in the pauses the music sits
+   `music_gain_db` (default −18 dB, decision 68) below the narration whatever the track's own level; ducking takes
+   `reduction_db` more off under speech. With an unmeasurable narration or music (silence) the gain is
+   `music_gain_db` itself. Measured: gap 18.7 dB below the narration, 21.9 dB extra reduction under speech.
+5. Music loop (L5, L6): a track at least as long as the video is used as it is; a shorter one is first turned into
+   one loop unit in the work folder (the track opened once, `asplit` into the copies that cover the video plus one
+   spare, `acrossfade` at each join, FLAC), then read with `-stream_loop -1` and padded with silence (`apad`) before
+   being trimmed to the video, so it can never end early.
+6. Loudness of the full mix (loudnorm pass 1). The mix: narration → 48 kHz stereo, padded/trimmed to the video;
+   music → 48 kHz stereo, trimmed, faded out, at the gain of step 4, `sidechaincompress` keyed by the narration;
+   `amix` without normalisation.
+7. Same mix with loudnorm pass 2 (`linear=true`, measured values; falls back to one pass when the measure is not
    finite, e.g. silence), AAC-LC 48 kHz stereo 384 kbps, muxed with the copied video, cut to the video length,
-   faststart. The loudnorm true-peak target is `true_peak − 0.5 dB`, the head-room AAC needs.
-6. EBU R128 measure (`ebur128=peak=true`) and ffprobe of that file, then the rename into `output`.
-
-Music shorter than 1 s, or needing more than 1000 loops, fails the job.
+   faststart (`moov` before `mdat`). The loudnorm true-peak target is `true_peak − 0.5 dB`, the head-room AAC needs.
+8. EBU R128 measure (`ebur128=peak=true`) and ffprobe of that file (a probe that fails, or a frame count that
+   differs from the video's, fails the job), then the rename into `output`.
 
 ## Rendering notes (measured on the arm64 Mac, 05/12/2026)
 
 - With `workers = 1` HyperFrames streams frames straight into FFmpeg; with 2 or more it writes them to disk first
   (~25 GB/min at 1080p), which is why the service allows it only for compositions of at most 120 s (decision 86).
 - `quality: draft` encodes H.264 Constrained Baseline; `delivery`/`high` encode H.264 High.
-- A 4 s scene template renders in 7.1–8.3 s at `quality: high` (about 2 s per second of video, 1 worker):
-  plan ~1 h of scene renders for a 30-min video before the assembly.
-- The assembly of the 6 s test video takes about 1 s; its video step is the bulk (libx264 `medium`).
+- A 4 s scene template renders in 7.4–8.6 s at `quality: high` (about 2 s per second of video, 1 worker):
+  plan ~1 h of scene renders for a 30-min video before the assembly. Scene renders carry BT.709 tags (tv range).
+- The assembly of the 6 s test video takes about 1.4 s; 50 scenes / 68 s at 320×180 take 7.4 s; its video step is
+  the bulk (libx264 `medium`).
 - HyperFrames passes `--disable-dev-shm-usage` to Chrome, so the container's small `/dev/shm` is not a problem.
 
 ## Dev tools (renderer image)

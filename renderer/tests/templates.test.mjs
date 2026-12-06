@@ -5,10 +5,10 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
 import { compositionDurationSeconds } from '../lib/composition.mjs';
-import { SHARED_DIR, TEMPLATE_KEYS, TEMPLATES_ROOT, durationAttributes, formatSeconds, setCompositionDuration, stageTemplate } from '../lib/templates.mjs';
+import { SHARED_DIR, TEMPLATE_KEYS, TEMPLATES_ROOT, durationAttributes, formatSeconds, framesToSeconds, setCompositionDuration, stageTemplate } from '../lib/templates.mjs';
 
 const COMMON = {
-  duration_s: 5, fade_in_ms: 300, fade_out_ms: 300,
+  duration_s: 5, fade_in_ms: 300, fade_out_ms: 300, fade_color: '',
   color_primary: '#1e40af', color_background: '#0f172a', color_text: '#f8fafc',
   font_heading: 'Inter', font_body: 'Inter', logo: '', section: '', on_screen_text: '',
 };
@@ -89,10 +89,21 @@ describe('scene templates (static)', () => {
     const written = setCompositionDuration(source, 7.25);
     assert.equal(compositionDurationSeconds(written), 7.25);
     assert.deepEqual(durationAttributes(written), ['7.25']);
-    assert.equal(formatSeconds(1 / 3), '0.333');
-    for (const bad of [0, -1, Number.NaN, Infinity, 86_401, '5']) {
+    assert.equal(formatSeconds(1 / 3), '0.333333');
+    assert.equal(formatSeconds(4.21), '4.21');
+    assert.equal(formatSeconds(5), '5');
+    assert.equal(framesToSeconds(127, 30), '4.233333');
+    assert.equal(framesToSeconds(50, 30), '1.666667');
+    assert.equal(framesToSeconds(126, 30), '4.2');
+    for (const frames of [1, 7, 29, 50, 127, 54_000]) {
+      // HyperFrames renders ceil(data-duration × fps) frames (README "Frames"): the written value names exactly n.
+      assert.equal(Math.ceil(Number(framesToSeconds(frames, 30)) * 30 - 1e-3), frames);
+    }
+    for (const bad of [0, -1, Number.NaN, Infinity, 86_401, '5', 1e-7]) {
       assert.throws(() => formatSeconds(bad), RangeError);
     }
+    assert.throws(() => framesToSeconds(0, 30), RangeError);
+    assert.throws(() => framesToSeconds(1.5, 30), RangeError);
     assert.throws(() => setCompositionDuration('<div data-duration="1"></div><div data-duration="2"></div>', 3), /exactly one/);
   });
 
@@ -157,7 +168,7 @@ describe('_shared/scene.js', () => {
     const kit = await sceneKit();
     const defaults = kit.common({});
     assert.deepEqual({ ...defaults }, {
-      duration: 5, fadeIn: 0.3, fadeOut: 0.3, colorPrimary: '#1e40af', colorBackground: '#0f172a', colorText: '#f8fafc',
+      duration: 5, fps: 30, fadeIn: 0.3, fadeOut: 0.3, fadeColor: '#0f172a', colorPrimary: '#1e40af', colorBackground: '#0f172a', colorText: '#f8fafc',
       fontHeading: 'Inter', fontBody: 'Inter', logo: '', section: '', onScreenText: '',
     });
     const first = kit.common({ duration_s: 4, fade_in_ms: 0, logo: 'https://e.com/l.png', on_screen_text: 'x'.repeat(200) });
@@ -168,5 +179,31 @@ describe('_shared/scene.js', () => {
     assert.ok(Math.abs(tiny.fadeIn + tiny.fadeOut - 0.4) < 1e-9);
     const span = kit.span(tiny, 0.35);
     assert.ok(span.start <= span.end && span.end <= tiny.duration);
+  });
+
+  it('reads the scene length from the root data-duration; duration_s is only the fallback (L8)', async () => {
+    const kit = await sceneKit();
+    const root = (attributes) => ({ getAttribute: (name) => attributes[name] ?? null });
+    assert.equal(kit.common({ duration_s: 9 }, root({ 'data-duration': '4.233333' })).duration, 4.233333);
+    assert.equal(kit.common({ duration_s: 9 }, root({})).duration, 9);
+    assert.equal(kit.common({ duration_s: 9 }, root({ 'data-duration': 'abc' })).duration, 9);
+    assert.equal(kit.common({}, root({ 'data-duration': '0' })).duration, 5);
+    // Frame time from the root fps (L9): default 30, data-fps when valid.
+    assert.equal(kit.common({}, root({ 'data-duration': '2' })).fps, 30);
+    assert.equal(kit.common({}, root({ 'data-duration': '2', 'data-fps': '60' })).fps, 60);
+    assert.equal(kit.common({}, root({ 'data-fps': '-1' })).fps, 30);
+    // Fades scaled against the root length, not duration_s.
+    const short = kit.common({ duration_s: 10, fade_in_ms: 300, fade_out_ms: 300 }, root({ 'data-duration': '0.3' }));
+    assert.ok(Math.abs(short.fadeIn + short.fadeOut - 0.3) < 1e-9);
+  });
+
+  it('fades to fade_color, defaulting to the background colour (decision 90)', async () => {
+    const kit = await sceneKit();
+    assert.equal(kit.common({ color_background: '#112233' }).fadeColor, '#112233');
+    assert.equal(kit.common({ color_background: '#112233', fade_color: '#000000' }).fadeColor, '#000000');
+    assert.equal(kit.common({ color_background: '#112233', fade_color: 'black' }).fadeColor, '#112233');
+    const css = await readFile(path.join(TEMPLATES_ROOT, SHARED_DIR, 'scene.css'), 'utf8');
+    assert.match(css, /\.fade \{[^}]*background: var\(--fade-color, var\(--color-background\)\)/);
+    assert.ok(!/\.fade \{[^}]*#000/.test(css), 'no dip to black');
   });
 });
