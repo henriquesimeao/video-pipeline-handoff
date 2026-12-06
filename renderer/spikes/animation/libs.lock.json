@@ -1,0 +1,27 @@
+{
+  "comment": "T21 spike libraries, approved by the owner for this spike only. fetch-libs.sh checks every sha256 below before copying; run.mjs checks the copied lib/ files again before each render. Pinned on 06/12/2026 from the npm registry (npm pack also checked the registry's sha512 integrity).",
+  "packages": [
+    {
+      "name": "three",
+      "version": "0.187.0",
+      "license": "MIT",
+      "tarball_sha256": "ff540832ded0cfe919764d24a3d88f3e2a05f23303f876423e4f893841e90728",
+      "files": [
+        { "src": "build/three.module.js", "sha256": "104f56145899722094556490d787aae0617cc2fc3382f31df02d724ea1aee341", "dest": "elevator_3d/lib/three/three.module.js" },
+        { "src": "build/three.core.js", "sha256": "613e370f76638fdef83926642bf256dc9615684922de1ce1f63a8583e5d78578", "dest": "elevator_3d/lib/three/three.core.js" },
+        { "src": "LICENSE", "sha256": "8b378ebe60e2fe500158cb0ac71cb5e8b7d92953c2abcc63a0eb90499653b5bc", "dest": "elevator_3d/lib/three/LICENSE" }
+      ]
+    },
+    {
+      "name": "@lottiefiles/dotlottie-web",
+      "version": "0.83.2",
+      "license": "MIT",
+      "tarball_sha256": "18e0c6c5e13e576dc3ff3d719b71b159150d535fb927cd0bd5d2fa3561762382",
+      "files": [
+        { "src": "dist/index.js", "sha256": "3c2e97589baa386ff4e5cb4d879c92cd06db5a01f19c038ab9a2442497be85d8", "dest": "lottie_explainer/lib/dotlottie-web/index.js" },
+        { "src": "dist/dotlottie-player.wasm", "sha256": "70c460be2e3723737823562727526eda36d4f115b947d0c24a11715951d752f8", "dest": "lottie_explainer/lib/dotlottie-web/dotlottie-player.wasm" },
+        { "src": "LICENSE", "sha256": "779cec663b3c6590082566f2a000170d7a4d1a4bfc6f954e61efa4adddc652a8", "dest": "lottie_explainer/lib/dotlottie-web/LICENSE" }
+      ]
+    }
+  ]
+}
