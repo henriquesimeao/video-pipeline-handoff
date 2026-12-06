@@ -8,7 +8,11 @@ use App\Models\ProviderPrice;
 use Illuminate\Database\Seeder;
 
 /**
- * Reference prices checked on 2026-12-05 (CLAUDE.md, "Controle de custos"). Runs in every environment.
+ * Reference prices checked on 2026-12-05 (CLAUDE.md, "Controle de custos"), plus the Gemini Omni prices checked on
+ * 2026-12-06. Runs in every environment.
+ *
+ * `valid_from` is a fixed São Paulo date per row (decision 58), never "today": the bootstrap seeds on every start
+ * (decision 42) and a moving date would add a row each day.
  *
  * Idempotent: a row is created only when (provider, sku, valid_from) does not exist yet. Prices are immutable,
  * so existing rows are never changed.
@@ -17,14 +21,37 @@ final class ProviderPriceSeeder extends Seeder
 {
     private const string VALID_FROM = '2026-12-05';
 
+    /** Gemini Omni 1.2 Flash (decision 104), checked on this date. */
+    private const string OMNI_VALID_FROM = '2026-12-06';
+
     public function run(): void
     {
-        foreach ($this->prices() as [$provider, $sku, $unitType, $unitPriceUsd]) {
+        $prices = [
+            ...array_map(fn (array $price): array => [...$price, self::VALID_FROM], $this->prices()),
+            ...array_map(fn (array $price): array => [...$price, self::OMNI_VALID_FROM], $this->omniPrices()),
+        ];
+
+        foreach ($prices as [$provider, $sku, $unitType, $unitPriceUsd, $validFrom]) {
             ProviderPrice::query()->firstOrCreate(
-                ['provider' => $provider, 'sku' => $sku, 'valid_from' => self::VALID_FROM],
+                ['provider' => $provider, 'sku' => $sku, 'valid_from' => $validFrom],
                 ['unit_type' => $unitType, 'unit_price_usd' => $unitPriceUsd],
             );
         }
+    }
+
+    /**
+     * Gemini Omni 1.2 Flash, Standard tier, per 1M tokens: input (text and reference images), video output (audio
+     * included) and text output (with thinking).
+     *
+     * @return list<array{string, string, string, string}>
+     */
+    private function omniPrices(): array
+    {
+        return [
+            ['google', 'gemini-omni-1.2-flash-input', '1M tokens', '1.500000'],
+            ['google', 'gemini-omni-1.2-flash-output-video', '1M tokens', '12.000000'],
+            ['google', 'gemini-omni-1.2-flash-output-text', '1M tokens', '9.000000'],
+        ];
     }
 
     /**
