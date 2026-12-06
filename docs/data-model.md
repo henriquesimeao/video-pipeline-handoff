@@ -129,7 +129,7 @@ Coluna gerada `global_key` (= `key` quando `channel_id` é nulo) com índice ún
 |---|---|---|
 | id | uuid | PK |
 | video_id | uuid FK | |
-| step | enum | import, audio, alignment, lipsync, visual, captions, thumbnail, seo, music, render, shorts, review, upload |
+| step | enum | import, audio, alignment, lipsync, visual, captions, thumbnail, seo, music, render, render_compare, shorts, review, upload |
 | scene_key | string, nullable | ex.: s007 (job de uma cena) |
 | status | enum | pending, running, done, failed, paused |
 | attempts | int | |
