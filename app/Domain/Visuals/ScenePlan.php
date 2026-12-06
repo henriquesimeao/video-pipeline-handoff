@@ -9,8 +9,9 @@ namespace App\Domain\Visuals;
  * disk (no call, estimate `"0.0000"`). `estimatedCostUsd` is null when there is no usable price for the sku.
  *
  * A character scene (decision 104, `character` true) is planned the same way: `clipId` set when it is expected to use
- * a bank clip (no cost, counted as reused; the slot is estimated from the narration until the audio exists), else
- * the reference image prompt.
+ * a bank clip (no cost, counted as reused; the slot is estimated from the narration until the audio exists, so the
+ * scene may still become an image: `imageFallbackUsd` is what that image would cost, null without a usable price),
+ * else the reference image prompt.
  */
 final readonly class ScenePlan
 {
@@ -21,6 +22,7 @@ final readonly class ScenePlan
         public ?string $estimatedCostUsd,
         public ?string $clipId = null,
         public bool $character = false,
+        public ?string $imageFallbackUsd = null,
     ) {}
 
     public function sceneId(): string
@@ -34,5 +36,14 @@ final readonly class ScenePlan
     public function usesClip(): bool
     {
         return $this->clipId !== null;
+    }
+
+    /**
+     * Whether Gemini may be called for the scene: an image to generate, or a predicted clip that can turn into one when
+     * the real audio does not fit it (T18f L5).
+     */
+    public function needsImage(): bool
+    {
+        return ! $this->reused || $this->usesClip();
     }
 }

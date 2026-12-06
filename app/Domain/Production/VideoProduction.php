@@ -136,7 +136,8 @@ final readonly class VideoProduction
             return [...$reasons, $exception->getMessage()];
         }
 
-        $scenes = array_filter($images, static fn (ImagePlan $plan): bool => ! $plan->reused);
+        // A predicted bank clip can still turn into an image when the real audio does not fit it (T18f L5).
+        $scenes = array_filter($images, static fn (ImagePlan $plan): bool => $plan->needsImage());
         $thumbnail = ThumbnailProduction::appliesTo($draft) ? $this->thumbnails->plan($draft) : null;
         $thumbnailToGenerate = $thumbnail !== null && ! $thumbnail->reused;
 
@@ -301,6 +302,8 @@ final readonly class VideoProduction
         ]);
 
         $failed = 0;
+        // Character scene steps wait for the audio of every scene on purpose (decision 104): the queue did not refuse them.
+        $waiting = $audioOnly ? [] : $this->visuals->stepsWaitingForAudio($video);
         $steps = PipelineStep::query()
             ->where('video_id', $video->getKey())
             ->whereIn('step', $audioOnly ? [PipelineStepName::Audio] : self::PAUSABLE_STEPS)
@@ -308,6 +311,10 @@ final readonly class VideoProduction
             ->get();
 
         foreach ($steps as $step) {
+            if (in_array((string) $step->getKey(), $waiting, true)) {
+                continue;
+            }
+
             // An audio job pushed before the failing one keeps its marker (the others were removed by the dispatch).
             if ($step->step === PipelineStepName::Audio && $this->markers->isQueued((string) $step->getKey())) {
                 continue;

@@ -53,10 +53,14 @@ final readonly class ImagePrompt
             'image_size' => $this->size,
             // Only when set, so hashes from before the setting existed stay valid.
             ...(is_string($thinking = config('pipeline.visuals.thinking_level')) ? ['thinking_level' => $thinking] : []),
-            ...($this->references === [] ? [] : ['references' => array_map(
-                static fn (ImageReference $reference): string => $reference->sha256,
-                $this->references,
-            )]),
+            ...($this->references === [] ? [] : [
+                'references' => array_map(
+                    static fn (ImageReference $reference): string => $reference->sha256,
+                    $this->references,
+                ),
+                // The images above the size limit are sent downscaled (T18f L7): the settings are part of the input.
+                'reference_downscale' => ReferenceImageFitter::parameters(),
+            ]),
         ]);
     }
 

@@ -26,6 +26,8 @@ final readonly class VisualScript
      * @param  array<string, string>  $emptyPrompts  scene id → `visual.type`, for image scenes without prompt/query
      * @param  list<string>  $order  every image and character scene id (with or without prompt), in video order
      * @param  list<CharacterScene>  $characterScenes
+     * @param  list<string>  $payloadCharacterSceneIds  every `character` scene of the script (decision 104), whether or
+     *                                                  not the channel's character is ready now (T18f M1)
      */
     private function __construct(
         public Video $video,
@@ -35,6 +37,7 @@ final readonly class VisualScript
         private array $order,
         public array $characterScenes = [],
         public ?Character $character = null,
+        private array $payloadCharacterSceneIds = [],
     ) {}
 
     /**
@@ -51,8 +54,13 @@ final readonly class VisualScript
         $empty = [];
         $order = [];
         $characters = [];
+        $payloadCharacterIds = [];
         $topic = self::topic($revision, $script);
         foreach (self::scenes($video, $revision) as $index => $scene) {
+            if (CharacterPromptBuilder::isCharacterScene($scene) && ! in_array((string) $scene['scene_id'], $payloadCharacterIds, true)) {
+                $payloadCharacterIds[] = (string) $scene['scene_id'];
+            }
+
             if ($character !== null && CharacterPromptBuilder::isCharacterScene($scene)) {
                 /** @var string $sceneId */
                 $sceneId = $scene['scene_id'];
@@ -83,7 +91,20 @@ final readonly class VisualScript
             }
         }
 
-        return new self($video, $channel, $prompts, $empty, $order, $characters, $character);
+        return new self($video, $channel, $prompts, $empty, $order, $characters, $character, $payloadCharacterIds);
+    }
+
+    /**
+     * Ids of every `character` scene of the script, in video order, read from the payload alone. Unlike
+     * {@see characterSceneIds()}, it does not depend on the channel's character being ready now: a step of such a
+     * scene created at «Produzir» stays a character step (it waits for the audio, and resolves to the narrator card
+     * when the character is no longer available), never a plain image step.
+     *
+     * @return list<string>
+     */
+    public function payloadCharacterSceneIds(): array
+    {
+        return $this->payloadCharacterSceneIds;
     }
 
     public function prompt(string $sceneId): ?ImagePrompt

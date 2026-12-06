@@ -138,6 +138,8 @@ final class StepsRelationManager extends RelationManager
                     ->placeholder('—'),
                 TextColumn::make('error')
                     ->label('Erro / motivo')
+                    ->state(fn (PipelineStep $record): ?string => $record->error
+                        ?? ($record->step === PipelineStepName::Visual ? CharacterVisuals::manualClipWarning(self::mediaOf($record)) : null))
                     ->wrap()
                     ->color(fn (PipelineStep $record): string => $record->status === PipelineStepStatus::Failed ? 'danger' : 'warning')
                     ->placeholder('—'),
@@ -220,6 +222,26 @@ final class StepsRelationManager extends RelationManager
                         fn (): bool => ! SceneImageMarkers::isQueued((string) $record->getKey()) && app(VisualProduction::class)->useImage($record),
                         "Imagem da cena {$record->scene_key} na fila",
                         'Imagem não pedida',
+                        "A cena {$record->scene_key} já está na fila: nada foi alterado.",
+                    );
+                }),
+            Action::make('automaticChoice')
+                ->label('Voltar à escolha automática')
+                ->icon(Heroicon::OutlinedArrowUturnLeft)
+                ->color('gray')
+                ->visible(fn (PipelineStep $record): bool => $this->isCharacterStep($record)
+                    && in_array($record->status, [PipelineStepStatus::Done, PipelineStepStatus::Failed], true)
+                    && self::isManual(self::mediaOf($record)))
+                ->requiresConfirmation()
+                ->modalHeading(fn (PipelineStep $record): string => "Voltar à escolha automática da cena {$record->scene_key}")
+                ->modalDescription(fn (PipelineStep $record): string => 'Descarta a escolha manual: a cena usa de novo o clipe do banco que combina com ela ou, sem clipe, a imagem a partir das referências. '
+                    .self::estimateSentence(app(VisualProduction::class)->automaticEstimate($record)))
+                ->modalSubmitActionLabel('Voltar ao automático')
+                ->action(function (PipelineStep $record): void {
+                    self::run(
+                        fn (): bool => app(VisualProduction::class)->returnToAutomatic($record),
+                        "Cena {$record->scene_key} na escolha automática",
+                        'Escolha não alterada',
                         "A cena {$record->scene_key} já está na fila: nada foi alterado.",
                     );
                 }),
@@ -508,6 +530,11 @@ final class StepsRelationManager extends RelationManager
     private static function estimateSentence(?string $estimate): string
     {
         return $estimate === null ? 'Custo estimado: sem preço vigente.' : 'Custo estimado: '.UsdFormat::usd($estimate, 4).'.';
+    }
+
+    private static function isManual(?Asset $asset): bool
+    {
+        return $asset !== null && (SceneImageAssets::meta($asset)['manual'] ?? false) === true;
     }
 
     private static function isScene(PipelineStep $step, PipelineStepName $name, PipelineStepStatus $status): bool

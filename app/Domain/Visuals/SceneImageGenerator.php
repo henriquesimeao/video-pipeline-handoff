@@ -81,6 +81,11 @@ final readonly class SceneImageGenerator implements ImageStepGenerator
             return $this->characters->generate($step, $force, $script, $characterScene);
         }
 
+        // A character scene whose channel character is not ready any more (T18f M1): never the plain image path.
+        if ($video !== null && $script !== null && in_array((string) $step->scene_key, $script->payloadCharacterSceneIds(), true)) {
+            return $this->characters->unavailable($step, $video);
+        }
+
         return $this->images->generate($step, $force, function (PipelineStep $step, Video $video): ImageTarget|string {
             $sceneKey = (string) $step->scene_key;
 

@@ -23,6 +23,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Arr;
 use Illuminate\Support\HtmlString;
+use Illuminate\Support\Str;
 use Livewire\Features\SupportFileUploads\TemporaryUploadedFile;
 
 /**
@@ -43,8 +44,8 @@ final class ClipsRelationManager extends RelationManager
     /** Files per upload. */
     public const int MAX_FILES = 10;
 
-    /** Largest file of a panel upload (php.ini `upload_max_filesize`, nginx `client_max_body_size`). */
-    public const int MAX_UPLOAD_MB = 64;
+    /** Largest file of a panel upload (below php.ini `upload_max_filesize` and nginx `client_max_body_size`, T18f L6). */
+    public const int MAX_UPLOAD_MB = 60;
 
     public static function canViewForRecord(Model $ownerRecord, string $pageClass): bool
     {
@@ -206,30 +207,37 @@ final class ClipsRelationManager extends RelationManager
         $added = 0;
         $repeated = 0;
         $refused = [];
+        // One staging folder per upload, removed at the end; the daily cleanup removes what a crash leaves behind.
+        $staging = sprintf('characters/%s/clips-staging-%s', $character->getKey(), Str::lower((string) Str::ulid()));
 
-        foreach (Arr::wrap($data['files'] ?? []) as $file) {
-            if (! $file instanceof TemporaryUploadedFile) {
-                continue;
+        try {
+            foreach (Arr::wrap($data['files'] ?? []) as $file) {
+                if (! $file instanceof TemporaryUploadedFile) {
+                    continue;
+                }
+
+                $name = $file->getClientOriginalName();
+
+                try {
+                    $clip = $clips->add(
+                        $character,
+                        (string) $file->getRealPath(),
+                        $name,
+                        $codes,
+                        $label ?? pathinfo($name, PATHINFO_FILENAME),
+                        $reusable,
+                        stagingDirectory: $staging,
+                    );
+
+                    $clip->wasRecentlyCreated ? $added++ : $repeated++;
+                } catch (CharacterClipException $exception) {
+                    $refused[] = e($name).': '.e($exception->getMessage());
+                } finally {
+                    $file->delete();
+                }
             }
-
-            $name = $file->getClientOriginalName();
-
-            try {
-                $clip = $clips->add(
-                    $character,
-                    (string) $file->getRealPath(),
-                    $name,
-                    $codes,
-                    $label ?? pathinfo($name, PATHINFO_FILENAME),
-                    $reusable,
-                );
-
-                $clip->wasRecentlyCreated ? $added++ : $repeated++;
-            } catch (CharacterClipException $exception) {
-                $refused[] = e($name).': '.e($exception->getMessage());
-            } finally {
-                $file->delete();
-            }
+        } finally {
+            CharacterClips::disk()->deleteDirectory($staging);
         }
 
         $lines = [sprintf('%d clipe(s) adicionado(s).', $added)];

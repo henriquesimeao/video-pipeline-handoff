@@ -24,6 +24,9 @@ use App\Models\Character;
  * watermark. Style: {channel image_style}». Missing parts are left out (no codes: no descriptions; no section and no
  * on-screen text: no context). Same model, size and thinking as the scene images; aspect of the video kind (16:9 for
  * the long video). `sourceType` is `character`.
+ *
+ * The character's `prompt_suffix` is deliberately NOT appended to these still images (T18f L10): it is written for
+ * video clips (sound, camera movement) and is used only for clips (T18c spike, T18d).
  */
 final class CharacterPromptBuilder
 {

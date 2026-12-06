@@ -157,6 +157,26 @@ final class SceneImageAssets
     }
 
     /**
+     * Deletes the video's image rows of a scene (the scene then has no image: the card of the narrator, T18f M1). Call
+     * inside a transaction; then pass the result to {@see deleteUnreferencedFiles()} after it commits.
+     *
+     * @return list<array{disk: string, path: string}> files of the removed rows
+     */
+    public function detach(Video $video, string $sceneKey): array
+    {
+        $old = Asset::query()
+            ->where('video_id', $video->getKey())
+            ->where('scene_key', $sceneKey)
+            ->where('type', AssetType::Visual)
+            ->get();
+
+        $removed = $old->map(fn (Asset $asset): array => ['disk' => $asset->disk, 'path' => $asset->path])->values()->all();
+        $old->each(fn (Asset $asset): ?bool => $asset->delete());
+
+        return $removed;
+    }
+
+    /**
      * The `cost_ledger` rows of the asset's own generation (M3: the cost is per generation, not per step):
      * `meta.cost_ledger_ids`, plus the single `meta.cost_ledger_id` of assets created before decision 88.
      *

@@ -280,7 +280,17 @@ final readonly class ImageGeneration
                 );
             }
 
-            $images[] = new InputImage($reference->mime, $bytes);
+            // Too big to send inline: a downscaled JPEG (the hash has the original sha256 and these settings).
+            $fitted = ReferenceImageFitter::fit($bytes, $reference->mime);
+
+            if ($fitted === null) {
+                return sprintf(
+                    'A imagem de referência «%s» do personagem é grande demais e não pôde ser reduzida: aprove uma imagem menor e use «Tentar de novo».',
+                    $reference->role,
+                );
+            }
+
+            $images[] = new InputImage($fitted['mime'], $fitted['bytes']);
         }
 
         return $images;

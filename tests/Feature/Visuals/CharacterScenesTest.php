@@ -207,7 +207,7 @@ describe('character scene steps at «Produzir» (decision 104)', function (): vo
             ->and($summary->imageCount())->toBe(6)
             ->and($summary->reusedImages())->toBe(1)
             ->and($html)->toContain('Cenas do personagem (decisão 104)')
-            ->and($html)->toContain('2 (1 com clipe do banco, sem custo; 1 com imagem a partir das referências)')
+            ->and($html)->toContain('2 (1 com clipe do banco, sem custo (estimado; pode virar imagem (~US$ 0,0439)); 1 com imagem a partir das referências)')
             ->and(t18aStepScenes($video))->toBe(['s001', 's003', 's004', 's005', 's006'])
             ->and(t18aStep($video, 's001')->estimated_cost_usd)->toBe('0.0000')
             ->and(t18aStep($video, 's006')->estimated_cost_usd)->toBe(T18A_CHARACTER_ESTIMATE);
@@ -453,7 +453,7 @@ describe('manual choices', function (): void {
             ->and(t18aCharacterRequests())->toHaveCount(1);
     });
 
-    it('«Refazer imagem» on a character image generates a new one (no reuse)', function (): void {
+    it('«Refazer imagem» on a character image generates a new one (no reuse) and keeps the automatic mode', function (): void {
         VisualFakes::fakeApi();
         $video = t18aVideo(t18aReady());
         t18aVisuals()->start($video);
@@ -465,7 +465,8 @@ describe('manual choices', function (): void {
         $new = ClipFakes::visualOf($video, 's001');
         expect(t18aCharacterRequests())->toHaveCount(3)
             ->and($new?->getKey())->not->toBe($old?->getKey())
-            ->and($new?->meta)->toMatchArray(['kind' => 'image', 'manual' => true]);
+            // T18f L3: only «Usar imagem» and «Trocar clipe» are manual choices.
+            ->and($new?->meta)->toMatchArray(['kind' => 'image', 'manual' => false]);
     });
 });
 

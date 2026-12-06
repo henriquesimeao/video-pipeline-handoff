@@ -63,6 +63,29 @@ final readonly class ProductionSummary
         return count(array_filter($this->images ?? [], static fn (ImagePlan $plan): bool => $plan->character && $plan->usesClip()));
     }
 
+    /**
+     * Most the predicted bank clips could cost if the real audio makes them images (T18f L5): the sum of their image
+     * estimates; null when one has no usable price, `0.0000` without predicted clips.
+     */
+    public function characterClipFallbackUsd(): ?string
+    {
+        $amounts = [];
+
+        foreach ($this->images ?? [] as $plan) {
+            if (! $plan->character || ! $plan->usesClip()) {
+                continue;
+            }
+
+            if ($plan->imageFallbackUsd === null) {
+                return null;
+            }
+
+            $amounts[] = $plan->imageFallbackUsd;
+        }
+
+        return CostMath::add('0', ...$amounts);
+    }
+
     public function reusedImages(): int
     {
         return count(array_filter($this->allImages(), static fn (ImagePlan $plan): bool => $plan->reused));

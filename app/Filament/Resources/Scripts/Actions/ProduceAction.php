@@ -159,9 +159,10 @@ final class ProduceAction
                     : sprintf('%d (%d reaproveitada(s), sem custo)', $summary->imageCount(), $summary->reusedImages()),
                 'Imagens das cenas' => (string) $summary->sceneImageCount(),
                 ...($summary->characterSceneCount() === 0 ? [] : ['Cenas do personagem (decisão 104)' => sprintf(
-                    '%d (%d com clipe do banco, sem custo; %d com imagem a partir das referências)',
+                    '%d (%d com clipe do banco, sem custo (estimado; pode virar imagem%s); %d com imagem a partir das referências)',
                     $summary->characterSceneCount(),
                     $summary->characterClipCount(),
+                    $summary->characterClipCount() === 0 ? '' : ' (~'.self::usdOr($summary->characterClipFallbackUsd(), 'sem preço vigente').')',
                     $summary->characterSceneCount() - $summary->characterClipCount(),
                 )]),
                 'Arte da thumbnail (3 layouts, decisão 99)' => self::thumbnail($summary),

@@ -16,6 +16,7 @@ use App\Models\CharacterClip;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -32,8 +33,9 @@ use Throwable;
  *   a video stream is refused.
  * - The same bytes (sha256) already in the character's bank → the existing row is returned, nothing is written.
  * - `codes` must be expression/gesture codes of the character (case-insensitive, stored in upper case, no repeats).
- * - {@see delete()} removes the row; the file goes only when no asset (a video's character scene) and no other clip
- *   row points to it, so a rendered video keeps its clip.
+ * - {@see delete()} removes the row (locked, with the reference check, in one transaction); the file goes only when no
+ *   asset (a video's character scene) and no other clip row point to it, so a rendered video keeps its clip.
+ * - {@see cleanStaging()} (daily, `pipeline:clips-staging-clean`) removes the staging folders left behind.
  */
 final readonly class CharacterClips
 {
@@ -103,6 +105,8 @@ final readonly class CharacterClips
      *
      * @param  array<array-key, mixed>  $codes
      * @param  array<string, mixed>  $meta  extra meta (e.g. the cost ids of a generated clip)
+     * @param  string|null  $stagingDirectory  staging folder of this upload on disk {@see DISK} (default: the shared
+     *                                         `characters/<id>/clips-staging`); the caller removes it afterwards
      *
      * @throws CharacterClipException
      */
@@ -116,6 +120,7 @@ final readonly class CharacterClips
         CharacterClipSource $source = CharacterClipSource::Upload,
         ?string $prompt = null,
         array $meta = [],
+        ?string $stagingDirectory = null,
     ): CharacterClip {
         $this->assertReference($character);
         $extension = $this->assertFile($absolutePath, $name);
@@ -128,7 +133,7 @@ final readonly class CharacterClips
             return $existing;
         }
 
-        $staged = $this->stage($character, $absolutePath, $extension);
+        $staged = $this->stage($character, $absolutePath, $extension, $stagingDirectory);
 
         try {
             return $this->recordStaged($character, $staged, $codes, $label, $reusable, $source, $prompt, $meta);
@@ -281,18 +286,73 @@ final readonly class CharacterClips
     }
 
     /**
-     * Deletes the clip; its file is removed only when no asset and no other clip row point to it.
+     * Deletes the clip: the row is locked, deleted and checked for references in one transaction (so a character scene
+     * choosing it at the same moment either attaches it first, and keeps the file, or finds it gone); the file is
+     * removed after the commit only when no asset and no other clip row point to it.
      */
     public function delete(CharacterClip $clip): void
     {
-        $clip->delete();
+        $remove = DB::transaction(function () use ($clip): bool {
+            $locked = CharacterClip::query()->whereKey($clip->getKey())->lockForUpdate()->first();
 
-        $referenced = Asset::query()->where('disk', $clip->disk)->where('path', $clip->path)->exists()
-            || CharacterClip::query()->where('disk', $clip->disk)->where('path', $clip->path)->exists();
+            if ($locked === null) {
+                return false;
+            }
 
-        if (! $referenced) {
+            $locked->delete();
+
+            return Asset::query()->where('disk', $locked->disk)->where('path', $locked->path)->doesntExist()
+                && CharacterClip::query()->where('disk', $locked->disk)->where('path', $locked->path)->doesntExist();
+        });
+
+        if ($remove) {
             Storage::disk($clip->disk)->delete($clip->path);
         }
+    }
+
+    /**
+     * Removes the staging folders of uploads and imports that were left behind (a crashed request, a killed command):
+     * the files of `characters/<id>/clips-staging` and the folders `characters/<id>/clips-staging-<ulid>` whose files
+     * are all older than `$maxAgeSeconds` (a running upload keeps writing, so it is never touched).
+     *
+     * @return int number of files removed
+     */
+    public function cleanStaging(int $maxAgeSeconds = 86_400): int
+    {
+        $disk = self::disk();
+        $limit = time() - $maxAgeSeconds;
+        $removed = 0;
+
+        foreach ($disk->directories('characters') as $characterDirectory) {
+            foreach ($disk->directories($characterDirectory) as $directory) {
+                $name = basename($directory);
+
+                if ($name !== 'clips-staging' && ! str_starts_with($name, 'clips-staging-')) {
+                    continue;
+                }
+
+                $files = $disk->allFiles($directory);
+                $fresh = false;
+
+                foreach ($files as $file) {
+                    if ($disk->lastModified($file) >= $limit) {
+                        $fresh = true;
+
+                        continue;
+                    }
+
+                    $disk->delete($file);
+                    $removed++;
+                }
+
+                // The legacy shared folder stays; a per-upload folder goes when nothing in it is recent.
+                if ($name !== 'clips-staging' && ! $fresh && ($files !== [] || @filemtime($disk->path($directory)) < $limit)) {
+                    $disk->deleteDirectory($directory);
+                }
+            }
+        }
+
+        return $removed;
     }
 
     /**
