@@ -2,7 +2,7 @@
   "name": "video-pipeline-renderer",
   "private": true,
   "type": "module",
-  "description": "Internal HTTP service that renders HyperFrames compositions (decision 79). The server uses Node built-ins only; the hyperframes CLI is installed from package-lock.json into /opt/hyperframes in the image (npm ci).",
+  "description": "Internal HTTP service that renders scene compositions with HyperFrames or Remotion (decisions 79, 102). The server uses Node built-ins only; the hyperframes CLI and the Remotion packages are installed from package-lock.json into /opt/renderer-modules in the image (npm ci). @remotion/bundler is used only at image build (remotion/build.mjs) and pruned afterwards.",
   "engines": {
     "node": ">=22.19"
   },
@@ -11,6 +11,13 @@
     "test": "node --test"
   },
   "dependencies": {
-    "hyperframes": "0.10.15"
+    "@remotion/renderer": "4.0.548",
+    "hyperframes": "0.10.15",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "remotion": "4.0.548"
+  },
+  "devDependencies": {
+    "@remotion/bundler": "4.0.548"
   }
 }

@@ -1,4 +1,9 @@
 import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+/** The Remotion child process script (`bin/remotion-render.mjs`). */
+export const REMOTION_CHILD = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'remotion-render.mjs');
 
 /**
  * Service configuration from the environment (compose.yaml sets these).
@@ -18,7 +23,14 @@ import { tmpdir } from 'node:os';
  * SNAPSHOT_TIMEOUT_S    hard limit of one snapshot request (default 180)
  * GSAP_FILE             GSAP build copied into each composition as `_vendor/gsap.min.js`
  * HYPERFRAMES_BIN, FFPROBE_BIN, FFMPEG_BIN  commands (tests point them at fakes)
- * PRODUCER_HEADLESS_SHELL_PATH  pinned chrome-headless-shell (set by the image entrypoint)
+ * PRODUCER_HEADLESS_SHELL_PATH  pinned chrome-headless-shell (set by the image entrypoint); Remotion uses it too
+ * REMOTION_BUNDLE_DIR   Remotion bundle made at image build (default /opt/remotion-bundle; outside /srv/renderer,
+ *                       which compose bind-mounts from the checkout)
+ * REMOTION_CONCURRENCY  browser tabs of one Remotion render (default 1, like RENDER_WORKERS: one Chrome page per
+ *                       render, so both engines are compared with the same CPU budget)
+ * REMOTION_BIN          command of the Remotion child (default `node bin/remotion-render.mjs`; tests use a fake)
+ * REMOTION_MODULES_DIR  read by the Remotion child: where `node_modules/@remotion/renderer` lives
+ *                       (default /opt/renderer-modules)
  */
 
 /** Longest composition (root `data-duration`, seconds) that may render with more than one worker (decision 86). */
@@ -79,11 +91,14 @@ export function loadConfig(env = process.env) {
     snapshotTimeoutMs: positiveInt(env, 'SNAPSHOT_TIMEOUT_S', 180) * 1000,
     requestTimeoutMs: 60_000,
     gsapFile: env.GSAP_FILE || '/opt/renderer-vendor/gsap.min.js',
+    remotionBundleDir: env.REMOTION_BUNDLE_DIR || '/opt/remotion-bundle',
+    remotionConcurrency: positiveInt(env, 'REMOTION_CONCURRENCY', 1, 16),
     commands: {
       hyperframes: command(env, 'HYPERFRAMES_BIN', 'hyperframes'),
       ffprobe: command(env, 'FFPROBE_BIN', 'ffprobe'),
       ffmpeg: command(env, 'FFMPEG_BIN', 'ffmpeg'),
       chromium: env.PRODUCER_HEADLESS_SHELL_PATH ? [env.PRODUCER_HEADLESS_SHELL_PATH] : null,
+      remotion: env.REMOTION_BIN ? env.REMOTION_BIN.trim().split(/\s+/) : [process.execPath, REMOTION_CHILD],
     },
   };
 }

@@ -1,8 +1,7 @@
 # T18b — Renderer: `/probe` and the `character_clip` template (HyperFrames + Remotion)
 
 Phase 4 (decisions 102, 104). **Kiro: `claude-opus-5.5`, effort `high`** (decision 103: renderer, child processes, frame-exact video
-handling in two engines). Worktree `t18b`, branched from **`t16a`** (Remotion engine, not on `main` yet — the orchestrator merges T16a
-first and then main into this branch). **Runs in parallel with T18a/T18c**: touch only `renderer/**`, `docker/renderer/**`, `compose.yaml`
+handling in two engines). Worktree `t18b`, branched from `main` (T16a/T16d with the Remotion engine are merged). **Runs in parallel with T18a/T18c**: touch only `renderer/**`, `docker/renderer/**`, `compose.yaml`
 (renderer service). No PHP. Allowed: `docker compose build renderer`, `docker compose run --rm --no-deps renderer …`; every command under
 ~8 minutes.
 
