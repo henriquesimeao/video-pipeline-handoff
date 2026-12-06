@@ -1,24 +1,29 @@
 # syntax=docker/dockerfile:1
 #
-# Renderer service (decisions 16, 70, 79): Node 22 + HyperFrames + chrome-headless-shell + FFmpeg 8.
+# Renderer service (decisions 16, 70, 79, 102): Node 22 + HyperFrames + Remotion + chrome-headless-shell + FFmpeg 8.
 # Reproduces the relevant steps of the official HyperFrames image
 # (heygen-com/hyperframes, packages/cli/src/docker/Dockerfile.render), with these changes:
 #   - browsers go to /opt (the official image uses /root/.cache, unreadable by the non-root user below);
 #   - Debian's `chromium` package is not installed (its arm64 build crashes, issue #2039; the pinned
 #     headless shell is used for both render and snapshot);
-#   - hyperframes comes from renderer/package-lock.json (`npm ci` into /opt/hyperframes, every transitive
+#   - hyperframes comes from renderer/package-lock.json (`npm ci` into /opt/renderer-modules, every transitive
 #     dependency pinned by integrity hash) instead of `npm install -g`;
 #   - runs as a non-root user with the same UID/GID as the PHP image, so files in the `media` volume match.
+# Remotion (decision 102): remotion, @remotion/renderer, react, react-dom from the same lockfile (its compositor
+# binary is the lockfile's optional @remotion/compositor-linux-<arch>-gnu package); the templates in
+# renderer/remotion are bundled in the `remotion-bundle` stage with @remotion/bundler (a devDependency, never in
+# the final image) into /opt/remotion-bundle. Renders use the pinned headless shell below and work offline.
 # Bump together: the hyperframes version in renderer/package.json + package-lock.json
 # (`docker compose run --rm --no-deps renderer node bin/print-lockfile.mjs > renderer/package-lock.json`),
-# HYPERFRAMES_VERSION, PLAYWRIGHT_VERSION, PUPPETEER_BROWSERS_VERSION, the headless-shell version, GSAP_VERSION,
+# HYPERFRAMES_VERSION, REMOTION_VERSION (all five Remotion/React packages are pinned in package.json),
+# PLAYWRIGHT_VERSION, PUPPETEER_BROWSERS_VERSION, the headless-shell version, GSAP_VERSION,
 # the FFmpeg URLs/SHA-256 and the base image digest.
 #
 # Accepted risk: the chrome-headless-shell archive is downloaded by playwright-core (arm64) or
 # @puppeteer/browsers (amd64) over HTTPS from the vendors' CDNs at a pinned version, but its checksum is not
 # verified here (neither tool publishes one we could pin). The installer packages themselves are pinned.
 # Digest resolved by BuildKit for this tag on 05/12/2026 (`docker compose build renderer` log, FROM step).
-FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+FROM node:22.23.5-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS base
 
 ARG HYPERFRAMES_VERSION=0.10.15
 ARG PLAYWRIGHT_VERSION=1.61.1
@@ -79,20 +84,49 @@ RUN if [ "$TARGETARCH" = "amd64" ]; then \
     && "$SHELL_PATH" --version \
     && rm -rf /root/.npm
 
-# hyperframes and every dependency exactly as in renderer/package-lock.json (integrity-checked by npm ci).
-# GSAP for the compositions comes from the copy vendored inside the pinned hyperframes package (no CDN at
-# render time). The server writes it into each composition folder as `_vendor/gsap.min.js`.
+# --- Remotion bundle (decision 102): built here with the devDependency @remotion/bundler, copied into the final
+# image below. Only the Remotion sources and the shared CSS they import are copied, so other source changes
+# do not rebuild it. remotion/build.mjs writes bundle.json (Remotion version + SHA-256 of the sources).
+FROM base AS remotion-bundle
+COPY renderer/package.json renderer/package-lock.json /opt/renderer-modules/
+RUN cd /opt/renderer-modules \
+    && npm ci --no-audit --no-fund \
+    && rm -rf /root/.npm
+COPY renderer/remotion /srv/renderer/remotion
+COPY renderer/templates/hyperframes/_shared/scene.css /srv/renderer/templates/hyperframes/_shared/scene.css
+RUN REMOTION_MODULES_DIR=/opt/renderer-modules node /srv/renderer/remotion/build.mjs /opt/remotion-bundle \
+    && test -s /opt/remotion-bundle/index.html \
+    && test -s /opt/remotion-bundle/bundle.json \
+    && chmod -R a+rX /opt/remotion-bundle
+
+# --- Final image.
+FROM base
+
+ARG HYPERFRAMES_VERSION=0.10.15
+ARG UID=1000
+ARG GID=1000
+
+# hyperframes, Remotion and every dependency exactly as in renderer/package-lock.json (integrity-checked by
+# npm ci; devDependencies left out). GSAP for the compositions comes from the copy vendored inside the pinned
+# hyperframes package (no CDN at render time). The server writes it into each composition folder as
+# `_vendor/gsap.min.js`.
 ARG GSAP_VERSION=3.15.0
-COPY renderer/package.json renderer/package-lock.json /opt/hyperframes/
-RUN cd /opt/hyperframes \
+ARG REMOTION_VERSION=4.0.548
+COPY renderer/package.json renderer/package-lock.json /opt/renderer-modules/
+RUN cd /opt/renderer-modules \
     && npm ci --omit=dev --no-audit --no-fund \
-    && chmod -R a+rX /opt/hyperframes \
-    && test "$(/opt/hyperframes/node_modules/.bin/hyperframes --version)" = "${HYPERFRAMES_VERSION}" \
+    && chmod -R a+rX /opt/renderer-modules \
+    && test "$(/opt/renderer-modules/node_modules/.bin/hyperframes --version)" = "${HYPERFRAMES_VERSION}" \
+    && test "$(node -p 'require("/opt/renderer-modules/node_modules/@remotion/renderer/package.json").version')" = "${REMOTION_VERSION}" \
+    && test -n "$(find /opt/renderer-modules/node_modules/@remotion -maxdepth 1 -name 'compositor-linux-*-gnu')" \
+    && test ! -e /opt/renderer-modules/node_modules/@remotion/bundler \
     && mkdir -p /opt/renderer-vendor \
-    && cp "/opt/hyperframes/node_modules/hyperframes/dist/vendor/npm/gsap@${GSAP_VERSION}/dist/gsap.min.js" /opt/renderer-vendor/gsap.min.js \
+    && cp "/opt/renderer-modules/node_modules/hyperframes/dist/vendor/npm/gsap@${GSAP_VERSION}/dist/gsap.min.js" /opt/renderer-vendor/gsap.min.js \
     && chmod -R a+rX /opt/renderer-vendor \
     && rm -rf /root/.npm
-ENV PATH=/opt/hyperframes/node_modules/.bin:$PATH
+ENV PATH=/opt/renderer-modules/node_modules/.bin:$PATH \
+    REMOTION_MODULES_DIR=/opt/renderer-modules \
+    REMOTION_BUNDLE_DIR=/opt/remotion-bundle
 
 # No telemetry and no update checks: the service has no business calling out (decision 79).
 ENV CONTAINER=true \
@@ -114,6 +148,10 @@ RUN groupadd -o -g "${GID}" renderer \
     && chmod 0755 /usr/local/bin/renderer-entrypoint \
     && mkdir -p /srv/renderer /var/www/html/storage/app/private \
     && chown -R renderer:renderer /srv/renderer /var/www/html
+
+# The Remotion bundle lives outside /srv/renderer: compose bind-mounts the checkout's renderer/ over that folder.
+# Modes are set in the bundle stage (a chmod here would copy the 43 MB into another layer).
+COPY --from=remotion-bundle /opt/remotion-bundle /opt/remotion-bundle
 
 WORKDIR /srv/renderer
 COPY --chown=renderer:renderer renderer/ /srv/renderer/

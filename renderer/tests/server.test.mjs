@@ -4,7 +4,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
-import { argValue, isAlive, makeMediaRoot, readCalls, startService, statusFile, testConfig, waitFor } from './support/helpers.mjs';
+import { FAKE_BUNDLE_SHA, argValue, isAlive, makeMediaRoot, readCalls, startService, statusFile, testConfig, waitFor } from './support/helpers.mjs';
 
 const renderBody = (id, extra = {}) => ({
   id,
@@ -61,7 +61,9 @@ describe('HTTP API', () => {
   it('GET /health needs no token and reports the versions', async () => {
     const response = await api.request('GET', '/health', { token: null });
     assert.equal(response.status, 200);
-    assert.deepEqual(response.body, { ok: true, hyperframes: '0.10.15', ffmpeg: 'n8.0.1-fake', chromium: 'Chromium 149.0.7827.0' });
+    assert.deepEqual(response.body, {
+      ok: true, hyperframes: '0.10.15', ffmpeg: 'n8.0.1-fake', chromium: 'Chromium 149.0.7827.0', remotion: '4.0.548', remotion_bundle: FAKE_BUNDLE_SHA,
+    });
   });
 
   it('refuses requests without the right token', async () => {
@@ -455,15 +457,15 @@ describe('/health with a missing tool', () => {
     try {
       const first = await api.request('GET', '/health', { token: null });
       assert.equal(first.status, 503);
-      assert.deepEqual(first.body, { ok: false, hyperframes: '0.10.15', ffmpeg: 'n8.0.1-fake', chromium: null });
+      assert.deepEqual(first.body, { ok: false, hyperframes: '0.10.15', ffmpeg: 'n8.0.1-fake', chromium: null, remotion: '4.0.548', remotion_bundle: FAKE_BUNDLE_SHA });
       assert.equal((await api.request('GET', '/health', { token: null })).status, 503);
-      const versionCalls = (await readCalls(callsFile)).filter((call) => call.args[0] === '--version');
+      const versionCalls = (await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === '--version');
       assert.equal(versionCalls.length, 1, 'the second call is served from the cache');
 
       const later = Date.now() + 61_000;
       api.service.hyperframes.now = () => later;
       await api.request('GET', '/health', { token: null });
-      assert.equal((await readCalls(callsFile)).filter((call) => call.args[0] === '--version').length, 2, 'asked again after 60 s');
+      assert.equal((await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === '--version').length, 2, 'asked again after 60 s');
     } finally {
       delete process.env.FAKE_CALLS_FILE;
       await api.close();

@@ -4,6 +4,7 @@ import { Assembler } from './assembler.mjs';
 import { HyperFrames } from './hyperframes.mjs';
 import { MediaPaths, SERVICE_DIR, STAGING_DIR } from './paths.mjs';
 import { RenderQueue } from './queue.mjs';
+import { Remotion } from './remotion.mjs';
 
 /**
  * Wires paths, queue, HyperFrames runner and HTTP handler. Recovers persisted jobs (and cleans the staging and
@@ -15,12 +16,19 @@ export async function createService(config) {
   const paths = await MediaPaths.create(config.mediaRoot);
 
   const hyperframes = new HyperFrames({ paths, config });
-  const assembler = new Assembler({ paths, config, assertFreeSpace: () => hyperframes.assertFreeSpace() });
+  const assertFreeSpace = () => hyperframes.assertFreeSpace();
+  const assembler = new Assembler({ paths, config, assertFreeSpace });
+  const remotion = new Remotion({ paths, config, assertFreeSpace });
   const queue = new RenderQueue({
     serviceDir: paths.reservedPath(SERVICE_DIR),
     stagingDir: paths.reservedPath(STAGING_DIR),
     concurrency: config.concurrency,
-    run: (request, hooks) => (request.kind === 'assembly' ? assembler.assemble(request, hooks) : hyperframes.render(request, hooks)),
+    run: (request, hooks) => {
+      if (request.kind === 'assembly') {
+        return assembler.assemble(request, hooks);
+      }
+      return request.engine === 'remotion' ? remotion.render(request, hooks) : hyperframes.render(request, hooks);
+    },
   });
   const interrupted = await queue.recover();
 
@@ -28,6 +36,7 @@ export async function createService(config) {
     token: config.token,
     queue,
     hyperframes,
+    remotion,
     assembler,
     defaults: { workers: config.workers },
     snapshotConcurrency: config.snapshotConcurrency ?? 1,
@@ -41,6 +50,7 @@ export async function createService(config) {
     server,
     queue,
     hyperframes,
+    remotion,
     assembler,
     interrupted,
     /**

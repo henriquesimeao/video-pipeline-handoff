@@ -199,6 +199,80 @@ the job's `status.json`, `variables.json` and the `work/` folder); variables wit
 `prototype` key at any depth. Before every render, assembly and snapshot the service checks that `MEDIA_ROOT` and the
 temp dir have at least `RENDER_MIN_FREE_GB` (default 10) free: a job fails with that reason, a snapshot answers 507.
 
+## `POST /renders` with `engine: "remotion"` (T16a, decisions 7, 70, 102)
+
+The same four scene templates exist as React compositions (`renderer/remotion/src/`), with the **same variables,
+names, defaults and cleaning rules** as the HTML templates above (a port of `_shared/scene.js`), the same layout and
+CSS (`_shared/scene.css` is imported as is), and the same motion: each template's tweens are in
+`remotion/src/scenes.js`, evaluated as a pure function of `useCurrentFrame()`; `tests/remotion-templates.test.mjs`
+runs them against the real GSAP of the image and requires the same values on every frame (|Δ| < 10⁻⁴).
+
+Versions (exact, `renderer/package.json` + lockfile, `npm ci`): `remotion`, `@remotion/renderer` **4.0.548**,
+`react`, `react-dom` **19.3.1**; `@remotion/bundler` 4.0.548 only in the build stage. The compositor is the
+lockfile's `@remotion/compositor-linux-<arch>-gnu`. The bundle is built at **image build** into `/opt/remotion-bundle`
+(outside `/srv/renderer`, which compose bind-mounts); the service never bundles. Renders use the image's
+chrome-headless-shell (never a download), media from a per-job server on 127.0.0.1, no licence key (no usage event
+is sent; free licence, decision 70): they work offline. Remotion concurrency (browser tabs per render) is
+`REMOTION_CONCURRENCY`, default 1.
+
+Request (`X-Renderer-Token`; unknown fields → 422 `unknown_field`; `composition` and `workers` are unknown here):
+
+| Field | Type | Default | Rule |
+|---|---|---|---|
+| `id` | string | — | as for HyperFrames; **one id space for both engines** |
+| `engine` | `"remotion"` | `"hyperframes"` | anything else → 422 `invalid_value` |
+| `template` | string | — | `image_motion`, `timeline`, `labeled_diagram`, `narrator_card`; else 422 `unknown_template` |
+| `composition_dir` | path | — | relative, confined, no symlink inside; holds only `media/…` (no `index.html`, no `_shared/`) |
+| `output` | path | — | `.mp4`, as for HyperFrames |
+| `fps` | int | `30` | 1–240 |
+| `frames` | int | — | **required**, ≥ 1 (≤ 86 400 × fps); missing or invalid → 422 `invalid_value` |
+| `quality` | string | none | `draft` = x264 `veryfast` + JPEG frames q80; anything else = `medium` + q95 |
+| `video_bitrate` | string | `"20M"` | same syntax as HyperFrames |
+| `variables` | object | `{}` | the template's variables; `duration_s`, when sent, must equal `frames / fps` within 1 µs, else 422 `duration_mismatch` (T14c's 6-decimal value passes) |
+
+```json
+{"id": "scene-…-a1", "engine": "remotion", "template": "labeled_diagram",
+ "composition_dir": "renders/<video>/scenes/<scene>/<hash>/composition", "output": "renders/<video>/scenes/<scene>/<hash>/scene.mp4",
+ "fps": 30, "frames": 127, "video_bitrate": "20M",
+ "variables": {"duration_s": 4.233333, "image": "media/image.jpg", "title": "Safety brake", "highlight_label": "Spring pawl", "…": "…"}}
+```
+
+Answers and status: exactly as for HyperFrames (202 new / 200 known; `GET /renders/{id}`; `progress` from Remotion's
+`onProgress`; `started_at`; `log_tail`; timeouts; restart → `failed` `interrupted`), plus `engine` (`hyperframes`
+for every HyperFrames status, also those persisted before this field existed). The same id with the other engine is
+409 `id_conflict` (both ways). Other errors:
+
+| Code | When |
+|---|---|
+| 503 `engine_unavailable` | at submit, the image has no bundle or no `@remotion/renderer` (`/health` is 503 too) |
+| `frame_mismatch` (job `failed`) | the MP4 does not have exactly `frames` frames |
+| `path_escape` / `not_found` | as for HyperFrames, at submit and again when the job starts |
+| null + `error` text | the Remotion child failed (`remotion render: exit 1 — …`), wrote nothing, or wrote something that is not H.264 |
+
+Output: H.264 High, `yuv420p`, BT.709 tags, `fps`, exactly `frames` frames, no audio track, time base 1/15360 (the
+same as the HyperFrames scenes: Remotion's forced 90000 timescale is removed, otherwise the concat in `/assemblies`
+miscounts frames — a 127 + 50 frame mix became 1037). Written in the job's work folder, renamed over `output`.
+`/assemblies` accepts Remotion and HyperFrames scenes in the same list (tested: 127 + 50 frames → 177).
+
+`/health` adds `remotion` (version of `@remotion/renderer`) and `remotion_bundle`: the **SHA-256 of the bundle
+content** (every regular file below `/opt/remotion-bundle` except `bundle.json`, sorted by path, hashed as
+`<path>\0<bytes>\0`; `remotion/bundle-hash.mjs`), computed from the files at startup. Any change of what the browser
+loads changes it; rebuilding the image from the same sources gives the same value (checked). `ok` needs both.
+
+Dev: `docker compose run --rm --no-deps -T renderer node bin/compare-engines.mjs <key> [--at=2] [--duration=4] > out.png`
+renders a template with both engines and writes the two frames side by side (times and SSIM on stderr).
+
+### Measured (arm64 Mac, 05/12/2026; `quality: high` HyperFrames vs Remotion defaults, 20M, 1 worker / 1 tab)
+
+| Template | 4 s: HyperFrames | 4 s: Remotion | 30 s: HyperFrames | 30 s: Remotion | SSIM at 50 % |
+|---|---|---|---|---|---|
+| `image_motion` | 7.5 s | 11.2 s | 47.4 s | 64.5 s | 0.980 |
+| `timeline` | 8.2 s | 11.5 s | 53.4 s | 65.3 s | 0.989 |
+| `labeled_diagram` | 8.4 s | 10.5 s | 49.8 s | 63.8 s | 0.978 |
+| `narrator_card` | 8.8 s | 10.6 s | 55.0 s | 64.0 s | 0.987 |
+
+Remotion costs ~2.1–2.2 s per video second against ~1.6–1.8 s for HyperFrames, here, at the same output.
+
 ## `POST /assemblies` — final mix and delivery encode (decisions 68, 75, 90)
 
 Request (JSON, header `X-Renderer-Token`; unknown fields → 422 `unknown_field`):

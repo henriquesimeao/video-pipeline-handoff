@@ -101,8 +101,8 @@ services:
       timeout: 3s
       retries: 20
 
-  # HyperFrames render service (decisions 16, 70, 79). Internal only: no host port; the app reaches it at
-  # http://renderer:8080 with the shared RENDERER_TOKEN. Reads and writes the same `media` volume as `app`.
+  # Render service (decisions 16, 70, 79, 102): HyperFrames and Remotion. Internal only: no host port; the app
+  # reaches it at http://renderer:8080 with the shared RENDERER_TOKEN. Reads and writes the same `media` volume as `app`.
   renderer:
     build:
       context: .
@@ -125,6 +125,8 @@ services:
       RENDER_WORKERS: ${RENDER_WORKERS:-1}
       RENDER_MIN_FREE_GB: ${RENDER_MIN_FREE_GB:-10}
       SNAPSHOT_CONCURRENCY: ${SNAPSHOT_CONCURRENCY:-1}
+      # Decision 102: browser tabs of one Remotion render (1 = same CPU budget as RENDER_WORKERS=1).
+      REMOTION_CONCURRENCY: ${REMOTION_CONCURRENCY:-1}
     volumes:
       - media:/var/www/html/storage/app
       - ./renderer:/srv/renderer:ro

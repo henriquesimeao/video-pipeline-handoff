@@ -11,6 +11,9 @@
  * FAKE_LOUDNORM_TYPE: normalization type of every loudnorm block (default: linear when `linear=true`, else dynamic).
  * FAKE_EBUR128_I, FAKE_EBUR128_PEAK: integrated loudness and true peak of the ebur128 summary (default -14.1, -1.4).
  * FAKE_FFPROBE_FAIL_ON: an ffprobe call whose file path contains this text exits 1.
+ * FAKE_REMOTION_FRAME_DELTA: frames added to what the fake Remotion render writes (e.g. -1).
+ * remotion (`--version`, `render --job=<file>`) stands in for bin/remotion-render.mjs; FAKE_HF_MODE and
+ * FAKE_HF_SLEEP_MS / FAKE_PID_FILE apply to it too.
  * ffmpeg (assembly steps) prints `-progress` lines, a loudnorm JSON block or an ebur128 summary when asked, and
  * writes `fake mp4 duration=<s> frames=<n>` to its output; ffprobe answers the assembly probes (see the branches below).
  */
@@ -180,6 +183,27 @@ if (tool === 'ffprobe' && args.includes('json') && args.some((arg) => arg.includ
   // Lets tests see which page the snapshot opened (staged copy with variables, or the original).
   copyFileSync(path.join(dir, 'index.html'), path.join(output, 'seen-index.html'));
   writeFileSync(path.join(output, 'seen-dir.txt'), dir);
+} else if (tool === 'remotion' && args[0] === '--version') {
+  console.log('4.0.548');
+} else if (tool === 'remotion' && args[0] === 'render') {
+  // Stand-in for bin/remotion-render.mjs: reads the job file, records it (as a `remotion-job` call), prints
+  // progress lines, writes `fake mp4 duration=<s> frames=<n> remotion <variables>` (frames + FAKE_REMOTION_FRAME_DELTA).
+  const job = JSON.parse(readFileSync(option('--job'), 'utf8'));
+  if (process.env.FAKE_CALLS_FILE) {
+    appendFileSync(process.env.FAKE_CALLS_FILE, JSON.stringify({ tool: 'remotion-job', args: [], job }) + '\n');
+  }
+  console.log('remotion: bundling skipped (prebuilt)');
+  console.log('@remotion-progress {"progress":0.5}');
+  await startWork();
+  if (mode === 'fail') {
+    console.error('remotion render: Error: composition crashed');
+    process.exit(1);
+  }
+  if (mode !== 'empty') {
+    const frames = job.frames + Number(process.env.FAKE_REMOTION_FRAME_DELTA ?? 0);
+    writeFileSync(job.output, `fake mp4 duration=${Number((frames / job.fps).toFixed(6))} frames=${frames} remotion ${JSON.stringify(job.variables)}`);
+  }
+  console.log('@remotion-progress {"progress":1}');
 } else {
   console.error(`fake-tools: unknown call ${tool} ${args.join(' ')}`);
   process.exit(64);

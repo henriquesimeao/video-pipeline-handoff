@@ -123,9 +123,10 @@ export function readJson(req) {
 /**
  * Request handler of the render service.
  *
- * - `GET /health` (no token) → 200 `{ok: true, hyperframes, ffmpeg, chromium}`; 503 with `ok: false` when a tool
- *   is missing
+ * - `GET /health` (no token) → 200 `{ok: true, hyperframes, ffmpeg, chromium, remotion, remotion_bundle}`; 503 with
+ *   `ok: false` when a tool or the Remotion bundle is missing
  * - `POST /renders` → 202 with the new job's status; 200 with the current status when the id is known
+ *   (`engine`: `hyperframes` by default, or `remotion`; the same id with the other engine is 409)
  * - `GET /renders/{id}` → status, 404 when unknown
  * - `POST /assemblies` → 202 / 200 like `/renders` (final mix and encode of a long video, see assembler.mjs)
  * - `GET /assemblies/{id}` → status (with `loudness` and `video` when done), 404 when unknown
@@ -136,9 +137,9 @@ export function readJson(req) {
  * Anything else is 404 (there is no generic FFmpeg endpoint), a known path with another method is 405.
  * The returned handler has `abortSnapshots()` (used on shutdown).
  *
- * @param {{token: string, queue: import('./queue.mjs').RenderQueue, hyperframes: import('./hyperframes.mjs').HyperFrames, assembler: import('./assembler.mjs').Assembler, defaults: {workers: number}, snapshotConcurrency?: number}} deps
+ * @param {{token: string, queue: import('./queue.mjs').RenderQueue, hyperframes: import('./hyperframes.mjs').HyperFrames, remotion: import('./remotion.mjs').Remotion, assembler: import('./assembler.mjs').Assembler, defaults: {workers: number}, snapshotConcurrency?: number}} deps
  */
-export function createHandler({ token, queue, hyperframes, assembler, defaults, snapshotConcurrency = 1 }) {
+export function createHandler({ token, queue, hyperframes, remotion, assembler, defaults, snapshotConcurrency = 1 }) {
   const snapshotSlots = new Slots(snapshotConcurrency);
   /** @type {Set<AbortController>} */
   const activeSnapshots = new Set();
@@ -153,14 +154,15 @@ export function createHandler({ token, queue, hyperframes, assembler, defaults, 
   ];
 
   async function health(_req, res) {
-    const versions = await hyperframes.versions();
-    const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium);
-    send(res, ok ? 200 : 503, { ok, ...versions });
+    const [versions, engine] = await Promise.all([hyperframes.versions(), remotion.health()]);
+    const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium && engine.ok);
+    send(res, ok ? 200 : 503, { ok, ...versions, remotion: engine.remotion, remotion_bundle: engine.remotion_bundle });
   }
 
   async function submitRender(req, res) {
     const request = { ...parseRenderRequest(await readJson(req), defaults), kind: 'render' };
-    const { created, status } = await queue.submit(request, (job) => hyperframes.validateRender(job));
+    const validate = request.engine === 'remotion' ? (job) => remotion.validate(job) : (job) => hyperframes.validateRender(job);
+    const { created, status } = await queue.submit(request, validate);
     send(res, created ? 202 : 200, status);
   }
 
