@@ -10,6 +10,8 @@ x-php: &php
       GID: ${HOST_GID:-1000}
   image: video-pipeline-php:dev
   restart: unless-stopped
+  # `render` (decision 109): the only network the renderer is on, so the PHP services reach it there.
+  networks: [default, render]
   volumes:
     - .:/var/www/html
     # Media lives in a named volume (decision 17): bind mounts on macOS are slow for video.
@@ -112,6 +114,12 @@ services:
         GID: ${HOST_GID:-1000}
     image: video-pipeline-renderer:dev
     restart: unless-stopped
+    # Decision 109: it renders pages written by an AI model (decision 108), so it has no internet and cannot reach
+    # MySQL or Redis: only the internal `render` network, shared with app, horizon and scheduler. The image build
+    # uses the build network, not this one. Memory and process caps keep a runaway page from starving the others.
+    networks: [render]
+    mem_limit: 6g
+    pids_limit: 4096
     # tini as PID 1: reaps orphaned Chrome/FFmpeg processes and forwards SIGTERM to the server.
     init: true
     # The server closes its port, kills running renders (SIGTERM, SIGKILL after 10 s) and records them as
@@ -138,6 +146,11 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+
+networks:
+  default:
+  render:
+    internal: true
 
 volumes:
   mysql-data:
