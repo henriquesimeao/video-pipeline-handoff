@@ -119,15 +119,6 @@ final class CharacterPromptBuilder
             'Style: '.rtrim(ScenePromptBuilder::imageStyle($channel), ' .'),
         ];
 
-        $references = [];
-        foreach ([CharacterImageRole::Sheet, CharacterImageRole::Set] as $role) {
-            $image = $character->approvedImage($role);
-
-            if ($image !== null) {
-                $references[] = new ImageReference($role->label(), $image->disk, $image->path, $image->sha256, $image->mime);
-            }
-        }
-
         return new CharacterScene(
             sceneId: $sceneId,
             index: $index,
@@ -141,8 +132,31 @@ final class CharacterPromptBuilder
                 size: ScenePromptBuilder::size(),
                 model: ScenePromptBuilder::model(),
                 channelId: (string) $channel->getKey(),
-                references: $references,
+                references: self::references($character, [CharacterImageRole::Sheet, CharacterImageRole::Set]),
             ),
         );
+    }
+
+    /**
+     * The character's approved images of the given roles as inline references, in the order of `$roles` (a role
+     * without an approved image is left out). Shared by the character scenes (sheet, set) and the thumbnail art
+     * (sheet, 16:9 portrait, set; decision 105).
+     *
+     * @param  list<CharacterImageRole>  $roles
+     * @return list<ImageReference>
+     */
+    public static function references(Character $character, array $roles): array
+    {
+        $references = [];
+
+        foreach ($roles as $role) {
+            $image = $character->approvedImage($role);
+
+            if ($image !== null) {
+                $references[] = new ImageReference($role->label(), $image->disk, $image->path, $image->sha256, $image->mime);
+            }
+        }
+
+        return $references;
     }
 }

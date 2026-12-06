@@ -116,6 +116,8 @@ return [
         'estimated_input_image_tokens' => 1120,
         // Reference images above this size are sent as a JPEG with the longest side at 1536 px (decision 104, T18f).
         'max_reference_image_bytes' => 7_340_032,
+        // Sum of the reference images of one request: above it every reference is downscaled (Gemini's inline limit is ~20 MB).
+        'max_reference_total_bytes' => 12_582_912,
         // generation_config.thinking_level: minimal | medium | high; null = not sent (model default, medium). Minimal by decision 95.
         'thinking_level' => 'minimal',
     ],

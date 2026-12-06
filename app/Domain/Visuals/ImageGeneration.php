@@ -264,7 +264,7 @@ final readonly class ImageGeneration
      */
     private function inputImages(ImagePrompt $prompt): array|string
     {
-        $images = [];
+        $raw = [];
 
         foreach ($prompt->references as $reference) {
             try {
@@ -280,8 +280,19 @@ final readonly class ImageGeneration
                 );
             }
 
-            // Too big to send inline: a downscaled JPEG (the hash has the original sha256 and these settings).
-            $fitted = ReferenceImageFitter::fit($bytes, $reference->mime);
+            $raw[] = $bytes;
+        }
+
+        // The request carries all the references inline (Gemini takes ~20 MB): over the total budget, every one is
+        // downscaled, not only the big ones (the hash has the original sha256s and these settings).
+        $always = array_sum(array_map('strlen', $raw)) > ReferenceImageFitter::maxTotalBytes();
+
+        $images = [];
+        $total = 0;
+
+        foreach ($prompt->references as $index => $reference) {
+            // Too big to send inline: a downscaled JPEG.
+            $fitted = ReferenceImageFitter::fit($raw[$index], $reference->mime, $always);
 
             if ($fitted === null) {
                 return sprintf(
@@ -290,7 +301,17 @@ final readonly class ImageGeneration
                 );
             }
 
+            $total += strlen($fitted['bytes']);
             $images[] = new InputImage($fitted['mime'], $fitted['bytes']);
+        }
+
+        if ($total > ReferenceImageFitter::maxTotalBytes()) {
+            return sprintf(
+                'As imagens de referência (%s) somam %s MB mesmo reduzidas, acima do limite de %s MB por pedido: aprove imagens menores e use «Tentar de novo».',
+                implode(', ', array_map(static fn (ImageReference $reference): string => '«'.$reference->role.'»', $prompt->references)),
+                number_format($total / 1_048_576, 1, ',', '.'),
+                number_format(ReferenceImageFitter::maxTotalBytes() / 1_048_576, 1, ',', '.'),
+            );
         }
 
         return $images;
