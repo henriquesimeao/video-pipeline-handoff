@@ -83,7 +83,6 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T16a | Remotion como 2º motor no renderer (decisão 102) — em execução no worktree t16a |
 | T16b | adaptador Remotion + comparação lado a lado no painel — em execução no worktree t16b |
 | T17 | concluída, revisada e integrada (com T17b); 1998 testes; Professor Cogwick importado com `pipeline:character-import` (6 imagens, 9 expressões, pronto) |
-| T16 | a especificar |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
 - ~~(feitos na T14b/T14d)~~ «Produzir»: depois de `AudioProduction::start()`, chamar `VisualProduction::start()` e `MusicProduction::start()`; somar as
