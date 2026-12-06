@@ -101,7 +101,7 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
 ## Ambiente local (Docker)
 
 App em http://localhost:8090 · MySQL 9.7 na porta 3307 · Redis sem porta no host · `docker compose up -d --build`.
-O `renderer` fica só na rede interna `render`, sem internet (decisão 109); para rodar testes nele use `docker compose run --rm --no-deps renderer …` (o `exec` pula o entrypoint que define o Chrome).
+O `renderer` fica só na rede interna `render`, sem internet (decisão 111); para rodar testes nele use `docker compose run --rm --no-deps renderer …` (o `exec` pula o entrypoint que define o Chrome).
 
 ## Referências
 

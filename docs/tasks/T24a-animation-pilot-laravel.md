@@ -1,9 +1,9 @@
-# T23a — Animation pilot: Claude writes the scene (Laravel)
+# T24a — Animation pilot: Claude writes the scene (Laravel)
 
-Decision 108. **Kiro: `claude-opus-5.5`, effort `high`** (decision 103: new library, paid API, cost control). Worktree `t23a` (agent
-`laravel-dev-worktree`, test DB `video_pipeline_testing_t23a`), from `main`. **Runs in parallel with T23b**: PHP only, no `renderer/**`.
+Decision 110. **Kiro: `claude-opus-5.5`, effort `high`** (decision 103: new library, paid API, cost control). Worktree `t23a` (agent
+`laravel-dev-worktree`, test DB `video_pipeline_testing_t23a`), from `main`. **Runs in parallel with T24b**: PHP only, no `renderer/**`.
 `composer require anthropic-ai/sdk` is approved (guzzle is already present). Every command under ~8 minutes; never `pest --parallel`.
-Read: `docs/tasks/T23b-generated-animation-renderer.md` (the renderer contract — follow it exactly), `app/Domain/Render/**`
+Read: `docs/tasks/T24b-generated-animation-renderer.md` (the renderer contract — follow it exactly), `app/Domain/Render/**`
 (`RendererClient`, `SceneCompositionWriter`, `ScenePlanner` common variables, brand), `app/Domain/Visuals/Gemini/*` (how a paid client, its
 usage, estimate, ledger and fakes are done), `app/Domain/Costs/**`, `database/seeders/ProviderPriceSeeder.php`.
 
@@ -22,13 +22,13 @@ usage, estimate, ledger and fakes are done), `app/Domain/Costs/**`, `database/se
   printed; the ledger records real usage (provider `anthropic`, video id, no step), like the Gemini image ledger.
 - **Prompt** (`AnimationPromptBuilder`, a versioned constant `PROMPT_VERSION`): system = the HyperFrames rules that matter (frame is a
   function of time only; GSAP timeline at absolute seconds registered last; `hf-seek` for three.js/canvas; seeded PRNG; no clock/rAF/timers;
-  `buildReady` for heavy setup), the exact required page shape from T23b (CSP meta, `guard.js`, root `data-duration`, allowed script
+  `buildReady` for heavy setup), the exact required page shape from T24b (CSP meta, `guard.js`, root `data-duration`, allowed script
   sources, three.js import path, ≤ 200 KB, no URLs), 1920×1080 safe area, brand variables from `_shared/scene.css` (use them, no new
   fonts), the lower-third zone to keep free when `on_screen_text` is set, layout `right` = left half free for the title, and "answer with one
   ```html block only". User = brief, scene narration text, **word timestamps relative to the scene start** (from the scene's audio asset),
   scene duration (frames/fps as the planner computes it), `on_screen_text`, section, channel name, layout.
-- **Validation loop** (`AnimationPilot`): extract the single html block → static shape checks (same rules as T23b, in PHP) → write the scene
-  folder under the `local` disk `pilot/animations/<video>/<scene>/<attempt>/` (`_shared/`, `guard.js` from the T23b folder, `index.html`
+- **Validation loop** (`AnimationPilot`): extract the single html block → static shape checks (same rules as T24b, in PHP) → write the scene
+  folder under the `local` disk `pilot/animations/<video>/<scene>/<attempt>/` (`_shared/`, `guard.js` from the T24b folder, `index.html`
   with `data-duration`) → `RendererClient::lint()` (new, `POST /lint`) → `snapshot()` at 10 %, 50 %, 90 % → `/renders` for the MP4. Any
   failure (static, lint, snapshot or render error message) → a correction call with the previous HTML + the errors (a new single-turn
   request; do not replay thinking blocks). Max `config('pipeline.animation.max_attempts')` = 3 calls per run.
@@ -46,3 +46,5 @@ printed and confirmation; key never in output/exceptions; report.json contents.
 
 Acceptance: pest green; `pint --test`; Larastan; never `pest --parallel`. **No real API call** (the owner runs the first one). Do not
 commit. Short report with real output and the exact command to run.
+
+> Renumerada em 06/12/2026: era T23a/T23b/T23c e decisão 108 (colidia com a T23 e as decisões 108–109 do lip-sync). Os worktrees continuam `t23a`/`t23b`.

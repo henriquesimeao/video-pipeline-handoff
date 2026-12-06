@@ -1,13 +1,13 @@
-# T23b — Renderer: `generated_animation` (HTML written by Claude)
+# T24b — Renderer: `generated_animation` (HTML written by Claude)
 
-Decision 108. **Kiro: `claude-opus-5.5`, effort `high`** (decision 103: runs AI-written code — security; new vendored library).
-Worktree `t23b` (agent `laravel-dev-worktree`), from `main`. **Runs in parallel with T23a**: touch only `renderer/**`, `docker/renderer/**`.
+Decision 110. **Kiro: `claude-opus-5.5`, effort `high`** (decision 103: runs AI-written code — security; new vendored library).
+Worktree `t23b` (agent `laravel-dev-worktree`), from `main`. **Runs in parallel with T24a**: touch only `renderer/**`, `docker/renderer/**`.
 Allowed: `docker compose build renderer`, `docker compose run --rm --no-deps renderer …`; every command under ~8 minutes.
 Read: `templates/hyperframes/README.md`, the `lottie` template (T22b/T22d: `lottie-guard.js`, `_vendor/dotlottie`, buildReady rules),
 `lib/composition.mjs`, `lib/vendor.mjs`, `bin/install-vendor.mjs`, `renderer/spikes/animation/` (T21 three.js setup), HyperFrames
 `runtimes.md`.
 
-## Contract with T23a (Laravel)
+## Contract with T24a (Laravel)
 - Template key `generated_animation` (HyperFrames only; not in `REMOTION_TEMPLATES`). Folder `templates/hyperframes/generated_animation/landscape/`
   holds **no index.html**: only `guard.js` (the network guard, generalised from `lottie-guard.js`: same-origin only for `fetch`, XHR,
   `WebAssembly.*Streaming`, `import()` of non-same-origin, `WebSocket`, `EventSource`, `navigator.sendBeacon`, `<img>/<link>/<script>` with
@@ -27,7 +27,7 @@ Read: `templates/hyperframes/README.md`, the `lottie` template (T22b/T22d: `lott
   `_vendor` installed; 200 `{ok, errors: [{rule, message, line?}], warnings: [...]}`; synchronous, shares the snapshot concurrency slots
   (503 + Retry-After). `/snapshots` and `/renders` accept `generated_animation` compositions.
 - Render failures from the page (`buildReady` rejected, guard hit, console errors at load) fail the job with the page's message (first
-  2 000 chars) so T23a can send it back to Claude.
+  2 000 chars) so T24a can send it back to Claude.
 
 ## Tests
 Shape checks (each rule refused, the good shape accepted); guard (fetch/XHR/WebSocket/import()/img absolute URL blocked in real Chrome →
@@ -36,4 +36,6 @@ GSAP + SVG page and a three.js page (small scene from T21) render: exact frames,
 on a generated page; `/health.three`; `_vendor/three` refusals; `generated_animation` refused for Remotion.
 
 Acceptance: build OK; `node --test` green 3 runs in a row (paste the summaries); integration files green (in pieces); lint clean. Do not
-commit. Short report with real output, the exact contract for T23a, and render seconds per video second for both sample pages.
+commit. Short report with real output, the exact contract for T24a, and render seconds per video second for both sample pages.
+
+> Renumerada em 06/12/2026: era T23a/T23b/T23c e decisão 108 (colidia com a T23 e as decisões 108–109 do lip-sync). Os worktrees continuam `t23a`/`t23b`.
