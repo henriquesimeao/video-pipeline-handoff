@@ -11,10 +11,15 @@
  * FAKE_LOUDNORM_TYPE: normalization type of every loudnorm block (default: linear when `linear=true`, else dynamic).
  * FAKE_EBUR128_I, FAKE_EBUR128_PEAK: integrated loudness and true peak of the ebur128 summary (default -14.1, -1.4).
  * FAKE_FFPROBE_FAIL_ON: an ffprobe call whose file path contains this text exits 1.
+ * FAKE_REMOTION_FRAME_DELTA: frames added to what the fake Remotion render writes (e.g. -1).
+ * remotion (`--version`, `render --job=<file>`) stands in for bin/remotion-render.mjs; FAKE_HF_MODE and
+ * FAKE_HF_SLEEP_MS / FAKE_PID_FILE apply to it too.
  * ffmpeg (assembly steps) prints `-progress` lines, a loudnorm JSON block or an ebur128 summary when asked, and
  * writes `fake mp4 duration=<s> frames=<n>` to its output; ffprobe answers the assembly probes (see the branches below).
  */
+import { spawn } from 'node:child_process';
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 const [tool, ...args] = process.argv.slice(2);
@@ -54,7 +59,26 @@ async function startWork() {
   }
 }
 
-if (tool === 'ffprobe' && args.includes('json') && args.some((arg) => arg.includes('codec_name'))) {
+if (tool === 'ffprobe' && args.some((arg) => arg.includes('codec_type,codec_name'))) {
+  // Output check of a Remotion render (lib/remotion.mjs probeOutputArgs): a 1920x1080 30 fps yuv420p H.264 stream
+  // with the `duration=`/`frames=` the fake child wrote, no audio; FAKE_REMOTION_PROBE (JSON) overrides fields
+  // (`codec_name`, `width`, `height`, `r_frame_rate`, `pix_fmt`) and `audio: true` adds an audio stream.
+  const file = args.at(-1);
+  let content = '';
+  try {
+    content = readFileSync(file, 'utf8');
+  } catch {
+    // keep the defaults
+  }
+  const duration = /duration=([\d.]+)/.exec(content)?.[1] ?? '2.000000';
+  const frames = /frames=(\d+)/.exec(content)?.[1] ?? String(Math.round(Number(duration) * 30));
+  const { audio, ...overrides } = JSON.parse(process.env.FAKE_REMOTION_PROBE || '{}');
+  const streams = [{ codec_type: 'video', codec_name: 'h264', profile: 'High', width: 1920, height: 1080, r_frame_rate: '30/1', pix_fmt: 'yuv420p', nb_frames: frames, ...overrides }];
+  if (audio) {
+    streams.push({ codec_type: 'audio', codec_name: 'aac' });
+  }
+  console.log(JSON.stringify({ streams, format: { format_name: 'mov,mp4,m4a,3gp,3g2,mj2', duration } }));
+} else if (tool === 'ffprobe' && args.includes('json') && args.some((arg) => arg.includes('codec_name'))) {
   // Video probe of the assembly: "portrait" in the name → 1080x1920, "fps25" → 25 fps, "broken" → unreadable,
   // "notmp4" → a Matroska file; files written by the fake ffmpeg (or by tests) may carry `duration=<s>` and
   // `frames=<n>` (default: duration × fps).
@@ -180,6 +204,46 @@ if (tool === 'ffprobe' && args.includes('json') && args.some((arg) => arg.includ
   // Lets tests see which page the snapshot opened (staged copy with variables, or the original).
   copyFileSync(path.join(dir, 'index.html'), path.join(output, 'seen-index.html'));
   writeFileSync(path.join(output, 'seen-dir.txt'), dir);
+} else if (tool === 'remotion' && args[0] === '--version') {
+  console.log('4.0.548');
+} else if (tool === 'remotion' && args[0] === 'render') {
+  // Stand-in for bin/remotion-render.mjs: reads the job file, records it (as a `remotion-job` call, with the
+  // TMPDIR it got), writes a temporary file into os.tmpdir(), prints progress lines, writes
+  // `fake mp4 duration=<s> frames=<n> remotion <variables>` (frames + FAKE_REMOTION_FRAME_DELTA).
+  // FAKE_REMOTION_BROWSER: `report` or `silent` starts a fake browser like Remotion does (detached: its own
+  // process group, ignores SIGTERM, `--user-data-dir` below TMPDIR); `report` also prints its pid as the real
+  // child does (`@remotion-browser {"pid":…}`). Its pid goes to FAKE_BROWSER_PID_FILE when set.
+  const job = JSON.parse(readFileSync(option('--job'), 'utf8'));
+  if (process.env.FAKE_CALLS_FILE) {
+    appendFileSync(process.env.FAKE_CALLS_FILE, JSON.stringify({ tool: 'remotion-job', args: [], job, tmpdir: process.env.TMPDIR ?? null }) + '\n');
+  }
+  writeFileSync(path.join(tmpdir(), `remotion-fake-temp-${process.pid}`), 'temporary');
+  const browserMode = process.env.FAKE_REMOTION_BROWSER;
+  if (browserMode === 'report' || browserMode === 'silent') {
+    const browser = spawn(process.execPath, [
+      '-e', "process.on('SIGTERM', () => {}); setInterval(() => {}, 1000);",
+      '--', `--user-data-dir=${path.join(tmpdir(), 'puppeteer_dev_chrome_profile-fake')}`,
+    ], { detached: true, stdio: 'ignore' });
+    browser.unref();
+    if (process.env.FAKE_BROWSER_PID_FILE) {
+      writeFileSync(process.env.FAKE_BROWSER_PID_FILE, String(browser.pid));
+    }
+    if (browserMode === 'report') {
+      console.log(`@remotion-browser ${JSON.stringify({ pid: browser.pid })}`);
+    }
+  }
+  console.log('remotion: bundling skipped (prebuilt)');
+  console.log('@remotion-progress {"progress":0.5}');
+  await startWork();
+  if (mode === 'fail') {
+    console.error('remotion render: Error: composition crashed');
+    process.exit(1);
+  }
+  if (mode !== 'empty') {
+    const frames = job.frames + Number(process.env.FAKE_REMOTION_FRAME_DELTA ?? 0);
+    writeFileSync(job.output, `fake mp4 duration=${Number((frames / job.fps).toFixed(6))} frames=${frames} remotion ${JSON.stringify(job.variables)}`);
+  }
+  console.log('@remotion-progress {"progress":1}');
 } else {
   console.error(`fake-tools: unknown call ${tool} ${args.join(' ')}`);
   process.exit(64);

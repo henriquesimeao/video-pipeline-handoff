@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -8,13 +9,21 @@ export const RENDERER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta
 export const FAKE_TOOLS = path.join(RENDERER_ROOT, 'tests', 'support', 'fake-tools.mjs');
 export const SPAWN_GRANDCHILD = path.join(RENDERER_ROOT, 'tests', 'support', 'spawn-grandchild.mjs');
 export const TOKEN = 'test-token-0123456789abcdef';
+/** Content of the fake Remotion bundle made by {@link makeMediaRoot} (`bundle.json` is not part of the hash). */
+export const FAKE_BUNDLE_FILES = { 'index.html': '<!doctype html>', 'bundle.js': 'console.log(1)' };
+/**
+ * Expected `remotion_bundle` of that fake bundle, written out by hand from the definition in
+ * remotion/bundle-hash.mjs: sha256 over `<path>\0<bytes>\0` per file, sorted by path.
+ */
+export const FAKE_BUNDLE_SHA = createHash('sha256').update('bundle.js\0console.log(1)\0index.html\0<!doctype html>\0').digest('hex');
 
 export function fakeCommand(tool) {
   return [process.execPath, FAKE_TOOLS, tool];
 }
 
 /**
- * A temporary MEDIA_ROOT with the smoke fixture at `compositions/smoke` and a fake GSAP file.
+ * A temporary MEDIA_ROOT with the smoke fixture at `compositions/smoke`, a fake GSAP file, and a fake Remotion
+ * bundle folder (`index.html` + `bundle.json`) outside MEDIA_ROOT.
  */
 export async function makeMediaRoot() {
   const base = await mkdtemp(path.join(tmpdir(), 'renderer-test-'));
@@ -23,8 +32,14 @@ export async function makeMediaRoot() {
   await cp(path.join(RENDERER_ROOT, 'fixtures', 'smoke'), path.join(mediaRoot, 'compositions', 'smoke'), { recursive: true });
   const gsapFile = path.join(base, 'gsap.min.js');
   await writeFile(gsapFile, '/* fake gsap */');
+  const remotionBundleDir = path.join(base, 'remotion-bundle');
+  await mkdir(remotionBundleDir, { recursive: true });
+  for (const [name, content] of Object.entries(FAKE_BUNDLE_FILES)) {
+    await writeFile(path.join(remotionBundleDir, name), content);
+  }
+  await writeFile(path.join(remotionBundleDir, 'bundle.json'), JSON.stringify({ remotion: '4.0.548' }));
 
-  return { base, mediaRoot, gsapFile, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, mediaRoot, gsapFile, remotionBundleDir, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 
 export function testConfig(media, overrides = {}) {
@@ -41,11 +56,14 @@ export function testConfig(media, overrides = {}) {
     snapshotTimeoutMs: 20_000,
     requestTimeoutMs: 60_000,
     gsapFile: media.gsapFile,
+    remotionBundleDir: media.remotionBundleDir,
+    remotionConcurrency: 1,
     commands: {
       hyperframes: fakeCommand('hyperframes'),
       ffprobe: fakeCommand('ffprobe'),
       ffmpeg: fakeCommand('ffmpeg'),
       chromium: fakeCommand('chromium'),
+      remotion: fakeCommand('remotion'),
     },
     ...overrides,
   };
