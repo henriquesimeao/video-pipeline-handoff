@@ -61,9 +61,9 @@ describe('scene templates (static)', () => {
     }
     assert.ok(!/https?:/i.test(source.replace(/<!--[\s\S]*?-->/g, '')), 'no URL');
   });
-  it('has the scene keys of decisions 76–78, 89, 104 and 107 plus the thumbnail still (decision 99), and only them', async () => {
+  it('has the scene keys of decisions 76–78, 89, 104 and 107 plus the thumbnail still (decision 99) and the generated_animation guard folder (decision 110), and only them', async () => {
     const folders = (await readdir(TEMPLATES_ROOT, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
-    assert.deepEqual(folders, [SHARED_DIR, 'thumbnail', ...TEMPLATE_KEYS].sort());
+    assert.deepEqual(folders, [SHARED_DIR, 'thumbnail', 'generated_animation', ...TEMPLATE_KEYS].sort());
   });
 
   for (const key of TEMPLATE_KEYS) {

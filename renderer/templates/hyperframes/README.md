@@ -12,6 +12,7 @@ renderer/templates/hyperframes/
   narrator_card/landscape/index.html    character scenes until Phase 4 (decision 78)
   character_clip/landscape/index.html   character scenes with a clip of the character bank (Phase 4, decision 104; see below)
   lottie/landscape/index.html, lottie-fit.js, lottie-guard.js   template scene `lottie` (decision 107; HyperFrames only; see below)
+  generated_animation/landscape/guard.js, README.md   pages written by Claude (decision 110, T24b; HyperFrames only; no index.html here — contract in that README)
   thumbnail/landscape/index.html        YouTube thumbnail 1280×720, snapshots only (T15, decision 99; see below)
 ```
 
@@ -364,7 +365,8 @@ exactly 1280×720, keeps a PNG up to 2 000 000 bytes and converts a bigger one t
    DejaVu, FreeFont.
 2. **GSAP** comes from `<script src="_vendor/gsap.min.js"></script>`, written by the service (GSAP 3.15.0 vendored by
    the pinned `hyperframes` package) before every render and snapshot; a `lottie` page also gets `_vendor/dotlottie/`
-   (see `lottie`). Do not commit a `_vendor/` folder.
+   (see `lottie`) and a `generated_animation` page `_vendor/three/` (three.js 0.187.0, T24b; written into the copy the
+   service renders, never into the scene folder, T24c). Do not commit a `_vendor/` folder.
 3. **Composition structure** (HyperFrames 0.10.15, `hyperframes lint` 0 errors / 0 warnings):
    - root `<div id="root" data-composition-id="<key>" data-width="1920" data-height="1080" data-duration="5">`;
    - a scene is one shot, so its layers are **static** children (no `data-start`): lint allows at most 3 timed
@@ -394,6 +396,13 @@ All paths are relative to `MEDIA_ROOT` (`storage/app/private` on the `media` vol
   `index.html`. At most `SNAPSHOT_CONCURRENCY` (default 1) run at once; more get 503 with `Retry-After`. Closing the
   connection cancels the snapshot.
 - `POST /assemblies` → see below.
+- `POST /lint {composition_dir}` (T24b) → 200 `{ok, errors: [{rule, message, line?}], warnings}` for a
+  `generated_animation` scene folder: its shape rules plus `hyperframes lint` on a staged copy. Contract, the shape
+  rules (422 `invalid_composition` on `/renders` and `/snapshots`), the runtime guard, the deadline
+  (`GENERATED_TIMEOUT_BASE_S` + `GENERATED_TIMEOUT_PER_S` × seconds, T24c), the profile and temp limit
+  (`GENERATED_TEMP_MAX_MB`, T24e) and how page errors fail a job:
+  `generated_animation/landscape/README.md`. A generated page's variables go right after its guard script (at the
+  offset of the prefix check), not at the top of `index.html`.
 - `POST /probe {path}` (T18b; T18a probes a staged clip before adding it to the bank) → 200
   `{duration_ms, frames, fps, width, height, codec, pix_fmt, has_audio}`. Synchronous ffprobe (argument array, local
   file only), **20 s** at most including the frame count. `path` is relative to `MEDIA_ROOT` — which is the root of
@@ -535,6 +544,7 @@ HyperFrames tools (`hyperframes`, `ffmpeg`, `chromium`), so a broken Remotion ne
 | `remotion_bundle_stale` | true when the bundle's `bundle.json` `source_sha256` differs from the sources mounted at runtime (`remotion/src/**`, `_shared/scene.css`, the five scene `index.html`): the image was not rebuilt after a change (also logged once); null when unknown. A warning only: renders keep running |
 | `clip_fit` | **SHA-256 of how a character clip is fitted**: `lib/clip.mjs` (FFmpeg arguments, checks) and `remotion/src/clip-fit.js` (the speed/trim/hold rule), hashed as `<file name>\0<bytes>\0` in that order, computed once per process (T18g). Laravel puts it in the input hash of a `character_clip` scene, so a change of the fit invalidates the renders made with the old one; null when a file cannot be read. Not part of `ok` |
 | `dotlottie` | version of the dotLottie files in the image (`/opt/renderer-vendor/dotlottie/`, decision 107), once every file of its `manifest.json` matches its sha256; null otherwise. Laravel puts it in the input hash of a `lottie` scene. Not part of `ok` |
+| `three` | version of the three.js files in the image (`/opt/renderer-vendor/three/`, T24b), same check; null otherwise (generated_animation renders and `/lint` answer 503 `engine_unavailable`). Not part of `ok` |
 
 Any change of what the browser loads changes `remotion_bundle`; rebuilding the image from the same sources gives the
 same value: the bundle stage builds the bundle **twice** and fails unless both hashes are equal.

@@ -19,7 +19,8 @@ const SNAPSHOT_FIELDS = ['composition_dir', 'composition', 'at', 'output_dir', '
 
 /** Render engines of `POST /renders` (decision 102); a request without `engine` is HyperFrames. */
 export const ENGINES = ['hyperframes', 'remotion'];
-/** Scene templates the Remotion bundle has (same keys and variables as the HyperFrames templates). */
+/** Scene templates the Remotion bundle has (same keys and variables as the HyperFrames templates). `lottie` and
+ * `generated_animation` are HyperFrames only (decisions 107, 108). */
 export const REMOTION_TEMPLATES = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'];
 /** Default `video_bitrate` of a Remotion scene: the same intermediate bitrate T14c sends for HyperFrames scenes. */
 export const REMOTION_DEFAULT_BITRATE = '20M';
@@ -350,6 +351,17 @@ export function parseSnapshotRequest(body) {
     outputDir: normaliseRelative(body.output_dir, 'output_dir'),
     variables: variablesOf(body.variables),
   };
+}
+
+/**
+ * `POST /lint` body (T24b): `{composition_dir}` only.
+ *
+ * @param {Record<string, unknown>} body
+ */
+export function parseLintRequest(body) {
+  rejectUnknown(body, ['composition_dir']);
+
+  return { compositionDir: normaliseRelative(body.composition_dir, 'composition_dir') };
 }
 
 /**

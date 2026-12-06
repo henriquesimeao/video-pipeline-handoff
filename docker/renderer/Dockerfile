@@ -17,8 +17,8 @@
 # (`docker compose run --rm --no-deps renderer node bin/print-lockfile.mjs > renderer/package-lock.json`),
 # HYPERFRAMES_VERSION, REMOTION_VERSION (all five Remotion/React packages are pinned in package.json),
 # PLAYWRIGHT_VERSION, PUPPETEER_BROWSERS_VERSION, the headless-shell version, GSAP_VERSION,
-# the FFmpeg URLs/SHA-256 and the base image digest. @lottiefiles/dotlottie-web (decision 107) is bumped in
-# package.json + package-lock.json together with renderer/vendor.lock.json (version and the sha256 of its files).
+# the FFmpeg URLs/SHA-256 and the base image digest. @lottiefiles/dotlottie-web (decision 107) and three (T24b) are
+# bumped in package.json + package-lock.json together with renderer/vendor.lock.json (version and the sha256 of their files).
 #
 # Accepted risk: the chrome-headless-shell archive is downloaded by playwright-core (arm64) or
 # @puppeteer/browsers (amd64) over HTTPS from the vendors' CDNs at a pinned version, but its checksum is not
@@ -140,6 +140,9 @@ RUN cd /opt/renderer-modules \
 # @lottiefiles/dotlottie-web installed above (pinned in package.json + lockfile), checked against the sha256 values of
 # renderer/vendor.lock.json and copied to /opt/renderer-vendor/dotlottie/ with a manifest.json. The service writes them
 # into a lottie composition as `_vendor/dotlottie/` and reports the version in /health (`dotlottie`).
+# three.js for `generated_animation` pages (decision 110, T24b): build/three.module.js, build/three.core.js and LICENSE
+# of `three` (pinned to the T21 version, 0.187.0), checked the same way and copied to /opt/renderer-vendor/three/; the
+# service writes them as `_vendor/three/` and reports the version in /health (`three`).
 COPY renderer/vendor.lock.json renderer/bin/install-vendor.mjs /opt/renderer-build/
 COPY renderer/lib/vendor.mjs /opt/renderer-build/lib/vendor.mjs
 RUN mkdir -p /opt/renderer-build/bin \
@@ -147,12 +150,15 @@ RUN mkdir -p /opt/renderer-build/bin \
     && node /opt/renderer-build/bin/install-vendor.mjs /opt/renderer-build/vendor.lock.json /opt/renderer-modules /opt/renderer-vendor \
     && test -s /opt/renderer-vendor/dotlottie/index.js \
     && test -s /opt/renderer-vendor/dotlottie/dotlottie-player.wasm \
+    && test -s /opt/renderer-vendor/three/three.module.js \
+    && test -s /opt/renderer-vendor/three/three.core.js \
     && chmod -R a+rX /opt/renderer-vendor \
     && rm -rf /opt/renderer-build
 ENV PATH=/opt/renderer-modules/node_modules/.bin:$PATH \
     REMOTION_MODULES_DIR=/opt/renderer-modules \
     REMOTION_BUNDLE_DIR=/opt/remotion-bundle \
-    DOTLOTTIE_DIR=/opt/renderer-vendor/dotlottie
+    DOTLOTTIE_DIR=/opt/renderer-vendor/dotlottie \
+    THREE_DIR=/opt/renderer-vendor/three
 
 # No telemetry and no update checks: the service has no business calling out (decision 79).
 ENV CONTAINER=true \

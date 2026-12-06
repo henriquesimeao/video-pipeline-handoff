@@ -2,10 +2,16 @@ import { randomUUID } from 'node:crypto';
 import { copyFile, link, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { HttpError } from './errors.mjs';
-import { DOTLOTTIE_DEST, DOTLOTTIE_FILES } from './vendor.mjs';
+import { DOTLOTTIE_DEST, DOTLOTTIE_FILES, THREE_DEST, THREE_FILES } from './vendor.mjs';
 
 export const VENDOR_DIR = '_vendor';
 export const GSAP_NAME = 'gsap.min.js';
+
+/** Vendor packages a page may get under `_vendor/<dest>/`, by the option name of {@link installVendor}. */
+const PACKAGES = {
+  dotlottie: { dest: DOTLOTTIE_DEST, files: DOTLOTTIE_FILES },
+  three: { dest: THREE_DEST, files: THREE_FILES },
+};
 
 async function lstatOrNull(entry) {
   return lstat(entry).catch((error) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : Promise.reject(error)));
@@ -14,34 +20,47 @@ async function lstatOrNull(entry) {
 /**
  * Writes the image's GSAP build to `<composition>/_vendor/gsap.min.js` (overwriting), so compositions load it
  * with `<script src="_vendor/gsap.min.js">` and never reach a CDN. With `dotlottieDir` (a `lottie` page, T22b) it
- * also writes the dotLottie files ({@link DOTLOTTIE_FILES}) to `<composition>/_vendor/dotlottie/`.
+ * also writes the dotLottie files ({@link DOTLOTTIE_FILES}) to `<composition>/_vendor/dotlottie/`; with `threeDir`
+ * (a `generated_animation` page, T24b) the three.js files ({@link THREE_FILES}) to `<composition>/_vendor/three/`.
  *
  * Refuses (422) what is not the service's to overwrite: a `_vendor` that is a symlink or not a folder, a symlink at
- * `_vendor/gsap.min.js`, a `_vendor/dotlottie` that is a symlink or not a folder, or one holding anything other than
- * the dotLottie files as regular files (a copy would be written through a link, or mix with someone else's files).
+ * `_vendor/gsap.min.js`, a package folder (`_vendor/dotlottie`, `_vendor/three`) that is a symlink or not a folder,
+ * or one holding anything other than that package's files as regular files (a copy would be written through a
+ * link, or mix with someone else's files).
  *
  * @param {string} compositionDir
  * @param {string} gsapFile
- * @param {{dotlottieDir?: string|null}} [options]
+ * @param {{dotlottieDir?: string|null, threeDir?: string|null}} [options]
  */
-export async function installVendor(compositionDir, gsapFile, { dotlottieDir = null } = {}) {
-  await assertOwnVendor(compositionDir, { dotlottie: Boolean(dotlottieDir) });
+export async function installVendor(compositionDir, gsapFile, { dotlottieDir = null, threeDir = null } = {}) {
+  const sources = { dotlottie: dotlottieDir, three: threeDir };
+  await assertOwnVendor(compositionDir, { dotlottie: Boolean(dotlottieDir), three: Boolean(threeDir) });
   const vendorDir = path.join(compositionDir, VENDOR_DIR);
   const target = path.join(vendorDir, GSAP_NAME);
-  const dotlottieTarget = dotlottieDir ? path.join(vendorDir, DOTLOTTIE_DEST) : null;
   await mkdir(vendorDir, { recursive: true });
   await copyFile(gsapFile, target);
-  if (dotlottieTarget) {
-    await mkdir(dotlottieTarget, { recursive: true });
-    await removeLeftoverTemps(dotlottieTarget);
-    for (const name of DOTLOTTIE_FILES) {
-      await replaceFile(path.join(dotlottieDir, name), path.join(dotlottieTarget, name));
+  for (const [option, source] of Object.entries(sources)) {
+    if (!source) {
+      continue;
+    }
+    const { dest, files } = PACKAGES[option];
+    const packageTarget = path.join(vendorDir, dest);
+    await mkdir(packageTarget, { recursive: true });
+    await removeLeftoverTemps(packageTarget, files);
+    for (const name of files) {
+      await replaceFile(path.join(source, name), path.join(packageTarget, name));
     }
   }
 }
 
-/** Temporary name of a dotLottie file being written (`.index.js.<32 hex>.tmp`); see {@link replaceFile}. */
-const TEMP_NAME = new RegExp(`^\\.(${DOTLOTTIE_FILES.map((name) => name.replace(/\./g, '\\.')).join('|')})\\.[0-9a-f]{32}\\.tmp$`);
+/**
+ * Temporary name of a vendor file being written (`.index.js.<32 hex>.tmp`); see {@link replaceFile}.
+ *
+ * @param {string[]} files
+ */
+function tempPattern(files) {
+  return new RegExp(`^\\.(${files.map((name) => name.replace(/\./g, '\\.')).join('|')})\\.[0-9a-f]{32}\\.tmp$`);
+}
 
 /**
  * Copies `source` over `target` through a temporary name in the same folder and renames it into place: the old
@@ -59,10 +78,11 @@ async function replaceFile(source, target) {
   }
 }
 
-/** Temporary files that a killed service left behind in a dotLottie folder (they are ours to remove). */
-async function removeLeftoverTemps(dir) {
+/** Temporary files that a killed service left behind in a vendor package folder (they are ours to remove). */
+async function removeLeftoverTemps(dir, files) {
+  const pattern = tempPattern(files);
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    if (TEMP_NAME.test(entry.name) && entry.isFile()) {
+    if (pattern.test(entry.name) && entry.isFile()) {
       await rm(path.join(dir, entry.name), { force: true });
     }
   }
@@ -71,9 +91,14 @@ async function removeLeftoverTemps(dir) {
 /**
  * The checks of {@link installVendor} without writing anything (also run at submit, so a refused folder is a 422
  * before the job is queued): `_vendor` and `_vendor/gsap.min.js` are not symlinks, `_vendor` is a folder, and with
- * `dotlottie` the `_vendor/dotlottie/` folder is ours.
+ * `dotlottie` / `three` the `_vendor/dotlottie/` / `_vendor/three/` folder is ours. With `exclusive` (a
+ * generated_animation page, T24b), `_vendor` may hold nothing but GSAP and the folders of the packages asked for:
+ * the page may load any file under `_vendor/`, so nothing the service did not write may sit there.
+ *
+ * @param {string} compositionDir
+ * @param {{dotlottie?: boolean, three?: boolean, exclusive?: boolean}} [options]
  */
-export async function assertOwnVendor(compositionDir, { dotlottie = false } = {}) {
+export async function assertOwnVendor(compositionDir, { dotlottie = false, three = false, exclusive = false } = {}) {
   const vendorDir = path.join(compositionDir, VENDOR_DIR);
   const target = path.join(vendorDir, GSAP_NAME);
   for (const entry of [vendorDir, target]) {
@@ -85,17 +110,27 @@ export async function assertOwnVendor(compositionDir, { dotlottie = false } = {}
       throw new HttpError(422, 'invalid_path', `${VENDOR_DIR} exists and is not a folder; remove it (the service writes it)`);
     }
   }
-  if (dotlottie) {
-    await assertOwnDotlottie(path.join(vendorDir, DOTLOTTIE_DEST));
+  const wanted = Object.entries({ dotlottie, three }).filter(([, on]) => on).map(([option]) => PACKAGES[option]);
+  for (const { dest, files } of wanted) {
+    await assertOwnPackage(path.join(vendorDir, dest), files);
+  }
+  if (exclusive && await lstatOrNull(vendorDir)) {
+    const allowed = new Map([[GSAP_NAME, 'file'], ...wanted.map(({ dest }) => [dest, 'directory'])]);
+    for (const entry of await readdir(vendorDir, { withFileTypes: true })) {
+      const kind = allowed.get(entry.name);
+      if (!(kind === 'file' ? entry.isFile() : kind === 'directory' ? entry.isDirectory() : false)) {
+        throw new HttpError(422, 'invalid_path', `${VENDOR_DIR} holds ${entry.name}, which the service did not write; remove the folder (the service writes it)`);
+      }
+    }
   }
 }
 
 /**
- * `_vendor/dotlottie/` of a composition is absent, or a real folder with nothing but the dotLottie files, each a
+ * A package folder of `_vendor/` is absent, or a real folder with nothing but that package's files, each a
  * regular file (what an earlier render wrote). Anything else is refused with 422.
  */
-async function assertOwnDotlottie(dir) {
-  const label = `${VENDOR_DIR}/${DOTLOTTIE_DEST}`;
+async function assertOwnPackage(dir, files) {
+  const label = `${VENDOR_DIR}/${path.basename(dir)}`;
   const info = await lstatOrNull(dir);
   if (!info) {
     return;
@@ -106,8 +141,9 @@ async function assertOwnDotlottie(dir) {
   if (!info.isDirectory()) {
     throw new HttpError(422, 'invalid_path', `${label} exists and is not a folder; remove it (the service writes it)`);
   }
+  const temp = tempPattern(files);
   for (const entry of await readdir(dir, { withFileTypes: true })) {
-    const ours = (DOTLOTTIE_FILES.includes(entry.name) || TEMP_NAME.test(entry.name)) && entry.isFile();
+    const ours = (files.includes(entry.name) || temp.test(entry.name)) && entry.isFile();
     if (!ours) {
       throw new HttpError(422, 'invalid_path', `${label} holds ${entry.name}, which the service did not write; remove the folder (the service writes it)`);
     }
@@ -150,7 +186,7 @@ function firstOutsideComments(html, pattern) {
 }
 
 /** Attributes of a start tag; quoted values may contain `>`. */
-const ATTRIBUTES = String.raw`((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>` + '`' + String.raw`]+))?)*)\s*\/?>`;
+export const ATTRIBUTES = String.raw`((?:\s+[^\s"'>/=]+(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>` + '`' + String.raw`]+))?)*)\s*\/?>`;
 
 /** Start tag `<name …>` (global, case-insensitive). */
 function tagPattern(name) {
@@ -185,7 +221,7 @@ const ATTRIBUTE = new RegExp(String.raw`\s+([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'
  *
  * @returns {Map<string, string>}
  */
-function attributesOf(text) {
+export function attributesOf(text) {
   const attributes = new Map();
   for (const match of text.matchAll(ATTRIBUTE)) {
     const name = match[1].toLowerCase();

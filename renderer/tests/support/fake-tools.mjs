@@ -3,7 +3,13 @@
  * Every call appends `{tool, args}` to $FAKE_CALLS_FILE (one JSON per line) when set.
  *
  * FAKE_HF_MODE: `ok` (default), `fail` (exit 3 with stderr), `slow` (sleeps 30 s), `empty` (exit 0, no file).
+ * FAKE_HF_PAGE_LINES: lines a render prints on stderr (the page console as HyperFrames forwards it).
+ * FAKE_LINT_JSON: what `hyperframes lint --json` prints (default: no findings); FAKE_LINT_SEEN_FILE records the folder.
  * FAKE_HF_SLEEP_MS: extra sleep before a render, snapshot or ffmpeg step does its work (any mode).
+ * FAKE_HF_SEEN_FILE: a render records the folder it opened and what it held; FAKE_HF_DOTDIR=1: a render leaves
+ * `.hyperframes/` in that folder (as the real CLI does); the seen file also records the TMPDIR it got.
+ * FAKE_HF_TMP_BYTES: a render or snapshot writes a file of that many bytes into os.tmpdir() (a page filling Chrome's
+ * profile); a snapshot writes the TMPDIR it got to `seen-tmpdir.txt` in its output folder.
  * FAKE_PID_FILE: a render, snapshot or ffmpeg step writes its pid there when it starts.
  * FAKE_FF_FAIL_ON: an ffmpeg call with an argument containing this text exits 1.
  * FAKE_FF_FRAME_DELTA: frames added to the concatenated video (e.g. -1 to simulate a dropped frame).
@@ -22,7 +28,7 @@
  * writes `fake mp4 duration=<s> frames=<n>` to its output; ffprobe answers the assembly probes (see the branches below).
  */
 import { spawn } from 'node:child_process';
-import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, copyFileSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -276,10 +282,33 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('avg_frame_rate'))) {
     console.log(`log line ${line}`);
   }
   console.log('@hf-progress {"code":"capture","done":45,"total":90,"pct":50}');
+  // FAKE_HF_PAGE_LINES: lines (separated by \n) the render prints on stderr, as HyperFrames forwards the page console.
+  for (const line of (process.env.FAKE_HF_PAGE_LINES ?? '').split('\n').filter(Boolean)) {
+    console.error(line);
+  }
   await startWork();
   if (mode === 'fail') {
     console.error('Error: composition failed to load');
     process.exit(3);
+  }
+  if (process.env.FAKE_HF_SEEN_FILE) {
+    // Which folder the render opened and what it held (T24c: generated pages render from a copy).
+    const list = (folder) => {
+      try {
+        return readdirSync(folder).sort();
+      } catch {
+        return [];
+      }
+    };
+    writeFileSync(process.env.FAKE_HF_SEEN_FILE, JSON.stringify({ dir: args[1], entries: list(args[1]), vendor: list(path.join(args[1], '_vendor')), three: list(path.join(args[1], '_vendor', 'three')), tmpdir: process.env.TMPDIR ?? null }));
+  }
+  if (process.env.FAKE_HF_TMP_BYTES) {
+    // Fills os.tmpdir() (TMPDIR) the way a page writing browser storage would fill Chrome's profile (T24e M-C).
+    writeFileSync(path.join(tmpdir(), `fake-profile-${process.pid}.bin`), Buffer.alloc(Number(process.env.FAKE_HF_TMP_BYTES)));
+  }
+  if (process.env.FAKE_HF_DOTDIR === '1') {
+    // The real CLI leaves `.hyperframes/` in the folder it renders.
+    mkdirSync(path.join(args[1], '.hyperframes'), { recursive: true });
   }
   if (mode !== 'empty') {
     const output = option('--output');
@@ -296,6 +325,22 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('avg_frame_rate'))) {
     writeFileSync(output, `fake mp4 ${variablesFile ? readFileSync(variablesFile, 'utf8') : ''}${clip}`);
   }
   console.log('@hf-progress {"code":"assemble","pct":100}');
+} else if (tool === 'hyperframes' && args[0] === 'lint') {
+  // `lint --json <dir>`: FAKE_LINT_JSON (the whole answer) or a clean one; records what the folder held.
+  await startWork();
+  const dir = args.at(-1);
+  if (process.env.FAKE_LINT_SEEN_FILE) {
+    const list = (folder) => {
+      try {
+        return readdirSync(folder).sort();
+      } catch {
+        return [];
+      }
+    };
+    writeFileSync(process.env.FAKE_LINT_SEEN_FILE, JSON.stringify({ dir, vendor: list(path.join(dir, '_vendor')), three: list(path.join(dir, '_vendor', 'three')) }));
+  }
+  console.log(process.env.FAKE_LINT_JSON ?? JSON.stringify({ ok: true, errorCount: 0, warningCount: 0, findings: [], filesScanned: 1 }));
+  process.exitCode = JSON.parse(process.env.FAKE_LINT_JSON ?? '{"errorCount":0}').errorCount > 0 ? 1 : 0;
 } else if (tool === 'hyperframes' && args[0] === 'snapshot') {
   await startWork();
   if (mode === 'fail') {
@@ -311,6 +356,10 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('avg_frame_rate'))) {
   // Lets tests see which page the snapshot opened (staged copy with variables, or the original).
   copyFileSync(path.join(dir, 'index.html'), path.join(output, 'seen-index.html'));
   writeFileSync(path.join(output, 'seen-dir.txt'), dir);
+  writeFileSync(path.join(output, 'seen-tmpdir.txt'), process.env.TMPDIR ?? '');
+  if (process.env.FAKE_HF_TMP_BYTES) {
+    writeFileSync(path.join(tmpdir(), `fake-profile-${process.pid}.bin`), Buffer.alloc(Number(process.env.FAKE_HF_TMP_BYTES)));
+  }
 } else if (tool === 'remotion' && args[0] === '--version') {
   console.log('4.0.548');
 } else if (tool === 'remotion' && args[0] === 'render') {

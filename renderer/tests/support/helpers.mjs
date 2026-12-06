@@ -20,19 +20,30 @@ export const FAKE_BUNDLE_SHA = createHash('sha256').update('bundle.js\0console.l
 export const FAKE_DOTLOTTIE_VERSION = '0.83.2';
 /** Content of the fake dotLottie files (not runnable: for the fake HyperFrames only). */
 export const FAKE_DOTLOTTIE_FILES = { 'index.js': 'export class DotLottie {}', 'dotlottie-player.wasm': '\0asm fake', LICENSE: 'MIT (fake)' };
+/** Version in the fake three.js vendor folder made by {@link makeMediaRoot}. */
+export const FAKE_THREE_VERSION = '0.187.0';
+/** Content of the fake three.js files (not runnable: for the fake HyperFrames only). */
+export const FAKE_THREE_FILES = { 'three.module.js': "export * from './three.core.js';", 'three.core.js': 'export const REVISION = "187";', LICENSE: 'MIT (fake three)' };
+
+/**
+ * A three.js vendor folder like the image's `/opt/renderer-vendor/three/` (lib/vendor.mjs manifest).
+ */
+export function makeThreeDir(dir, files = FAKE_THREE_FILES, version = FAKE_THREE_VERSION) {
+  return makeDotlottieDir(dir, files, version, 'three');
+}
 
 /**
  * A dotLottie vendor folder like the image's `/opt/renderer-vendor/dotlottie/`: the files and a manifest with their
  * sha256 (lib/vendor.mjs).
  */
-export async function makeDotlottieDir(dir, files = FAKE_DOTLOTTIE_FILES, version = FAKE_DOTLOTTIE_VERSION) {
+export async function makeDotlottieDir(dir, files = FAKE_DOTLOTTIE_FILES, version = FAKE_DOTLOTTIE_VERSION, name = '@lottiefiles/dotlottie-web') {
   await mkdir(dir, { recursive: true });
   const hashes = {};
-  for (const [name, content] of Object.entries(files)) {
-    await writeFile(path.join(dir, name), content);
-    hashes[name] = createHash('sha256').update(content).digest('hex');
+  for (const [file, content] of Object.entries(files)) {
+    await writeFile(path.join(dir, file), content);
+    hashes[file] = createHash('sha256').update(content).digest('hex');
   }
-  await writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ name: '@lottiefiles/dotlottie-web', version, files: hashes }));
+  await writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ name, version, files: hashes }));
 
   return dir;
 }
@@ -59,8 +70,9 @@ export async function makeMediaRoot() {
   }
   await writeFile(path.join(remotionBundleDir, 'bundle.json'), JSON.stringify({ remotion: '4.0.548' }));
   const dotlottieDir = await makeDotlottieDir(path.join(base, 'vendor', 'dotlottie'));
+  const threeDir = await makeThreeDir(path.join(base, 'vendor', 'three'));
 
-  return { base, mediaRoot, gsapFile, remotionBundleDir, dotlottieDir, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, mediaRoot, gsapFile, remotionBundleDir, dotlottieDir, threeDir, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 
 export function testConfig(media, overrides = {}) {
@@ -78,6 +90,7 @@ export function testConfig(media, overrides = {}) {
     requestTimeoutMs: 60_000,
     gsapFile: media.gsapFile,
     dotlottieDir: media.dotlottieDir,
+    threeDir: media.threeDir,
     remotionBundleDir: media.remotionBundleDir,
     remotionConcurrency: 1,
     commands: {

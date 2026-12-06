@@ -2,7 +2,7 @@
   "name": "video-pipeline-renderer",
   "private": true,
   "type": "module",
-  "description": "Internal HTTP service that renders scene compositions with HyperFrames or Remotion (decisions 79, 102). The server uses Node built-ins only; the hyperframes CLI and the Remotion packages are installed from package-lock.json into /opt/renderer-modules in the image (npm ci). @remotion/bundler is used only at image build (remotion/build.mjs) and pruned afterwards. @lottiefiles/dotlottie-web is not run by Node: its browser files are checked against vendor.lock.json at image build and written into lottie compositions as _vendor/dotlottie/.",
+  "description": "Internal HTTP service that renders scene compositions with HyperFrames or Remotion (decisions 79, 102). The server uses Node built-ins only; the hyperframes CLI and the Remotion packages are installed from package-lock.json into /opt/renderer-modules in the image (npm ci). @remotion/bundler is used only at image build (remotion/build.mjs) and pruned afterwards. @lottiefiles/dotlottie-web and three are not run by Node: their browser files are checked against vendor.lock.json at image build and written into lottie compositions as _vendor/dotlottie/ and into generated_animation compositions as _vendor/three/.",
   "engines": {
     "node": ">=22.19"
   },
@@ -16,7 +16,8 @@
     "hyperframes": "0.10.15",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "remotion": "4.0.548"
+    "remotion": "4.0.548",
+    "three": "0.187.0"
   },
   "devDependencies": {
     "@remotion/bundler": "4.0.548"

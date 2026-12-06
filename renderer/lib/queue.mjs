@@ -8,6 +8,11 @@ export const STATUS_FILE = 'status.json';
 /** Per-job folder (below the job's service folder) where HyperFrames writes before the MP4 is moved into place. */
 export const WORK_DIR = 'work';
 export const INTERRUPTED = 'interrompido: o serviço de render reiniciou durante o job';
+/**
+ * Longest `error` of a failed job. Room for a generated page's own messages (2 000 characters, T24b) plus the
+ * prefix the service puts in front of them.
+ */
+export const MAX_ERROR_CHARS = 2500;
 const PERSIST_INTERVAL_MS = 2000;
 
 /**
@@ -278,7 +283,7 @@ export class RenderQueue {
       const code = typeof error?.code === 'string' && /^[a-z][a-z0-9_]*$/.test(error.code) ? error.code : null;
       changes = {
         status: 'failed',
-        error: signal.aborted ? INTERRUPTED : String(error?.message ?? error).slice(0, 1000),
+        error: signal.aborted ? INTERRUPTED : String(error?.message ?? error).slice(0, MAX_ERROR_CHARS),
         error_code: signal.aborted ? 'interrupted' : code,
         ...(Array.isArray(error?.tail) ? { log_tail: error.tail } : {}),
       };
