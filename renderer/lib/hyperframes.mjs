@@ -1,10 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, stat, statfs, unlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { renderArgs, snapshotArgs, snapshotFileName } from './args.mjs';
-import { compositionDurationSeconds, installVendor, stageWithVariables } from './composition.mjs';
+import { CLIP_TEMPLATE, ClipFitter } from './clip.mjs';
+import { compositionDurationSeconds, compositionIdOf, framesForDuration, injectVariables, installVendor, stageWithVariables } from './composition.mjs';
 import { MULTI_WORKER_MAX_SECONDS } from './config.mjs';
 import { HttpError, invalid } from './errors.mjs';
 import { SERVICE_DIR, STAGING_DIR, assertNoSymlinks, assertNotSymlink, isInside } from './paths.mjs';
+import { MediaProber } from './probe.mjs';
 import { runProcess } from './process.mjs';
 import { WORK_DIR } from './queue.mjs';
 
@@ -101,9 +104,9 @@ export class Slots {
 
 export class HyperFrames {
   /**
-   * @param {{paths: import('./paths.mjs').MediaPaths, config: ReturnType<typeof import('./config.mjs').loadConfig>, freeBytes?: (dir: string) => Promise<number>, now?: () => number}} options
+   * @param {{paths: import('./paths.mjs').MediaPaths, config: ReturnType<typeof import('./config.mjs').loadConfig>, freeBytes?: (dir: string) => Promise<number>, now?: () => number, clips?: ClipFitter}} options
    */
-  constructor({ paths, config, freeBytes: measure = freeBytes, now = Date.now }) {
+  constructor({ paths, config, freeBytes: measure = freeBytes, now = Date.now, clips = null }) {
     this.paths = paths;
     this.config = config;
     this.serviceDir = paths.reservedPath(SERVICE_DIR);
@@ -111,6 +114,24 @@ export class HyperFrames {
     this.measureFree = measure;
     this.now = now;
     this.versionsCache = null;
+    this.clips = clips ?? new ClipFitter({
+      ffmpeg: config.commands.ffmpeg,
+      prober: new MediaProber({ ffprobe: config.commands.ffprobe, timeoutMs: config.probeTimeoutMs }),
+    });
+  }
+
+  /**
+   * Scene frames of a character_clip page (T18b): the frames HyperFrames renders for its root `data-duration`.
+   *
+   * @throws {HttpError} 422 `invalid_template` without a valid root `data-duration`
+   */
+  clipSceneFrames(html, fps) {
+    const seconds = compositionDurationSeconds(html);
+    if (seconds === null) {
+      throw invalid('invalid_template', 'a character_clip page needs a root data-duration (the scene length)');
+    }
+
+    return framesForDuration(seconds, fps);
   }
 
   /**
@@ -174,8 +195,13 @@ export class HyperFrames {
    * again when it starts.
    */
   async validateRender(request) {
-    const { file } = await this.composition(request.compositionDir, request.composition);
+    const { dir, file } = await this.composition(request.compositionDir, request.composition);
     await this.assertWorkers(request, file);
+    const html = await readFile(file, 'utf8');
+    if (compositionIdOf(html) === CLIP_TEMPLATE) {
+      this.clipSceneFrames(html, request.fps);
+      await this.clips.check({ compositionDir: dir, variables: request.variables });
+    }
     await this.paths.writable(request.output, 'output');
   }
 
@@ -184,15 +210,25 @@ export class HyperFrames {
    * (`renders/.service/<id>/work/`); the MP4 is moved over `output` only when it succeeded, so `output` never
    * holds a half-written video, and an existing symlink at `output` is refused instead of written through.
    *
+   * A `character_clip` page (root `data-composition-id`) renders from a copy of the folder in the work folder
+   * with the fitted clip (lib/clip.mjs); its frame extraction cache lives there too (HYPERFRAMES_EXTRACT_CACHE_DIR),
+   * so nothing of it outlives the job. Fitting and rendering share RENDER_TIMEOUT_S.
+   *
    * @param {ReturnType<typeof import('./args.mjs').parseRenderRequest>} request
    * @param {{signal: AbortSignal, progress: (value: number) => void, log: (tail: string[]) => void}} hooks
    */
   async render(request, hooks) {
+    const deadline = Date.now() + this.config.renderTimeoutMs;
     const { dir: compositionDir, file } = await this.composition(request.compositionDir, request.composition);
     await this.assertWorkers(request, file);
     const output = await this.paths.writable(request.output, 'output');
     await this.assertFreeSpace();
-    await installVendor(compositionDir, this.config.gsapFile);
+    const html = await readFile(file, 'utf8');
+    const clipScene = compositionIdOf(html) === CLIP_TEMPLATE;
+    const sceneFrames = clipScene ? this.clipSceneFrames(html, request.fps) : null;
+    if (!clipScene) {
+      await installVendor(compositionDir, this.config.gsapFile);
+    }
 
     const jobDir = path.join(this.serviceDir, request.id);
     const workDir = path.join(jobDir, WORK_DIR);
@@ -207,12 +243,30 @@ export class HyperFrames {
 
     const partial = path.join(workDir, 'output.mp4');
     try {
+      // RENDER_CONCURRENCY is the only limit; the CLI's own per-account lock would serialise our jobs.
+      const env = { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off' };
+      let renderDir = compositionDir;
+      if (clipScene) {
+        const staged = await this.clips.stage({
+          compositionDir,
+          targetDir: path.join(workDir, 'composition'),
+          variables: request.variables,
+          sceneFrames,
+          fps: request.fps,
+          page: request.composition,
+          timeoutMs: deadline - Date.now(),
+          signal: hooks.signal,
+          log: hooks.log,
+        });
+        renderDir = staged.dir;
+        await installVendor(renderDir, this.config.gsapFile);
+        env.HYPERFRAMES_EXTRACT_CACHE_DIR = path.join(workDir, 'extract-cache');
+      }
       const lines = [];
-      const result = await runProcess(this.config.commands.hyperframes, renderArgs(request, { compositionDir, output: partial, variablesFile }), {
-        timeoutMs: this.config.renderTimeoutMs,
+      const result = await runProcess(this.config.commands.hyperframes, renderArgs(request, { compositionDir: renderDir, output: partial, variablesFile }), {
+        timeoutMs: Math.max(1, deadline - Date.now()),
         signal: hooks.signal,
-        // RENDER_CONCURRENCY is the only limit; the CLI's own per-account lock would serialise our jobs.
-        env: { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off' },
+        env,
         onLine: (line) => {
           lines.push(line);
           if (lines.length > 50) {
@@ -249,6 +303,49 @@ export class HyperFrames {
   }
 
   /**
+   * Snapshot folder of a character_clip page: the fitted copy (lib/clip.mjs, at 30 fps) in `renders/.staging/<uuid>/`
+   * with the variables injected and GSAP installed, plus a frame-cache folder next to it; `cleanup()` removes both.
+   * A failed fit answers 500 `snapshot_failed` with its tail (a bad request is still 422).
+   *
+   * @returns {Promise<{dir: string, cacheDir: string, cleanup: () => Promise<void>}>}
+   */
+  async stageClipSnapshot(compositionDir, html, variables, deadline, signal) {
+    const name = randomUUID();
+    const dir = path.join(this.stagingDir, name);
+    const cacheDir = path.join(this.stagingDir, `${name}-cache`);
+    const cleanup = async () => {
+      await rm(dir, { recursive: true, force: true });
+      await rm(cacheDir, { recursive: true, force: true });
+    };
+    try {
+      const fps = 30;
+      await this.clips.stage({
+        compositionDir,
+        targetDir: dir,
+        variables,
+        sceneFrames: this.clipSceneFrames(html, fps),
+        fps,
+        page: 'index.html',
+        timeoutMs: deadline - Date.now(),
+        signal,
+      });
+      const index = path.join(dir, 'index.html');
+      const page = await readFile(index, 'utf8');
+      await rm(index);
+      await writeFile(index, variables && Object.keys(variables).length > 0 ? injectVariables(page, variables) : page);
+      await installVendor(dir, this.config.gsapFile);
+    } catch (error) {
+      await cleanup();
+      if (error instanceof ProcessFailed) {
+        throw Object.assign(new HttpError(500, 'snapshot_failed', error.message), { tail: error.tail });
+      }
+      throw error;
+    }
+
+    return { dir, cacheDir, cleanup };
+  }
+
+  /**
    * Container duration in ms from ffprobe, or null when it cannot be read.
    */
   async durationMs(file) {
@@ -269,10 +366,15 @@ export class HyperFrames {
    * @param {AbortSignal} signal aborted when the client goes away
    */
   async snapshot(request, signal) {
+    const deadline = Date.now() + this.config.snapshotTimeoutMs;
     const { dir: compositionDir } = await this.composition(request.compositionDir, 'index.html');
     const outputDir = await this.paths.writable(request.outputDir, 'output_dir', { directory: true });
     await this.assertFreeSpace();
-    await installVendor(compositionDir, this.config.gsapFile);
+    const html = await readFile(path.join(compositionDir, 'index.html'), 'utf8');
+    const clipScene = compositionIdOf(html) === CLIP_TEMPLATE;
+    if (!clipScene) {
+      await installVendor(compositionDir, this.config.gsapFile);
+    }
 
     const names = request.at.map((time) => snapshotFileName(time));
     for (const name of names) {
@@ -286,15 +388,21 @@ export class HyperFrames {
       }
     }
 
-    const staged = request.variables && Object.keys(request.variables).length > 0
-      ? await stageWithVariables(compositionDir, this.stagingDir, request.variables)
-      : null;
+    let staged = null;
+    const env = { ...process.env };
+    if (clipScene) {
+      staged = await this.stageClipSnapshot(compositionDir, html, request.variables, deadline, signal);
+      env.HYPERFRAMES_EXTRACT_CACHE_DIR = staged.cacheDir;
+    } else if (request.variables && Object.keys(request.variables).length > 0) {
+      staged = await stageWithVariables(compositionDir, this.stagingDir, request.variables);
+    }
 
     let result;
     try {
       result = await runProcess(this.config.commands.hyperframes, snapshotArgs(request, { compositionDir: staged?.dir ?? compositionDir, outputDir }), {
-        timeoutMs: this.config.snapshotTimeoutMs,
+        timeoutMs: Math.max(1, deadline - Date.now()),
         signal,
+        env,
       });
     } finally {
       await staged?.cleanup();

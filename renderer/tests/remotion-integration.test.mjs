@@ -35,6 +35,8 @@ const SAMPLES = {
   timeline: { year: '1854', label: 'Elisha Otis demonstrates the safety brake', section: 'History' },
   labeled_diagram: { image: 'media/image.jpg', title: 'Safety brake', highlight_label: 'Spring pawl', section: 'How it works' },
   narrator_card: { channel_name: 'Everyday Engineering', section: 'How it works' },
+  // The sample clip (4 s, 25 fps; the service fits it: 1× in the 4 s scenes, 0.8× + hold in the 30 s ones).
+  character_clip: { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 },
 };
 const COMMON = { fade_in_ms: 300, fade_out_ms: 300, color_primary: '#f59e0b', logo: 'media/logo.png', on_screen_text: 'The brake engages if the rope snaps' };
 
@@ -98,6 +100,7 @@ describe('real Remotion engine', { skip: enabled ? false : 'set RENDERER_INTEGRA
     await mkdir(absolute, { recursive: true });
     await copyFile(key === 'labeled_diagram' ? sample.diagram : sample.photo, path.join(absolute, 'image.jpg'));
     await copyFile(sample.logo, path.join(absolute, 'logo.png'));
+    await copyFile(sample.clip, path.join(absolute, 'clip.mp4'));
 
     return dir;
   }
@@ -121,7 +124,7 @@ describe('real Remotion engine', { skip: enabled ? false : 'set RENDERER_INTEGRA
         key,
         targetDir: path.join(media.mediaRoot, dir),
         durationS: Number(framesToSeconds(frames, FPS)),
-        media: { 'image.jpg': key === 'labeled_diagram' ? sample.diagram : sample.photo, 'logo.png': sample.logo },
+        media: { 'image.jpg': key === 'labeled_diagram' ? sample.diagram : sample.photo, 'logo.png': sample.logo, 'clip.mp4': sample.clip },
       });
       body = { id, composition_dir: dir, output: `renders/${id}/scene.mp4`, quality: 'high', video_bitrate: '20M', variables: variablesFor(key, frames) };
     }

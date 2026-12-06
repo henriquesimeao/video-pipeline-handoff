@@ -1,8 +1,10 @@
 import { createServer } from 'node:http';
 import { createHandler } from './app.mjs';
 import { Assembler } from './assembler.mjs';
+import { ClipFitter } from './clip.mjs';
 import { HyperFrames } from './hyperframes.mjs';
 import { MediaPaths, SERVICE_DIR, STAGING_DIR } from './paths.mjs';
+import { MediaProber, PROBE_TIMEOUT_MS } from './probe.mjs';
 import { RenderQueue } from './queue.mjs';
 import { Remotion } from './remotion.mjs';
 
@@ -15,10 +17,13 @@ import { Remotion } from './remotion.mjs';
 export async function createService(config) {
   const paths = await MediaPaths.create(config.mediaRoot);
 
-  const hyperframes = new HyperFrames({ paths, config });
+  // One prober for `POST /probe` and the character clip fitting, so both see the same numbers (T18b).
+  const prober = new MediaProber({ ffprobe: config.commands.ffprobe, timeoutMs: config.probeTimeoutMs ?? PROBE_TIMEOUT_MS });
+  const clips = new ClipFitter({ ffmpeg: config.commands.ffmpeg, prober });
+  const hyperframes = new HyperFrames({ paths, config, clips });
   const assertFreeSpace = () => hyperframes.assertFreeSpace();
   const assembler = new Assembler({ paths, config, assertFreeSpace });
-  const remotion = new Remotion({ paths, config, assertFreeSpace });
+  const remotion = new Remotion({ paths, config, assertFreeSpace, clips });
   const queue = new RenderQueue({
     serviceDir: paths.reservedPath(SERVICE_DIR),
     stagingDir: paths.reservedPath(STAGING_DIR),
@@ -40,6 +45,8 @@ export async function createService(config) {
     assembler,
     defaults: { workers: config.workers },
     snapshotConcurrency: config.snapshotConcurrency ?? 1,
+    probe: { paths, prober },
+    probeConcurrency: config.probeConcurrency ?? 2,
   });
   const server = createServer(handler);
   // Time to receive a whole request (headers and body); answers may take longer (snapshots are synchronous).

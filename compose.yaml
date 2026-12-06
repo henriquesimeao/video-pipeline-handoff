@@ -125,6 +125,8 @@ services:
       RENDER_WORKERS: ${RENDER_WORKERS:-1}
       RENDER_MIN_FREE_GB: ${RENDER_MIN_FREE_GB:-10}
       SNAPSHOT_CONCURRENCY: ${SNAPSHOT_CONCURRENCY:-1}
+      # T18b: POST /probe calls at once (one ffprobe each, 20 s at most); more get 503 + Retry-After.
+      PROBE_CONCURRENCY: ${PROBE_CONCURRENCY:-2}
       # Decision 102: browser tabs of one Remotion render (1 = same CPU budget as RENDER_WORKERS=1).
       REMOTION_CONCURRENCY: ${REMOTION_CONCURRENCY:-1}
     volumes:

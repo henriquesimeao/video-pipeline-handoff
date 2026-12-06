@@ -3,11 +3,14 @@ import { parseRenderRequest, parseSnapshotRequest, validId } from './args.mjs';
 import { parseAssemblyRequest } from './assembly.mjs';
 import { HttpError } from './errors.mjs';
 import { Slots } from './hyperframes.mjs';
+import { parseProbeRequest, publicProbe } from './probe.mjs';
 
 export const MAX_BODY_BYTES = 1024 * 1024;
 export const TOKEN_HEADER = 'x-renderer-token';
 /** Seconds a client should wait before retrying a snapshot refused because every slot was taken. */
 export const SNAPSHOT_RETRY_AFTER_S = 5;
+/** Seconds a client should wait before retrying a probe refused because every slot was taken. */
+export const PROBE_RETRY_AFTER_S = 1;
 /** After a 413, the rest of the body is read and dropped for at most this long / this much, then the connection is cut. */
 export const DISCARD_AFTER_413_MS = 2000;
 export const DISCARD_AFTER_413_BYTES = 16 * 1024 * 1024;
@@ -134,15 +137,19 @@ export function readJson(req) {
  *   (renders and assemblies share one id space and one queue; an id of the other kind is 409 on submit, 404 on GET)
  * - `POST /snapshots` → 200 `{paths: [...]}` (synchronous); 503 + `Retry-After` when SNAPSHOT_CONCURRENCY
  *   snapshots already run; the snapshot is cancelled (its processes killed) when the client disconnects
+ * - `POST /probe` → 200 `{duration_ms, frames, fps, width, height, codec, pix_fmt, has_audio}` of one media file
+ *   (synchronous, ffprobe, 20 s); 404 `not_found`, 422 `invalid_media` / `path_escape`, 504 `probe_timeout`;
+ *   503 + `Retry-After` when PROBE_CONCURRENCY probes already run; cancelled when the client disconnects
  *
  * Anything else is 404 (there is no generic FFmpeg endpoint), a known path with another method is 405.
  * The returned handler has `abortSnapshots()` (used on shutdown).
  *
  * @param {{token: string, queue: import('./queue.mjs').RenderQueue, hyperframes: import('./hyperframes.mjs').HyperFrames, remotion: import('./remotion.mjs').Remotion, assembler: import('./assembler.mjs').Assembler, defaults: {workers: number}, snapshotConcurrency?: number}} deps
  */
-export function createHandler({ token, queue, hyperframes, remotion, assembler, defaults, snapshotConcurrency = 1 }) {
+export function createHandler({ token, queue, hyperframes, remotion, assembler, defaults, snapshotConcurrency = 1, probe = null, probeConcurrency = 2 }) {
   const snapshotSlots = new Slots(snapshotConcurrency);
-  /** @type {Set<AbortController>} */
+  const probeSlots = new Slots(probeConcurrency);
+  /** @type {Set<AbortController>} running snapshots and probes (cancelled on shutdown) */
   const activeSnapshots = new Set();
 
   const routes = [
@@ -152,6 +159,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
     { pattern: /^\/assemblies$/, methods: { POST: submitAssembly } },
     { pattern: /^\/assemblies\/([^/]+)$/, methods: { GET: (req, res, params) => jobStatus(res, params, 'assembly', 'unknown assembly id') } },
     { pattern: /^\/snapshots$/, methods: { POST: snapshot } },
+    { pattern: /^\/probe$/, methods: { POST: probeMedia } },
   ];
 
   /**
@@ -225,6 +233,40 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
     try {
       const paths = await hyperframes.snapshot(request, controller.signal);
       send(res, 200, { paths });
+    } finally {
+      res.off('close', onClose);
+      activeSnapshots.delete(controller);
+      release();
+    }
+  }
+
+  /**
+   * `POST /probe {path}` (T18b §1): ffprobe facts of one media file. The file is reached without symlinks; at most
+   * `probeConcurrency` probes run at once (503 + Retry-After above); closing the connection kills the ffprobe.
+   */
+  async function probeMedia(req, res) {
+    if (!probe) {
+      throw new HttpError(404, 'not_found', 'no such endpoint');
+    }
+    const request = parseProbeRequest(await readJson(req));
+    const file = await probe.paths.fileWithoutSymlinks(request.path, 'path');
+    const release = probeSlots.tryAcquire();
+    if (!release) {
+      throw Object.assign(
+        new HttpError(503, 'busy', `${probeSlots.capacity} probe(s) already running; retry later`),
+        { headers: { 'retry-after': String(PROBE_RETRY_AFTER_S) } },
+      );
+    }
+    const controller = new AbortController();
+    activeSnapshots.add(controller);
+    const onClose = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+    res.on('close', onClose);
+    try {
+      send(res, 200, publicProbe(await probe.prober.probe(file, { signal: controller.signal })));
     } finally {
       res.off('close', onClose);
       activeSnapshots.delete(controller);

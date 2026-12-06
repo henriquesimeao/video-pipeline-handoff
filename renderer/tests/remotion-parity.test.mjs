@@ -4,6 +4,7 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { describe, it } from 'node:test';
 import { common } from '../remotion/src/kit.js';
+import { HOLD_ZOOM, clipFit } from '../remotion/src/clip-fit.js';
 import { SCENES } from '../remotion/src/scenes.js';
 import { CSS_TEMPLATE_KEYS, generateTemplatesCss, scopeTemplateCss, styleBlocks } from '../remotion/templates-css.mjs';
 import { SHARED_DIR, TEMPLATES_ROOT, TEMPLATE_KEYS, framesToSeconds } from '../lib/templates.mjs';
@@ -137,6 +138,15 @@ const CASES = {
   timeline: [{}, { ...COMMON, year: '1854', label: 'Elisha Otis demonstrates the safety brake' }, { year: 'Long year label', label: 'x'.repeat(130), fade_out_ms: 0 }, { year: 1854 }],
   labeled_diagram: [{}, { ...COMMON, image: 'media/image.jpg', title: 'Safety brake', highlight_label: 'Spring pawl' }, { title: 'A very long technical title for a diagram', fade_in_ms: 0 }],
   narrator_card: [{}, { ...COMMON, channel_name: 'Everyday Engineering', fade_in_ms: 150, fade_out_ms: 350 }, { channel_name: 'A channel with a rather long name', section: '' }],
+  // 4 s clip: 127 frames = slowdown, 9 frames = trim, 900 frames = 0.8× + hold with zoom; 1 s clip: hold at 127 too.
+  character_clip: [
+    {},
+    { ...COMMON, clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 },
+    { clip: 'media/clip.mov', clip_frames: 30, clip_fps: 30, fade_in_ms: 0 },
+    { clip: 'media/clip.mp4', clip_frames: '100', clip_fps: '25', fade_out_ms: 0 },
+    { clip: '../x.mp4', clip_frames: 100, clip_fps: 25 },
+    { clip: 'media/clip.mp4', clip_frames: 0, clip_fps: 25 },
+  ],
 };
 
 describe('Remotion tweens = the HTML templates (vm, real SceneKit, recording GSAP stub)', () => {
@@ -161,6 +171,26 @@ describe('Remotion tweens = the HTML templates (vm, real SceneKit, recording GSA
       }
     }
   }
+
+  it('character_clip: both pages zoom the clip only while its last frame is held, from where clipFit() says (1 → 1.04)', async () => {
+    const variables = { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25, fade_in_ms: 0, fade_out_ms: 0 };
+    // [scene frames, expected zoom tween: null or [position, duration]] for a 4 s clip.
+    for (const [frames, zoom] of [[90, null], [135, null], [150, null], [180, [5, 1]], [270, [5, 4]], [1200, [5, 35]]]) {
+      for (const record of [await htmlTweens('character_clip', variables, frames), remotionTweens('character_clip', variables, frames)]) {
+        const tweens = record.tweens.filter((tween) => tween.target === 'clip-frame');
+        const fit = clipFit({ clipFrames: 100, clipFps: 25, sceneS: frames / FPS });
+        if (zoom === null) {
+          assert.deepEqual(tweens, [], `${frames} frames: ${fit.mode}, no zoom`);
+          continue;
+        }
+        assert.equal(fit.mode, 'hold');
+        assert.equal(tweens.length, 1, `${frames} frames`);
+        assertClose(tweens[0].position, zoom[0], `${frames} frames position`);
+        assertClose(tweens[0].to.duration, zoom[1], `${frames} frames duration`);
+        assert.deepEqual([tweens[0].from, tweens[0].to.scale, tweens[0].to.ease], [{ scale: 1 }, HOLD_ZOOM, 'none']);
+      }
+    }
+  });
 });
 
 describe('Remotion CSS = the HTML templates <style> blocks', () => {

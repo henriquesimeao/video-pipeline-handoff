@@ -109,41 +109,84 @@ function attributesOf(text) {
 }
 
 /**
- * `data-duration` (seconds) of the composition root: the first element with `data-composition-id`, outside
- * comments, `<script>` and `<style>`. Null when there is no root, no `data-duration`, or it is not a positive
- * finite number.
+ * Attributes of the composition root: the first element with `data-composition-id`, outside comments, `<script>`
+ * and `<style>`; null when there is none.
+ *
+ * @returns {Map<string, string>|null}
  */
-export function compositionDurationSeconds(html) {
+export function compositionRootAttributes(html) {
   const visible = html
     .replace(/<!--[\s\S]*?(?:-->|$)/g, '')
     .replace(/<(script|style)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, '');
   for (const match of visible.matchAll(START_TAG)) {
     const attributes = attributesOf(match[2] ?? '');
-    if (!attributes.has('data-composition-id')) {
-      continue;
+    if (attributes.has('data-composition-id')) {
+      return attributes;
     }
-    const raw = attributes.get('data-duration');
-    const seconds = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
-
-    return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
   }
 
   return null;
 }
 
-async function mirror(source, target) {
+/** `data-composition-id` of the composition root (the template key of a scene folder), or null. */
+export function compositionIdOf(html) {
+  return compositionRootAttributes(html)?.get('data-composition-id') ?? null;
+}
+
+/**
+ * `data-duration` (seconds) of the composition root: the first element with `data-composition-id`, outside
+ * comments, `<script>` and `<style>`. Null when there is no root, no `data-duration`, or it is not a positive
+ * finite number.
+ */
+export function compositionDurationSeconds(html) {
+  const attributes = compositionRootAttributes(html);
+  if (!attributes) {
+    return null;
+  }
+  const raw = attributes.get('data-duration');
+  const seconds = raw === undefined || raw.trim() === '' ? Number.NaN : Number(raw);
+
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+}
+
+/**
+ * Frames HyperFrames renders for a root `data-duration` at `fps`: `ceil(seconds × fps)`, with the tolerance it
+ * applies to float error (README "Frames": 50.00001 → 50 frames, 50.004 → 51).
+ */
+export function framesForDuration(seconds, fps) {
+  return Math.max(1, Math.ceil(seconds * fps - 1e-4));
+}
+
+async function mirror(source, target, skip = new Set(), relative = '') {
   await mkdir(target, { recursive: true });
   for (const entry of await readdir(source, { withFileTypes: true })) {
+    const name = relative === '' ? entry.name : `${relative}/${entry.name}`;
+    if (skip.has(name)) {
+      continue;
+    }
     const from = path.join(source, entry.name);
     const to = path.join(target, entry.name);
     if (entry.isDirectory()) {
-      await mirror(from, to);
+      await mirror(from, to, skip, name);
     } else if (entry.isFile()) {
       // Hard links: same volume, no data copied; removing the staged copy leaves the originals alone.
       await link(from, to).catch(() => copyFile(from, to));
     }
     // Symlinks are left out of the staged copy.
   }
+}
+
+/**
+ * Copies a folder with hard links (a regular copy across volumes), leaving out symlinks and the given relative
+ * POSIX paths (files or folders). A file of the copy must be replaced (removed, then written), never written in
+ * place: it shares its data with the original.
+ *
+ * @param {string} source
+ * @param {string} target created when missing
+ * @param {{skip?: string[]}} [options]
+ */
+export async function mirrorFolder(source, target, { skip = [] } = {}) {
+  await mirror(source, target, new Set(skip));
 }
 
 /**

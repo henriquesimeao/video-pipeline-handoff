@@ -6,7 +6,8 @@
  *
  * Tween targets are element ids (`'year'` for `#year`).
  */
-import { choice, fades, graphemes, kicker, lowerThird, media, span, text } from './kit.js';
+import { HOLD_ZOOM, MAX_CLIP_FRAMES, clipFit } from './clip-fit.js';
+import { choice, fades, graphemes, kicker, lowerThird, media, number, span, text } from './kit.js';
 
 export const IMAGE_MOVES = {
   // Scale >= 1 keeps the cover fit; pans move 4 % of the width inside the 6 % margin that scale 1.12 gives.
@@ -116,10 +117,28 @@ function narratorCard(variables) {
   };
 }
 
+/**
+ * character_clip (T18b; decision 104): the fitted clip (lib/clip.mjs writes it at FITTED_CLIP) plays 1:1; when its
+ * last frame is held, the frame zooms from 1 to HOLD_ZOOM until the end of the scene.
+ */
+function characterClip(variables) {
+  return (tl, scene) => {
+    fades(tl, scene);
+    const clip = media(variables.clip);
+    const fit = clipFit({ clipFrames: number(variables.clip_frames, 0, 0, MAX_CLIP_FRAMES), clipFps: number(variables.clip_fps, 0, 0, 240), sceneS: scene.duration });
+    if (clip !== '' && fit && fit.holdStartS !== null && fit.holdStartS < scene.duration) {
+      tl.fromTo('clip-frame', { scale: 1 }, { scale: HOLD_ZOOM, duration: scene.duration - fit.holdStartS, ease: 'none' }, fit.holdStartS);
+    }
+
+    return { clip, fit, lower: lowerThird(tl, scene) };
+  };
+}
+
 /** `build(variables)` per template key. */
 export const SCENES = {
   image_motion: imageMotion,
   timeline,
   labeled_diagram: labeledDiagram,
   narrator_card: narratorCard,
+  character_clip: characterClip,
 };

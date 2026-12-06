@@ -42,6 +42,8 @@ const CONTENT_TYPES = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
   '.svg': 'image/svg+xml',
+  // The fitted character clip (lib/clip.mjs), read by <OffthreadVideo> through Remotion's compositor.
+  '.mp4': 'video/mp4',
 };
 
 function option(args, name) {

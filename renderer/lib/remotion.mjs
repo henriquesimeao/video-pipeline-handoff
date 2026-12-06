@@ -2,10 +2,12 @@ import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { remotionArgs, remotionJob } from './args.mjs';
 import { FILE_ONLY, parseVideoProbe } from './assembly.mjs';
+import { CLIP_TEMPLATE, ClipFitter } from './clip.mjs';
 import { REMOTION_CHILD } from './config.mjs';
 import { HttpError } from './errors.mjs';
 import { MISSING_TOOL_CACHE_MS, ProcessFailed, describeFailure } from './hyperframes.mjs';
 import { SERVICE_DIR, assertNoSymlinks, assertNotSymlink } from './paths.mjs';
+import { MediaProber } from './probe.mjs';
 import { killJobProcesses } from './procfs.mjs';
 import { runProcess } from './process.mjs';
 import { WORK_DIR } from './queue.mjs';
@@ -131,13 +133,15 @@ export function outputProblem(probe, request) {
  *   however it ended, the browser group the child reported (`@remotion-browser`) is killed, then any process whose
  *   command line still names the work folder (T16d M1/M4);
  * - the MP4 (H.264 yuv420p 1920×1080, `fps`, no audio, exactly `frames` frames, checked with ffprobe) is written in
- *   the work folder and renamed over `output` only when it passed the checks.
+ *   the work folder and renamed over `output` only when it passed the checks;
+ * - a `character_clip` scene (T18b) renders from a copy of its folder in the work folder, with the clip fitted to
+ *   the scene by FFmpeg (lib/clip.mjs); fitting and rendering share RENDER_TIMEOUT_S.
  */
 export class Remotion {
   /**
    * @param {{paths: import('./paths.mjs').MediaPaths, config: ReturnType<typeof import('./config.mjs').loadConfig>, assertFreeSpace: () => Promise<void>, now?: () => number, sourcesRoot?: string, logger?: {warn: (...args: unknown[]) => void}}} options
    */
-  constructor({ paths, config, assertFreeSpace, now = Date.now, sourcesRoot = RENDERER_ROOT, logger = console }) {
+  constructor({ paths, config, assertFreeSpace, now = Date.now, sourcesRoot = RENDERER_ROOT, logger = console, clips = null }) {
     this.paths = paths;
     this.config = config;
     this.assertFreeSpace = assertFreeSpace;
@@ -148,6 +152,10 @@ export class Remotion {
     this.healthCache = null;
     /** The child command; a config without one (older test configs) gets the default `node bin/remotion-render.mjs`. */
     this.command = config.commands.remotion ?? [process.execPath, REMOTION_CHILD];
+    this.clips = clips ?? new ClipFitter({
+      ffmpeg: config.commands.ffmpeg,
+      prober: new MediaProber({ ffprobe: config.commands.ffprobe, timeoutMs: config.probeTimeoutMs }),
+    });
   }
 
   async compositionDir(request) {
@@ -159,12 +167,15 @@ export class Remotion {
 
   /**
    * Checks before queueing (the job checks again when it starts): the folder exists inside MEDIA_ROOT without
-   * symlinks and the output is writable there.
+   * symlinks, the output is writable there, and a `character_clip` scene has its clip (lib/clip.mjs `check()`).
    */
   async validate(request) {
-    await this.compositionDir(request);
+    const dir = await this.compositionDir(request);
     await this.paths.writable(request.output, 'output');
     await this.assertAvailable();
+    if (request.template === CLIP_TEMPLATE) {
+      await this.clips.check({ compositionDir: dir, variables: request.variables });
+    }
   }
 
   /** 503 `engine_unavailable` when the engine is not usable (`/health` says why in `remotion_problem`). */
@@ -180,6 +191,7 @@ export class Remotion {
    * @param {{signal: AbortSignal, progress: (value: number) => void, log: (tail: string[]) => void}} hooks
    */
   async render(request, hooks) {
+    const deadline = Date.now() + this.config.renderTimeoutMs;
     const compositionDir = await this.compositionDir(request);
     await this.paths.writable(request.output, 'output');
     await this.assertFreeSpace();
@@ -191,20 +203,35 @@ export class Remotion {
     await mkdir(workDir, { recursive: true });
     const partial = path.join(workDir, 'output.mp4');
     const jobFile = path.join(workDir, JOB_FILE);
-    await writeFile(jobFile, JSON.stringify(remotionJob(request, {
-      bundleDir: this.config.remotionBundleDir,
-      compositionDir,
-      output: partial,
-      browserExecutable: this.config.commands.chromium?.[0] ?? null,
-      concurrency: this.config.remotionConcurrency ?? 1,
-      timeoutMs: this.config.renderTimeoutMs,
-    })));
 
     const browserPids = new Set();
     try {
+      // A character_clip scene renders from a copy of its folder with the fitted clip (lib/clip.mjs), in the work folder.
+      const sceneDir = request.template === CLIP_TEMPLATE
+        ? (await this.clips.stage({
+          compositionDir,
+          targetDir: path.join(workDir, 'composition'),
+          variables: request.variables,
+          sceneFrames: request.frames,
+          fps: request.fps,
+          timeoutMs: deadline - Date.now(),
+          signal: hooks.signal,
+          log: hooks.log,
+        })).dir
+        : compositionDir;
+      const timeoutMs = Math.max(1, deadline - Date.now());
+      await writeFile(jobFile, JSON.stringify(remotionJob(request, {
+        bundleDir: this.config.remotionBundleDir,
+        compositionDir: sceneDir,
+        output: partial,
+        browserExecutable: this.config.commands.chromium?.[0] ?? null,
+        concurrency: this.config.remotionConcurrency ?? 1,
+        timeoutMs,
+      })));
+
       const lines = [];
       const result = await runProcess(this.command, remotionArgs(jobFile), {
-        timeoutMs: this.config.renderTimeoutMs,
+        timeoutMs,
         signal: hooks.signal,
         env: { ...process.env, TMPDIR: workDir, TMP: workDir, TEMP: workDir },
         onLine: (line) => {

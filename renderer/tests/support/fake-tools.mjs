@@ -46,6 +46,43 @@ function option(name) {
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** What the fake ffprobe reports for a file (see the media-probe branch below). */
+function fakeMediaSpec(file) {
+  let content = '';
+  try {
+    content = readFileSync(file, 'utf8');
+  } catch {
+    // keep the defaults
+  }
+  let json = {};
+  if (content.trimStart().startsWith('{')) {
+    try {
+      json = JSON.parse(content);
+    } catch {
+      json = {};
+    }
+  }
+  const token = (name) => new RegExp(`\\b${name}=([\\d.]+)`).exec(content)?.[1];
+  const fps = Number(json.fps ?? token('fps') ?? 30);
+  const framesGiven = json.frames ?? token('frames');
+  const duration = Number(json.duration ?? token('duration') ?? (framesGiven === undefined ? 2 : Number(framesGiven) / fps));
+  const frames = Number(framesGiven ?? Math.round(duration * fps));
+  const rate = Number.isInteger(fps) ? `${fps}/1` : `${Math.round(fps * 1000)}/1000`;
+
+  return {
+    video: json.video !== false && !/\bnovideo\b/.test(content),
+    audio: json.audio === true || /\baudio\b/.test(content),
+    nb: json.nb_frames !== false && !/\bnonb\b/.test(content),
+    codec: json.codec ?? 'h264',
+    width: Number(json.width ?? token('width') ?? 1920),
+    height: Number(json.height ?? token('height') ?? 1080),
+    pix_fmt: json.pix_fmt ?? 'yuv420p',
+    rate,
+    frames,
+    duration,
+  };
+}
+
 async function startWork() {
   if (process.env.FAKE_PID_FILE) {
     writeFileSync(process.env.FAKE_PID_FILE, String(process.pid));
@@ -59,7 +96,35 @@ async function startWork() {
   }
 }
 
-if (tool === 'ffprobe' && args.some((arg) => arg.includes('codec_type,codec_name'))) {
+if (tool === 'ffprobe' && args.some((arg) => arg.includes('avg_frame_rate'))) {
+  // Media probe (lib/probe.mjs mediaProbeArgs; POST /probe and the clip fitting). The file may be JSON
+  // ({codec, width, height, fps, frames, duration, pix_fmt, audio, video: false, nb_frames: false}) or text with
+  // `key=value` tokens (`frames=`, `fps=`, `width=`, `height=`, `duration=`) and the word `audio`, as the fake
+  // ffmpeg writes; `nb_frames: false` / the word `nonb` leaves out nb_frames (the count path); `video: false` /
+  // the word `novideo` gives audio only. FAKE_PROBE_SLEEP_MS sleeps first.
+  if (Number(process.env.FAKE_PROBE_SLEEP_MS ?? 0) > 0) {
+    await sleep(Number(process.env.FAKE_PROBE_SLEEP_MS));
+  }
+  const spec = fakeMediaSpec(args.at(-1));
+  const streams = [];
+  if (spec.video) {
+    streams.push({
+      index: 0, codec_type: 'video', codec_name: spec.codec, width: spec.width, height: spec.height, pix_fmt: spec.pix_fmt,
+      avg_frame_rate: spec.rate, r_frame_rate: spec.rate, ...(spec.nb ? { nb_frames: String(spec.frames) } : {}),
+      duration: String(spec.duration), disposition: { attached_pic: 0 },
+    });
+  }
+  if (spec.audio) {
+    streams.push({ index: streams.length, codec_type: 'audio', codec_name: 'aac', disposition: { attached_pic: 0 } });
+  }
+  console.log(JSON.stringify({ streams, format: { duration: String(spec.duration) } }));
+} else if (tool === 'ffprobe' && args.some((arg) => arg.includes('nb_read_frames'))) {
+  // Frame count of lib/probe.mjs countFramesArgs: the spec's frames (FAKE_COUNT_SLEEP_MS sleeps first).
+  if (Number(process.env.FAKE_COUNT_SLEEP_MS ?? 0) > 0) {
+    await sleep(Number(process.env.FAKE_COUNT_SLEEP_MS));
+  }
+  console.log(JSON.stringify({ streams: [{ nb_read_frames: String(fakeMediaSpec(args.at(-1)).frames) }] }));
+} else if (tool === 'ffprobe' && args.some((arg) => arg.includes('codec_type,codec_name'))) {
   // Output check of a Remotion render (lib/remotion.mjs probeOutputArgs): a 1920x1080 30 fps yuv420p H.264 stream
   // with the `duration=`/`frames=` the fake child wrote, no audio; FAKE_REMOTION_PROBE (JSON) overrides fields
   // (`codec_name`, `width`, `height`, `r_frame_rate`, `pix_fmt`) and `audio: true` adds an audio stream.
@@ -156,6 +221,13 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('codec_type,codec_name
       }
       frames += Number(process.env.FAKE_FF_FRAME_DELTA ?? 0);
       content = `fake mp4 duration=${Number((frames / 30).toFixed(6))} frames=${frames}`;
+    } else if (args.includes('-frames:v')) {
+      // Fitted character clip (lib/clip.mjs fitClipArgs): exactly `-frames:v` frames at 30 fps (+ FAKE_FIT_FRAME_DELTA),
+      // 1920x1080 unless FAKE_FIT_SIZE (e.g. 1280x720) says otherwise; records the setpts filter and the source name.
+      const frames = Number(args[args.indexOf('-frames:v') + 1]) + Number(process.env.FAKE_FIT_FRAME_DELTA ?? 0);
+      const [width, height] = (process.env.FAKE_FIT_SIZE ?? '1920x1080').split('x');
+      const setpts = args[args.indexOf('-vf') + 1].split(',')[0];
+      content = `fake mp4 duration=${Number((frames / 30).toFixed(6))} frames=${frames} width=${width} height=${height} fitted ${setpts} source=${path.basename(list)}`;
     } else if (args.includes('-t')) {
       // A mux copies the video (`-c:v copy`): it keeps the frame count of its first input.
       const seconds = args[args.indexOf('-t') + 1];
@@ -186,7 +258,16 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('codec_type,codec_name
   if (mode !== 'empty') {
     const output = option('--output');
     const variablesFile = option('--variables-file');
-    writeFileSync(output, `fake mp4 ${variablesFile ? readFileSync(variablesFile, 'utf8') : ''}`);
+    // A character_clip render: what the page and the fitted clip of the folder it rendered say (lib/clip.mjs).
+    const fitted = path.join(args[1], 'media', '_fitted_clip.mp4');
+    let clip = '';
+    try {
+      const page = readFileSync(path.join(args[1], option('--composition') ?? 'index.html'), 'utf8');
+      clip = ` [page src ${page.includes('src="media/_fitted_clip.mp4"') ? 'fitted' : 'placeholder'}; clip ${readFileSync(fitted, 'utf8')}]`;
+    } catch {
+      // not a clip scene
+    }
+    writeFileSync(output, `fake mp4 ${variablesFile ? readFileSync(variablesFile, 'utf8') : ''}${clip}`);
   }
   console.log('@hf-progress {"code":"assemble","pct":100}');
 } else if (tool === 'hyperframes' && args[0] === 'snapshot') {
@@ -241,7 +322,13 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('codec_type,codec_name
   }
   if (mode !== 'empty') {
     const frames = job.frames + Number(process.env.FAKE_REMOTION_FRAME_DELTA ?? 0);
-    writeFileSync(job.output, `fake mp4 duration=${Number((frames / job.fps).toFixed(6))} frames=${frames} remotion ${JSON.stringify(job.variables)}`);
+    let clip = '';
+    try {
+      clip = ` [clip ${readFileSync(path.join(job.composition_dir, 'media', '_fitted_clip.mp4'), 'utf8').replace(/\bframes=/g, 'clip_frames=')}]`;
+    } catch {
+      // not a clip scene
+    }
+    writeFileSync(job.output, `fake mp4 duration=${Number((frames / job.fps).toFixed(6))} frames=${frames} remotion ${JSON.stringify(job.variables)}${clip}`);
   }
   console.log('@remotion-progress {"progress":1}');
 } else {

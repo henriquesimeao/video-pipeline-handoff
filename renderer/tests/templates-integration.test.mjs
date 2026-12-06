@@ -27,6 +27,8 @@ const SAMPLES = {
   timeline: { year: '1854', label: 'Elisha Otis demonstrates the safety brake', section: 'History' },
   labeled_diagram: { image: 'media/image.jpg', title: 'Safety brake', highlight_label: 'Spring pawl', section: 'How it works' },
   narrator_card: { channel_name: 'Everyday Engineering', section: 'How it works' },
+  // The sample clip (4 s, 25 fps): in a 4 s scene it plays at 1×; the service fits it (lib/clip.mjs).
+  character_clip: { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 },
 };
 const COMMON = { duration_s: DURATION_S, fade_in_ms: 300, fade_out_ms: 300, color_primary: '#f59e0b', logo: 'media/logo.png' };
 
@@ -49,7 +51,7 @@ describe('real scene templates', { skip: enabled ? false : 'set RENDERER_INTEGRA
         key,
         targetDir: path.join(media.mediaRoot, 'scenes', key),
         durationS: DURATION_S,
-        media: { 'image.jpg': key === 'labeled_diagram' ? sample.diagram : sample.photo, 'logo.png': sample.logo },
+        media: { 'image.jpg': key === 'labeled_diagram' ? sample.diagram : sample.photo, 'logo.png': sample.logo, 'clip.mp4': sample.clip },
       });
     }
     api = await startService(media, { commands: realCommands, gsapFile: process.env.GSAP_FILE, renderTimeoutMs: 170_000, snapshotTimeoutMs: 120_000 });

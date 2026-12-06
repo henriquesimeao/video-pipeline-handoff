@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, it } from 'node:test';
 import vm from 'node:vm';
+import { CLIP_PLACEHOLDER } from '../lib/clip.mjs';
 import { compositionDurationSeconds } from '../lib/composition.mjs';
 import { SHARED_DIR, TEMPLATE_KEYS, TEMPLATES_ROOT, durationAttributes, formatSeconds, framesToSeconds, setCompositionDuration, stageTemplate } from '../lib/templates.mjs';
 
@@ -17,6 +18,7 @@ const SPECIFIC = {
   timeline: { year: '', label: '' },
   labeled_diagram: { image: '', title: '', highlight_label: '' },
   narrator_card: { channel_name: '' },
+  character_clip: { clip: '', clip_frames: 0, clip_fps: 0 },
 };
 
 const html = (key) => readFile(path.join(TEMPLATES_ROOT, key, 'landscape', 'index.html'), 'utf8');
@@ -83,13 +85,27 @@ describe('scene templates (static)', () => {
       const scripts = [...source.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]);
       assert.deepEqual(scripts, ['_vendor/gsap.min.js', '_shared/scene.js']);
       assert.deepEqual([...source.matchAll(/<link [^>]*href="([^"]+)"/g)].map((match) => match[1]), ['_shared/scene.css']);
-      // Static sources: the two scripts and, on <img>, only the transparent 1×1 placeholder (scripts set the media path).
+      // Static sources: the two scripts and, on <img>, only the transparent 1×1 placeholder (scripts set the media path);
+      // character_clip's <video> has the placeholder the service replaces with the fitted clip (lib/clip.mjs).
       const placeholder = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+      const allowed = ['_vendor/gsap.min.js', '_shared/scene.js', '_shared/scene.css', placeholder, ...(key === 'character_clip' ? [CLIP_PLACEHOLDER] : [])];
       const sources = [...source.matchAll(/\s(?:src|href)="([^"]*)"/g)].map((match) => match[1]);
-      assert.ok(sources.every((value) => ['_vendor/gsap.min.js', '_shared/scene.js', '_shared/scene.css', placeholder].includes(value)), sources.join(', '));
+      assert.ok(sources.every((value) => allowed.includes(value)), sources.join(', '));
       assert.ok(!/https?:/i.test(source.replace(/<!--[\s\S]*?-->/g, '')), 'no URL');
     });
   }
+
+  it('character_clip: one muted, timed <video> with the service placeholder, inside an untimed wrapper; no other timed element', async () => {
+    const source = (await html('character_clip')).replace(/<!--[\s\S]*?-->/g, '');
+    const videos = [...source.matchAll(/<video\b[^>]*>/g)].map((match) => match[0]);
+    assert.deepEqual(videos, [`<video id="clip" data-start="0" muted playsinline src="${CLIP_PLACEHOLDER}">`]);
+    assert.equal(source.split(`src="${CLIP_PLACEHOLDER}"`).length - 1, 1, 'exactly one placeholder (lib/clip.mjs withFittedSource)');
+    assert.match(source, /<div id="clip-frame" class="layer full">\s*<video id="clip"/);
+    assert.equal([...source.matchAll(/\sdata-start="/g)].length, 1, 'the video is the only timed element (lint: at most 3; layers static)');
+    assert.ok(!/<video[^>]*data-duration/.test(source), 'the video has no data-duration (the root has the only one)');
+    assert.ok(!/data-has-audio/.test(source), 'never plays the clip sound');
+    assert.ok(source.includes("tl.fromTo(kit.byId('clip-frame'), { scale: 1 }, { scale: 1.04"), 'the hold zoom animates the wrapper, not the timed <video>');
+  });
 
   it('uses textContent and deterministic motion only (templates and _shared)', async () => {
     const sources = [
