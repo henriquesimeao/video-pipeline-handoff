@@ -72,7 +72,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T11 | concluída, revisada e integrada (com T11b); renderer sobe com `docker compose up -d --build renderer`; smoke ok na main; 1609 testes |
 | T12 | concluída, revisada e integrada (com T12b); 1380 testes na main; `pipeline:image-spike` disponível |
 | T12c | concluída e integrada (custo pelos tokens reais, decisão 88); 1637 testes |
-| T14a | implementada e revisada; correções na T14e (em execução) |
+| T14a | concluída, revisada e integrada (com T14e): 4 templates, `/assemblies` com quadros alinhados, fades no meio da pausa, trilha relativa à voz, avisos de loudness |
 | T14b | concluída, revisada e integrada (com T14d); 1720 testes na main |
 | T14c | orquestração do render + diagramas + modo teste — em execução (em paralelo com T14e) |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |

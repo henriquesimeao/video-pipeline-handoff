@@ -50,6 +50,8 @@ the `.ai/rules` directory and the skills it mentions do not exist here — ignor
 - Prices and costs as `decimal` columns, handled as strings/BCMath, never floats.
 - Strict types (`declare(strict_types=1);`) in new PHP files. Final classes by default.
 - Tests with Pest 5 against the MySQL `video_pipeline_testing` database (`RefreshDatabase`).
+- Dates in tests: prices (`valid_from`) are São Paulo calendar dates (decision 58). Never build them from `now()->toDateString()` (UTC);
+  use `now(config('app.display_timezone'))->toDateString()` or a fixed date with frozen time, or the test fails from 21:00 to 24:00.
   Every rule you implement has a test. Code must pass `pint --test` and Larastan (level in `phpstan.neon`).
 
 ## Final report (always)

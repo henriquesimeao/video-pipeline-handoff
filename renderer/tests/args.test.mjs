@@ -204,4 +204,15 @@ describe('OutputTail', () => {
     tail.push('d');
     assert.deepEqual(tail.snapshot(), ['b', 'c', 'd']);
   });
+
+  it('keeps one partial line per stream (stdout pieces never glued to stderr pieces)', () => {
+    const tail = new OutputTail(10);
+    assert.deepEqual(tail.push('out_time_us=10', 'stdout'), []);
+    assert.deepEqual(tail.push('[aac @ 0x1] Qavg', 'stderr'), []);
+    assert.deepEqual(tail.push('00000\nprogress=continue\n', 'stdout'), ['out_time_us=1000000', 'progress=continue']);
+    assert.deepEqual(tail.push(': 123\n', 'stderr'), ['[aac @ 0x1] Qavg: 123']);
+    tail.push('half out', 'stdout');
+    tail.push('half err', 'stderr');
+    assert.deepEqual(tail.snapshot().slice(-2), ['half out', 'half err']);
+  });
 });

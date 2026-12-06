@@ -1,0 +1,55 @@
+/**
+ * Lints every scene template the way T14c will use it (staged scene folder: index.html with the scene length,
+ * _shared/, media/), plus the template folder itself:
+ *
+ *   docker compose run --rm --no-deps renderer node bin/lint-templates.mjs [key…]
+ *
+ * Exit 1 when any lint reports an error or a warning.
+ */
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { installVendor } from '../lib/composition.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import { runProcess } from '../lib/process.mjs';
+import { TEMPLATE_KEYS, TEMPLATES_ROOT, stageTemplate } from '../lib/templates.mjs';
+import { makeSampleMedia } from '../tests/support/sample-media.mjs';
+
+const config = loadConfig({ ...process.env, RENDERER_TOKEN: process.env.RENDERER_TOKEN || 'x'.repeat(16) });
+const keys = process.argv.slice(2).length > 0 ? process.argv.slice(2) : TEMPLATE_KEYS;
+const work = await mkdtemp(path.join(tmpdir(), 'lint-templates-'));
+let failed = false;
+
+try {
+  const media = await makeSampleMedia(config.commands.ffmpeg, path.join(work, 'sample'));
+  for (const key of keys) {
+    const staged = await stageTemplate({
+      key,
+      targetDir: path.join(work, key),
+      durationS: 4,
+      media: { 'image.jpg': media.photo, 'logo.png': media.logo },
+    });
+    await installVendor(staged, config.gsapFile);
+    for (const dir of [staged, path.join(TEMPLATES_ROOT, key, 'landscape')]) {
+      const result = await runProcess(config.commands.hyperframes, ['lint', '--json', dir], { timeoutMs: 60_000 });
+      let findings;
+      try {
+        findings = JSON.parse(result.stdout);
+      } catch {
+        console.log(`${key}: lint output is not JSON (exit ${result.code}): ${result.tail.join(' | ')}`);
+        failed = true;
+        continue;
+      }
+      const errors = findings.errorCount ?? 0;
+      const warnings = findings.warningCount ?? 0;
+      console.log(`${key} (${dir === staged ? 'staged scene' : 'template folder'}): ${errors} errors, ${warnings} warnings`);
+      for (const finding of findings.findings ?? []) {
+        console.log(`  ${finding.severity} ${finding.code}: ${finding.message}`);
+      }
+      failed ||= result.code !== 0 || errors > 0 || warnings > 0;
+    }
+  }
+} finally {
+  await rm(work, { recursive: true, force: true });
+}
+process.exitCode = failed ? 1 : 0;
