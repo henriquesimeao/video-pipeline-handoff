@@ -60,8 +60,8 @@ use Throwable;
  * Engines (decision 102): the variables, media and frames are the same for HyperFrames and Remotion; only the hash
  * differs. For HyperFrames it is exactly the T14f hash (its render settings carry the `hyperframes` version, so the
  * scenes rendered before T16 keep their hash). For Remotion it also has `engine: remotion`, its settings are the
- * bitrate and the `remotion` version, and the version stands for the template-folder hash (the compositions are
- * bundled in the renderer image). A template key Remotion does not implement ({@see RemotionRenderer::TEMPLATES})
+ * bitrate, the `remotion` version and the `remotion_bundle` hash (T16c M2), and that version stands for the
+ * template-folder hash (the compositions are bundled in the renderer image). A template key Remotion does not implement ({@see RemotionRenderer::TEMPLATES})
  * cannot be planned for it. The engine is the video's (`videos.renderer`) unless the caller asks for the other one
  * (the comparison).
  *
@@ -316,9 +316,24 @@ final readonly class ScenePlanner
             ],
             RendererName::Remotion => [
                 'video_bitrate' => RemotionRenderer::sceneVideoBitrate() ?? '',
-                'remotion' => $version,
+                ...self::remotionVersion($version),
             ],
         };
+    }
+
+    /**
+     * `<remotion>+<remotion_bundle>` ({@see RendererHealthCheck::engineVersion()}) split in its two parts; a version
+     * without `+` has an empty bundle.
+     *
+     * @return array{remotion: string, remotion_bundle: string}
+     */
+    private static function remotionVersion(string $version): array
+    {
+        $plus = strrpos($version, '+');
+
+        return $plus === false
+            ? ['remotion' => $version, 'remotion_bundle' => '']
+            : ['remotion' => substr($version, 0, $plus), 'remotion_bundle' => substr($version, $plus + 1)];
     }
 
     /**

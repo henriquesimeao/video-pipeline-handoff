@@ -215,15 +215,17 @@ final class ViewVideo extends ViewRecord
             ->requiresConfirmation()
             ->modalHeading('Tornar a comparação oficial')
             ->modalDescription(function (): string {
-                $comparison = app(RenderAssets::class)->comparison($this->video());
-                $engine = $comparison === null ? RenderProduction::comparisonEngine($this->video()) : RenderAssets::engine($comparison);
+                $video = $this->video();
+                $comparison = app(RenderAssets::class)->comparison($video);
+                $engine = $comparison === null ? RenderProduction::comparisonEngine($video) : RenderAssets::engine($comparison);
+                $stale = $comparison !== null && app(RenderProduction::class)->finalIsStale($video, $comparison);
 
-                return sprintf(
+                return ($stale ? RenderProduction::STALE_COMPARISON.' ' : '').sprintf(
                     'O vídeo de comparação (%s) passa a ser o vídeo final e o %s passa a ser o renderizador deste vídeo. O final atual (%s) '
-                    .'fica como comparação. O status do vídeo não muda.',
+                    .'fica como comparação. Um vídeo «Em produção» vai para «Em revisão»; outro status não muda.',
                     $engine->label(),
                     $engine->label(),
-                    $this->video()->renderer->label(),
+                    $video->renderer->label(),
                 );
             })
             ->modalSubmitActionLabel('Tornar oficial')

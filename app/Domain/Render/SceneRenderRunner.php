@@ -21,7 +21,9 @@ use RuntimeException;
  *
  * The step renders with its engine ({@see RenderSteps::engineFor()}): the video's renderer for a `render` step, the
  * other one for a `render_compare` step (the side-by-side comparison), through that engine's adapter
- * ({@see RendererFactory}).
+ * ({@see RendererFactory}). The engine is pinned per run (T16c M1): polling and storing use the engine of the
+ * submitted state; a state whose engine is not the one the step expects now (the video's renderer changed meanwhile)
+ * is dropped and the scene planned again, so a render of one engine is never stored as the other's.
  *
  * - `pending`: the step is claimed (`running`, attempts + 1); only that scene is planned for the engine
  *   ({@see ScenePlanner::planScene()}). Then, in order:
@@ -80,8 +82,13 @@ final readonly class SceneRenderRunner
         }
 
         $what = self::what($step);
-        $engine = RenderSteps::engineFor($step, $video);
+        // The engine is pinned per run (T16c M1): the expected one, which a cached state of another engine never
+        // overrides — that state is dropped and the scene planned again.
+        $expected = RenderSteps::engineFor($step, $video);
+        $state = RenderSteps::stateFor($step, $expected);
+        $engine = $state === null ? $expected : RenderSteps::stateEngine($state);
         $renderer = $this->renderers->for($engine);
+        RenderSteps::rememberEngine($step, $engine);
 
         if (RenderSteps::pastHardDeadline($step)) {
             RenderSteps::fail($step, RenderErrorMessage::timedOut($what, RenderSteps::maxWaitSeconds()));
@@ -90,8 +97,6 @@ final readonly class SceneRenderRunner
         }
 
         try {
-            $state = RenderSteps::state($step);
-
             if ($state === null) {
                 $planned = $this->planner->planScene($video, (string) $step->scene_key, null, $engine);
 
@@ -207,7 +212,7 @@ final readonly class SceneRenderRunner
     {
         $last = RenderSteps::lastSubmitted($step);
 
-        if ($last === null || ($last['input_hash'] ?? null) !== $planned->inputHash) {
+        if ($last === null || ($last['input_hash'] ?? null) !== $planned->inputHash || RenderSteps::stateEngine($last) !== $planned->engine) {
             return null;
         }
 
@@ -291,6 +296,8 @@ final readonly class SceneRenderRunner
             'template' => $state['template'] ?? null,
             'render_id' => $status->id,
             'render_seconds' => self::renderSeconds($step, $status),
+            // The attempt of the step that produced this file (T16c M3): a later run that keeps it renders nothing.
+            'render_attempt' => $step->attempts,
         ];
         $checksum = (string) hash_file('sha256', $disk->path($output));
 

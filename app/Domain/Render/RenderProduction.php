@@ -13,6 +13,7 @@ use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Jobs\Render\AssembleVideo;
 use App\Jobs\Render\RenderScene;
+use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Illuminate\Bus\UniqueLock;
@@ -38,7 +39,8 @@ use Throwable;
  *   jobs with the other engine and end in a comparison final ({@see RenderAssets::KIND_COMPARISON}). It never changes
  *   the video status, the official final or {@see Video::canUpload()};
  * - «Tornar oficial» ({@see makeOfficial()}): the comparison engine becomes `videos.renderer` and the two finals swap
- *   their kind, in one transaction;
+ *   their kind, in one transaction; a `producing` video whose new final is up to date goes to `review`. Refused while
+ *   a render or comparison step is not final, or when the comparison is out of date ({@see officialBlockers()});
  * - {@see completeIfReady()}: when every scene step of a render (official or comparison) is `done` (under a lock per
  *   video), queues its {@see AssembleVideo} once;
  * - while a render is under way ({@see isInProgress()}, official or comparison), the audio, image and music of the
@@ -62,6 +64,10 @@ final readonly class RenderProduction
     public const string APPROVED_BLOCKER = 'Vídeo já aprovado: o render não pode mais ser refeito.';
 
     public const string STALE_COMPARISON_BLOCKER = 'O vídeo final está desatualizado: use «Renderizar de novo» antes de comparar.';
+
+    public const string UNFINISHED_RENDER_BLOCKER = 'Termine ou refaça o render antes de trocar o renderizador.';
+
+    public const string STALE_COMPARISON = 'Comparação desatualizada: o vídeo de comparação não corresponde mais às cenas ou à narração atuais; use «Renderizar também com…» de novo.';
 
     /** Steps that must be done before rendering (music only when the video has a `music` step). */
     private const array REQUIRED_STEPS = [
@@ -131,18 +137,10 @@ final readonly class RenderProduction
         }
 
         if ($reasons === []) {
-            $health = $this->health();
+            $problem = $this->healthCheck->engineProblem($engine);
 
-            if ($health['ok'] !== true || $health['hyperframes'] === null) {
-                $reasons[] = sprintf(
-                    'O renderer não está disponível (%s): suba o serviço com «docker compose up -d renderer».',
-                    $health['problem'] ?? 'sem versão do HyperFrames',
-                );
-            } elseif ($this->healthCheck->engineVersion($engine) === null) {
-                $reasons[] = sprintf(
-                    'O renderer não tem o %s (imagem anterior à T16a?): reconstrua e suba o serviço com «docker compose up -d --build renderer».',
-                    $engine->label(),
-                );
+            if ($problem !== null) {
+                $reasons[] = $problem;
             }
         }
 
@@ -172,7 +170,7 @@ final readonly class RenderProduction
     /**
      * The renderer's `/health`, cached ({@see RendererHealthCheck}).
      *
-     * @return array{ok: bool, problem: string|null, hyperframes: string|null, remotion: string|null}
+     * @return array{ok: bool, reachable: bool, problem: string|null, hyperframes: string|null, ffmpeg: string|null, chromium: string|null, remotion: string|null, remotion_bundle: string|null}
      */
     public function health(): array
     {
@@ -242,11 +240,12 @@ final readonly class RenderProduction
     /**
      * «Tornar oficial» (decision 102): `videos.renderer` becomes the comparison's engine and the two finals swap their
      * kind (the comparison becomes the final, the final the comparison), in one transaction. The rules of the final
-     * apply to the new one at once ({@see finalIsStale()}, {@see Video::canUpload()}); the video status is not changed.
+     * apply to the new one at once ({@see finalIsStale()}, {@see Video::canUpload()}); a `producing` video whose new final
+     * is up to date goes to `review` (T16c L4), any other status is kept.
      *
      * @return RendererName the new engine of the video
      *
-     * @throws RenderBlocked when there is no comparison, a render is under way or the video is approved
+     * @throws RenderBlocked when {@see officialBlockers()} is not empty, or another start/swap of the video holds the lock
      */
     public function makeOfficial(Video $video): RendererName
     {
@@ -275,6 +274,11 @@ final readonly class RenderProduction
                 $this->assets->swapFinals($final, $comparison);
                 $video->forceFill(['renderer' => $engine])->save();
 
+                // T16c L4: a video left `producing` by a failed «Renderizar de novo» gets its up-to-date final now.
+                if ($video->status === VideoStatus::Producing && ! $this->finalIsStale($video, $comparison->refresh())) {
+                    $video->forceFill(['status' => VideoStatus::Review])->save();
+                }
+
                 return $engine;
             });
         } finally {
@@ -283,7 +287,9 @@ final readonly class RenderProduction
     }
 
     /**
-     * Why «Tornar oficial» is not possible now (pt_BR); empty when it is.
+     * Why «Tornar oficial» is not possible now (pt_BR); empty when it is: the video is approved, there is no
+     * comparison, a render or comparison step is not final (T16c M1: `pending`, `running`, or failed because the queue
+     * refused it — a step that could still run with the old engine), or the comparison is out of date (T16c L2).
      *
      * @return list<string>
      */
@@ -295,15 +301,44 @@ final readonly class RenderProduction
             $reasons[] = 'Vídeo já aprovado: o renderizador oficial não pode mais mudar.';
         }
 
-        if ($this->assets->comparison($video) === null || $this->assets->final($video) === null) {
+        $comparison = $this->assets->comparison($video);
+        if ($comparison === null || $this->assets->final($video) === null) {
             $reasons[] = 'Não há vídeo de comparação para tornar oficial.';
         }
 
-        if ($this->isInProgress($video)) {
-            $reasons[] = 'O render deste vídeo está em andamento: aguarde terminar.';
+        if ($this->hasUnfinishedRenderSteps($video)) {
+            $reasons[] = self::UNFINISHED_RENDER_BLOCKER;
+        } elseif ($reasons === [] && $comparison !== null && $this->finalIsStale($video, $comparison)) {
+            $reasons[] = self::STALE_COMPARISON;
         }
 
         return $reasons;
+    }
+
+    /**
+     * Whether a `render` or `render_compare` step of the video is not final: `pending`, `running`, or failed with
+     * {@see VideoProduction::QUEUE_UNAVAILABLE} («Retomar» would queue it again).
+     */
+    public function hasUnfinishedRenderSteps(Video $video): bool
+    {
+        foreach ($this->renderSteps($video) as $step) {
+            if (in_array($step->status, [PipelineStepStatus::Pending, PipelineStepStatus::Running], true) || VideoProduction::isQueueUnavailable($step)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Whether the video's comparison final no longer matches its inputs ({@see finalIsStale()} for that asset);
+     * false without a comparison.
+     */
+    public function comparisonIsStale(Video $video): bool
+    {
+        $comparison = $this->assets->comparison($video);
+
+        return $comparison !== null && $this->finalIsStale($video, $comparison);
     }
 
     /**
@@ -339,15 +374,16 @@ final readonly class RenderProduction
     }
 
     /**
-     * Whether the video's final render no longer matches its inputs (T14f H1): a scene's input hash, planned for the
+     * Whether a final render of the video no longer matches its inputs (T14f H1): a scene's input hash, planned for the
      * final's engine (`meta.engine`), differs from the one it was assembled with (`meta.scene_hashes`), a scene cannot
      * be planned any more, or the narration file changed (`meta.narration_sha256` vs the narration asset's checksum).
-     * False when there is no final video. A final without those facts (rendered before they were stored) counts as
-     * stale. When the renderer is down, the engine version the final was rendered with is used for the comparison.
+     * `$final` is the official final by default; any final works (the comparison, T16c L2). False when there is no
+     * final video. A final without those facts (rendered before they were stored) counts as stale. When the renderer
+     * is down, the engine version the final was rendered with (`meta.engine_build`) is used for the comparison.
      */
-    public function finalIsStale(Video $video): bool
+    public function finalIsStale(Video $video, ?Asset $final = null): bool
     {
-        $final = $this->assets->final($video);
+        $final ??= $this->assets->final($video);
 
         if ($final === null) {
             return false;
@@ -362,7 +398,7 @@ final readonly class RenderProduction
         }
 
         $engine = RenderAssets::engine($final);
-        $stored = $meta['engine_version'] ?? ($engine === RendererName::HyperFrames ? ($meta['hyperframes'] ?? null) : null);
+        $stored = $meta['engine_build'] ?? $meta['engine_version'] ?? ($engine === RendererName::HyperFrames ? ($meta['hyperframes'] ?? null) : null);
         $version = $this->healthCheck->engineVersion($engine) ?? (is_string($stored) ? $stored : null);
 
         try {

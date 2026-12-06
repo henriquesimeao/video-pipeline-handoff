@@ -148,7 +148,8 @@ final class RenderFigures
     }
 
     /**
-     * Status of the assembly step (with progress while it runs and the error when it failed).
+     * Status of the assembly step (with progress while it runs, the engine it last ran with, and the error when it
+     * failed).
      */
     public static function assembly(?PipelineStep $step): HtmlString|string
     {
@@ -156,7 +157,8 @@ final class RenderFigures
             return 'Sem render ainda.';
         }
 
-        $html = e(self::status($step));
+        $engine = RenderSteps::lastEngine($step);
+        $html = e(self::status($step).($engine === null ? '' : ' · '.$engine->label()));
 
         if ($step->error !== null && $step->error !== '') {
             $html .= sprintf('<pre style="white-space: pre-wrap; color: rgb(185 28 28); margin-top: 0.5rem; font-size: 0.8rem">%s</pre>', e($step->error));
@@ -166,7 +168,8 @@ final class RenderFigures
     }
 
     /**
-     * Table of the scene render steps (script order): status, progress, frames, reuse and error.
+     * Table of the scene render steps (script order): status, progress, the engine the step last ran with
+     * ({@see RenderSteps::lastEngine()}), frames, reuse and error.
      *
      * @param  list<PipelineStep>  $steps
      * @param  list<string>  $order  scene ids in script order
@@ -186,23 +189,24 @@ final class RenderFigures
             ->whereNotNull('scene_key')
             ->orderByDesc('created_at')
             ->orderByDesc('id')
-            ->get()
-            ->filter(fn (Asset $asset): bool => RenderAssets::engine($asset) === $video->renderer)
-            ->unique('scene_key')
-            ->keyBy('scene_key');
+            ->get();
 
         $html = '<table style="width: 100%; font-size: 0.875rem"><thead><tr>'
-            .'<th style="text-align: left">Cena</th><th style="text-align: left">Status</th><th style="text-align: left">Quadros</th>'
-            .'<th style="text-align: left">Reaproveitada</th><th style="text-align: left">Erro</th></tr></thead><tbody>';
+            .'<th style="text-align: left">Cena</th><th style="text-align: left">Status</th><th style="text-align: left">Motor</th>'
+            .'<th style="text-align: left">Quadros</th><th style="text-align: left">Reaproveitada</th><th style="text-align: left">Erro</th></tr></thead><tbody>';
 
         foreach ($steps as $step) {
-            $asset = $assets->get((string) $step->scene_key);
+            $produced = $assets->first(fn (Asset $asset): bool => $asset->pipeline_step_id === $step->getKey());
+            $engine = RenderSteps::rememberedEngine($step) ?? ($produced instanceof Asset ? RenderAssets::engine($produced) : null);
+            $asset = $assets->first(fn (Asset $asset): bool => $asset->scene_key === $step->scene_key
+                && RenderAssets::engine($asset) === ($engine ?? $video->renderer));
             $meta = $asset instanceof Asset ? RenderAssets::meta($asset) : [];
 
             $html .= sprintf(
-                '<tr><td style="font-family: monospace">%s</td><td>%s</td><td>%s</td><td>%s</td><td style="color: rgb(185 28 28); white-space: pre-wrap">%s</td></tr>',
+                '<tr><td style="font-family: monospace">%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td style="color: rgb(185 28 28); white-space: pre-wrap">%s</td></tr>',
                 e((string) $step->scene_key),
                 e(self::status($step)),
+                e($engine?->label() ?? '—'),
                 e(is_int($meta['frames'] ?? null) ? (string) $meta['frames'] : '—'),
                 e($asset === null ? '—' : (($meta['reused_from_asset_id'] ?? null) === null ? 'não' : 'sim')),
                 e((string) $step->error),
@@ -217,9 +221,11 @@ final class RenderFigures
      * a table of their figures (engine, render time of the scenes and of the assembly, total, size, bitrate, duration,
      * loudness, warnings) and «Quadros de amostra»: buttons that seek both players to 10 %, 35 %, 60 % and 85 % of the
      * duration, and «Sincronizar», which makes play, pause and seek of one player drive the other. The players are
-     * driven by a small Alpine component on the page (no server-side frame extraction).
+     * driven by a small Alpine component on the page (no server-side frame extraction); the wrapper is `wire:ignore`,
+     * so a Livewire re-render never resets the players while they play (T16c L5). A comparison out of date with the
+     * current inputs (`$stale`, {@see RenderProduction::comparisonIsStale()}) is flagged above the players.
      */
-    public static function comparison(Asset $official, Asset $comparison): HtmlString
+    public static function comparison(Asset $official, Asset $comparison, bool $stale = false): HtmlString
     {
         $officialMeta = RenderAssets::meta($official);
         $comparisonMeta = RenderAssets::meta($comparison);
@@ -233,7 +239,10 @@ final class RenderFigures
             e(AssetMediaController::url($asset)),
         );
 
-        $html = sprintf('<div x-data="%s">', e(self::SYNC_COMPONENT));
+        $html = $stale
+            ? sprintf('<p style="color: rgb(185 28 28); font-weight: 600; margin-bottom: 0.5rem">%s</p>', e(RenderProduction::STALE_COMPARISON))
+            : '';
+        $html .= sprintf('<div wire:ignore x-data="%s">', e(self::SYNC_COMPONENT));
         $html .= '<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem">';
         $html .= $player($official, 'official', 'Oficial — '.self::engineLabel($officialMeta));
         $html .= $player($comparison, 'comparison', 'Comparação — '.self::engineLabel($comparisonMeta));
@@ -291,15 +300,22 @@ final class RenderFigures
     {
         $figure = static function (array $meta): array {
             $loudness = is_array($meta['loudness'] ?? null) ? $meta['loudness'] : [];
-            $render = self::seconds($meta['render_seconds'] ?? null);
+            $wall = self::seconds($meta['scenes_seconds_wall'] ?? $meta['render_seconds'] ?? null);
+            $sum = self::seconds($meta['scenes_seconds_sum'] ?? null);
             $assembly = self::seconds($meta['assembly_seconds'] ?? null);
+            $rendered = is_int($meta['rendered_scenes'] ?? null) ? $meta['rendered_scenes'] : null;
+            $reused = is_int($meta['reused_scenes'] ?? null) ? $meta['reused_scenes'] : null;
+            // Every scene came from earlier renders: the wall time says nothing about the engine.
+            $allReused = $rendered === 0 && $reused !== null && $reused > 0 ? ' (reaproveitado)' : '';
             $warnings = self::warnings($meta);
 
             return [
                 'Renderizador' => self::engineLabel($meta),
-                'Tempo das cenas' => $render === null ? '—' : self::elapsed((int) round($render)),
+                'Cenas renderizadas / reaproveitadas' => $rendered === null || $reused === null ? '—' : sprintf('%d / %d', $rendered, $reused),
+                'Tempo das cenas (relógio)' => $wall === null ? '—' : self::elapsed((int) round($wall)).$allReused,
+                'Tempo das cenas (soma por cena)' => $sum === null ? '—' : self::elapsed((int) round($sum)),
                 'Tempo da montagem' => $assembly === null ? '—' : self::elapsed((int) round($assembly)),
-                'Tempo total' => $render === null || $assembly === null ? '—' : self::elapsed((int) round($render + $assembly)),
+                'Tempo total' => $wall === null || $assembly === null ? '—' : self::elapsed((int) round($wall + $assembly)).$allReused,
                 'Tamanho' => is_int($meta['size_bytes'] ?? null) ? self::bytes($meta['size_bytes']) : '—',
                 'Taxa média' => self::bitrate($meta),
                 'Duração' => VideoFigures::duration(is_int($meta['duration_ms'] ?? null) ? $meta['duration_ms'] : null) ?? '—',

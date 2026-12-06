@@ -16,6 +16,7 @@ use App\Domain\Render\RenderProduction;
 use App\Domain\Render\RenderSteps;
 use App\Domain\Seo\SeoWarning;
 use App\Domain\Seo\VideoSeo;
+use App\Enums\PipelineStepName;
 use App\Enums\Renderer;
 use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
@@ -156,6 +157,10 @@ final class VideoInfolist
                         TextEntry::make('render_assembly')
                             ->label('Montagem')
                             ->state(fn (Video $record): HtmlString|string => RenderFigures::assembly(RenderSteps::assemblyStep($record))),
+                        TextEntry::make('render_compare_assembly')
+                            ->label('Montagem da comparação')
+                            ->visible(fn (Video $record): bool => RenderSteps::assemblyStep($record, PipelineStepName::RenderCompare) !== null)
+                            ->state(fn (Video $record): HtmlString|string => RenderFigures::assembly(RenderSteps::assemblyStep($record, PipelineStepName::RenderCompare))),
                         Section::make('Cenas do render')
                             ->collapsible()
                             ->collapsed()
@@ -179,7 +184,11 @@ final class VideoInfolist
                             ->state(function (Video $record): HtmlString|string {
                                 $pair = self::comparisonPair($record);
 
-                                return $pair === null ? '' : RenderFigures::comparison($pair[0], $pair[1]);
+                                return $pair === null ? '' : RenderFigures::comparison(
+                                    $pair[0],
+                                    $pair[1],
+                                    app(RenderProduction::class)->finalIsStale($record, $pair[1]),
+                                );
                             }),
                     ]),
             ]);

@@ -232,7 +232,7 @@ describe('Remotion adapter (T16a contract)', function (): void {
     it('reads the Remotion version from /health', function (): void {
         expect(RendererHealth::fromApi(['ok' => true, 'hyperframes' => '0.10.15', 'remotion' => '4.0.400'])->remotion)->toBe('4.0.400')
             ->and(RendererHealth::fromApi(['ok' => true, 'hyperframes' => '0.10.15'])->remotion)->toBeNull()
-            ->and(app(RendererHealthCheck::class)->engineVersion(Renderer::Remotion))->toBe(RenderFakes::REMOTION)
+            ->and(app(RendererHealthCheck::class)->engineVersion(Renderer::Remotion))->toBe(RenderFakes::REMOTION_BUILD)
             ->and(app(RendererHealthCheck::class)->engineVersion(Renderer::HyperFrames))->toBe(RenderFakes::HYPERFRAMES);
     });
 });
@@ -287,7 +287,7 @@ describe('«Renderizar» for a Remotion video', function (): void {
         $final = app(RenderAssets::class)->final($video);
 
         expect(collect(t16Posts('/renders'))->pluck('engine')->unique()->all())->toBe(['remotion'])
-            ->and($final?->meta)->toMatchArray(['kind' => 'final', 'engine' => 'remotion', 'engine_version' => RenderFakes::REMOTION, 'hyperframes' => null])
+            ->and($final?->meta)->toMatchArray(['kind' => 'final', 'engine' => 'remotion', 'engine_version' => RenderFakes::REMOTION_LABEL, 'engine_build' => RenderFakes::REMOTION_BUILD, 'hyperframes' => null])
             ->and(app(RenderAssets::class)->scene($video, 's001')?->meta['engine'])->toBe('remotion')
             ->and($video->status)->toBe(VideoStatus::Review)
             ->and(t16()->finalIsStale($video))->toBeFalse();
@@ -363,7 +363,7 @@ describe('comparison («Renderizar também com…»)', function (): void {
             ->and(app(RenderAssets::class)->scene($video, 's003')?->meta['engine'])->toBe('hyperframes')
             ->and($assembly['id'])->toBe("compare-{$video->getKey()}-1")
             ->and($assembly['scenes'][2]['path'])->toBe(app(RenderAssets::class)->scene($video, 's003', Renderer::Remotion)?->path)
-            ->and($comparison?->meta)->toMatchArray(['kind' => 'comparison', 'engine' => 'remotion', 'engine_version' => RenderFakes::REMOTION, 'frames' => 201])
+            ->and($comparison?->meta)->toMatchArray(['kind' => 'comparison', 'engine' => 'remotion', 'engine_version' => RenderFakes::REMOTION_LABEL, 'frames' => 201])
             ->and($comparison?->meta['scene_hashes'])->toBe(app(ScenePlanner::class)->hashes($video, null, Renderer::Remotion))
             ->and($video->status)->toBe(VideoStatus::Review)
             ->and(t16()->finalIsStale($video))->toBeFalse()
@@ -487,7 +487,7 @@ describe('«Tornar oficial»', function (): void {
         $video = t16Compared(RenderFakes::readyVideo());
         Bus::fake();
         t16()->startComparison($video);
-        expect(t16()->officialBlockers($video))->toBe(['O render deste vídeo está em andamento: aguarde terminar.']);
+        expect(t16()->officialBlockers($video))->toBe([RenderProduction::UNFINISHED_RENDER_BLOCKER]);
 
         foreach (t16()->renderSteps($video, PipelineStepName::RenderCompare) as $step) {
             (new UniqueLock(app(Repository::class)))->release(new RenderScene((string) $step->getKey()));

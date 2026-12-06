@@ -4,9 +4,11 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\Renderer as RendererName;
+use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Carbon\CarbonImmutable;
@@ -209,6 +211,83 @@ final class RenderSteps
     public static function engineFor(PipelineStep $step, Video $video): RendererName
     {
         return $step->step === PipelineStepName::RenderCompare ? $video->renderer->other() : $video->renderer;
+    }
+
+    /**
+     * Engine of a submitted job's state (`engine`); HyperFrames for states written before T16.
+     *
+     * @param  array<string, mixed>  $state
+     */
+    public static function stateEngine(array $state): RendererName
+    {
+        $engine = $state['engine'] ?? null;
+
+        return is_string($engine) ? (RendererName::tryFrom($engine) ?? RendererName::HyperFrames) : RendererName::HyperFrames;
+    }
+
+    /**
+     * The polling state of a run of the step, when it was submitted with the engine the step expects now (T16c M1).
+     * A state of another engine (the video's renderer changed while the job ran) is dropped: the caller plans the
+     * scene again with the expected engine, and the job of the other engine is never stored as this step's.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function stateFor(PipelineStep $step, RendererName $expected): ?array
+    {
+        $state = self::state($step);
+
+        if ($state !== null && self::stateEngine($state) !== $expected) {
+            self::forgetState($step);
+            self::forgetLast($step);
+
+            return null;
+        }
+
+        return $state;
+    }
+
+    public static function engineKey(PipelineStep|string $step): string
+    {
+        return 'render-engine:'.self::id($step);
+    }
+
+    /**
+     * Remembers the engine the step's current run uses (shown on the video page, T16c L3).
+     */
+    public static function rememberEngine(PipelineStep $step, RendererName $engine): void
+    {
+        Cache::put(self::engineKey($step), $engine->value, self::jobLifetimeSeconds());
+    }
+
+    /**
+     * The engine the step last ran with: the remembered one, else the engine of the render asset it produced; null
+     * when it never ran.
+     */
+    public static function lastEngine(PipelineStep $step): ?RendererName
+    {
+        $remembered = self::rememberedEngine($step);
+        if ($remembered !== null) {
+            return $remembered;
+        }
+
+        $asset = Asset::query()
+            ->where('pipeline_step_id', $step->getKey())
+            ->where('type', AssetType::Render)
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
+            ->first();
+
+        return $asset === null ? null : RenderAssets::engine($asset);
+    }
+
+    /**
+     * The engine remembered for the step's last run ({@see rememberEngine()}), without looking at its assets.
+     */
+    public static function rememberedEngine(PipelineStep $step): ?RendererName
+    {
+        $engine = Cache::get(self::engineKey($step));
+
+        return is_string($engine) ? RendererName::tryFrom($engine) : null;
     }
 
     /**

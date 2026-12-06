@@ -13,6 +13,7 @@ use App\Enums\PipelineStepStatus;
 use App\Enums\Renderer as RendererName;
 use App\Enums\VideoStatus;
 use App\Jobs\Render\AssembleVideo;
+use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Carbon\CarbonImmutable;
@@ -29,17 +30,20 @@ use RuntimeException;
  *
  * The step's engine ({@see RenderSteps::engineFor()}) chooses the scene renders: the video's engine for the official
  * `render` assembly, the other one for the `render_compare` assembly (the comparison). Both go through the same
- * `/assemblies` (same mix, loudness and frame rules).
+ * `/assemblies` (same mix, loudness and frame rules). The engine is pinned per run as for the scenes (T16c M1).
  *
  * Before submitting, the scenes are planned again (T14f H1): every scene must have a render of that engine whose input
  * hash is the planned one. When an input changed meanwhile (new audio, image, track settings…), the step fails with
  * «A cena … mudou durante o render» and nothing is submitted. When the step's last assembly (kept past a failure) had
  * the same inputs and the service still has it, the step attaches to it instead of queueing another one (T14f M2).
  *
- * Done, official → `render` asset (`kind` final; meta: `engine`, `engine_version`, the measured frames, duration,
+ * Done, official → `render` asset (`kind` final; meta: `engine`, `engine_version` (shown, e.g. `4.0.x+<bundle[0:12]>`
+ * for Remotion) and `engine_build` (the full version the scenes were hashed with), the measured frames, duration,
  * size, loudness, normalisation type, `narration_ms`, `padded_ms`, `trimmed_ms`, warnings as `{code, message}`, video
- * info, `render_seconds` (first scene step start → last scene step end), `assembly_seconds` (service start → finish),
- * and what it was built from: `scene_hashes` (scene id → input hash), `narration_sha256`, `hyperframes` for a
+ * info, the timings (T16c M3: `scenes_seconds_wall` = `render_seconds`, first scene step start → last scene step end;
+ * `scenes_seconds_sum`, the render time of every scene file used, also of reused ones; `rendered_scenes` and
+ * `reused_scenes`; `assembly_seconds`, service start → finish), and what it was built from: `scene_hashes` (scene id →
+ * input hash), `narration_sha256`, `hyperframes` for a
  * HyperFrames final — {@see RenderProduction::finalIsStale()}), step `done` and video `review`, in one transaction; the
  * previous final files are removed only then. Done, comparison → the same meta with `kind` comparison
  * ({@see RenderAssets::KIND_COMPARISON}); the video status and the official final are never touched, the previous
@@ -101,8 +105,12 @@ final readonly class VideoAssemblyRunner
         }
 
         $what = self::what($step);
-        $engine = RenderSteps::engineFor($step, $video);
+        // Pinned per run (T16c M1), as for the scenes: a state of another engine is dropped.
+        $expected = RenderSteps::engineFor($step, $video);
+        $state = RenderSteps::stateFor($step, $expected);
+        $engine = $state === null ? $expected : RenderSteps::stateEngine($state);
         $renderer = $this->renderers->for($engine);
+        RenderSteps::rememberEngine($step, $engine);
 
         if (RenderSteps::pastHardDeadline($step)) {
             RenderSteps::fail($step, RenderErrorMessage::timedOut($what, RenderSteps::maxWaitSeconds()));
@@ -111,11 +119,9 @@ final readonly class VideoAssemblyRunner
         }
 
         try {
-            $state = RenderSteps::state($step);
-
             if ($state === null) {
                 [$assembly, $facts] = $this->assembly($video, $step, $engine, $outputName);
-                $status = $this->attach($renderer, $step, $facts) ?? $this->submit($renderer, $step, $assembly, $facts);
+                $status = $this->attach($renderer, $step, $facts, $engine) ?? $this->submit($renderer, $step, $assembly, $facts);
                 $state = RenderSteps::state($step) ?? [];
             } else {
                 try {
@@ -180,7 +186,7 @@ final readonly class VideoAssemblyRunner
      * The `/assemblies` request — every scene of the revision (script order) with its current render of the engine —
      * and what it is built from (kept in the state and in the final asset's meta).
      *
-     * @return array{0: Assembly, 1: array{scene_hashes: array<string, string>, narration_sha256: string, engine: string, engine_version: string, hyperframes: string|null, fingerprint: string}}
+     * @return array{0: Assembly, 1: array{scene_hashes: array<string, string>, narration_sha256: string, engine: string, engine_version: string, engine_build: string, hyperframes: string|null, rendered_scenes: int, reused_scenes: int, scenes_seconds_sum: float|null, fingerprint: string}}
      *
      * @throws ScenePlanException when a scene changed or its render, the narration or the track is missing
      */
@@ -193,6 +199,13 @@ final readonly class VideoAssemblyRunner
 
         $scenes = [];
         $hashes = [];
+        $sceneSteps = [];
+        foreach (RenderSteps::sceneSteps($video, $step->step) as $sceneStep) {
+            $sceneSteps[(string) $sceneStep->scene_key] ??= $sceneStep;
+        }
+        $rendered = 0;
+        $reused = 0;
+        $secondsSum = null;
 
         foreach ($this->planner->plan($video, $version, $engine) as $planned) {
             $asset = $this->assets->scene($video, $planned->sceneId, $engine);
@@ -207,6 +220,17 @@ final readonly class VideoAssemblyRunner
 
             $scenes[] = ['path' => $asset->path, 'frames' => $planned->frames()];
             $hashes[$planned->sceneId] = $planned->inputHash;
+
+            if (self::renderedInThisRun($asset, $sceneSteps[$planned->sceneId] ?? null)) {
+                $rendered++;
+            } else {
+                $reused++;
+            }
+
+            $seconds = RenderAssets::meta($asset)['render_seconds'] ?? null;
+            if (is_int($seconds) || is_float($seconds)) {
+                $secondsSum = ($secondsSum ?? 0.0) + max(0.0, (float) $seconds);
+            }
         }
 
         if ($scenes === []) {
@@ -243,8 +267,12 @@ final readonly class VideoAssemblyRunner
             'scene_hashes' => $hashes,
             'narration_sha256' => $narration->checksum,
             'engine' => $engine->value,
-            'engine_version' => $version,
+            'engine_version' => (string) RendererHealthCheck::versionLabel($engine, $version),
+            'engine_build' => $version,
             'hyperframes' => $engine === RendererName::HyperFrames ? $version : null,
+            'rendered_scenes' => $rendered,
+            'reused_scenes' => $reused,
+            'scenes_seconds_sum' => $secondsSum === null ? null : round($secondsSum, 3),
             'fingerprint' => ScriptChecksum::forPayload([
                 'scenes' => $scenes,
                 'narration' => [$narration->path, $narration->checksum],
@@ -255,15 +283,35 @@ final readonly class VideoAssemblyRunner
     }
 
     /**
+     * Whether the scene's render file was made by this run of its step (T16c M3): not reused from another asset, and
+     * produced by the step's current attempt. A file the step kept from an earlier run, or one of another step (the
+     * comparison's scenes after «Tornar oficial»), counts as reused. Rows written before T16c (no `render_attempt`)
+     * count as rendered when the step made them.
+     */
+    private static function renderedInThisRun(Asset $asset, ?PipelineStep $sceneStep): bool
+    {
+        $meta = RenderAssets::meta($asset);
+        $reusedFrom = $meta['reused_from_asset_id'] ?? null;
+
+        if ((is_string($reusedFrom) && $reusedFrom !== '') || $sceneStep === null || $asset->pipeline_step_id !== $sceneStep->getKey()) {
+            return false;
+        }
+
+        $attempt = $meta['render_attempt'] ?? null;
+
+        return ! is_int($attempt) || $attempt === $sceneStep->attempts;
+    }
+
+    /**
      * The step's last assembly, when it had the same inputs and the service still has it (queued, running or done).
      *
      * @param  array{fingerprint: string}  $facts
      */
-    private function attach(Renderer $renderer, PipelineStep $step, array $facts): ?AssemblyStatus
+    private function attach(Renderer $renderer, PipelineStep $step, array $facts, RendererName $engine): ?AssemblyStatus
     {
         $last = RenderSteps::lastSubmitted($step);
 
-        if ($last === null || ($last['fingerprint'] ?? null) !== $facts['fingerprint']) {
+        if ($last === null || ($last['fingerprint'] ?? null) !== $facts['fingerprint'] || RenderSteps::stateEngine($last) !== $engine) {
             return null;
         }
 
@@ -287,7 +335,7 @@ final readonly class VideoAssemblyRunner
     }
 
     /**
-     * @param  array{scene_hashes: array<string, string>, narration_sha256: string, engine: string, engine_version: string, hyperframes: string|null, fingerprint: string}  $facts
+     * @param  array{scene_hashes: array<string, string>, narration_sha256: string, engine: string, engine_version: string, engine_build: string, hyperframes: string|null, rendered_scenes: int, reused_scenes: int, scenes_seconds_sum: float|null, fingerprint: string}  $facts
      */
     private function submit(Renderer $renderer, PipelineStep $step, Assembly $assembly, array $facts): AssemblyStatus
     {
@@ -312,12 +360,16 @@ final readonly class VideoAssemblyRunner
         }
 
         $comparison = $step->step === PipelineStepName::RenderCompare;
+        $int = static fn (string $key): ?int => is_int($state[$key] ?? null) ? $state[$key] : null;
+        $sum = $state['scenes_seconds_sum'] ?? null;
+        $wall = $this->scenesSeconds($video, $step->step);
         $meta = [
             'engine' => $engine->value,
             'engine_version' => is_string($state['engine_version'] ?? null) ? $state['engine_version'] : null,
+            'engine_build' => is_string($state['engine_build'] ?? null) ? $state['engine_build'] : null,
             'duration_ms' => $status->durationMs,
             'size_bytes' => $status->sizeBytes ?? $disk->size($output),
-            'frames' => $status->frames ?? (is_int($state['frames'] ?? null) ? $state['frames'] : null),
+            'frames' => $status->frames ?? $int('frames'),
             'narration_ms' => $status->narrationMs,
             'padded_ms' => $status->paddedMs,
             'trimmed_ms' => $status->trimmedMs,
@@ -326,7 +378,13 @@ final readonly class VideoAssemblyRunner
             'warnings' => $status->warnings,
             'video' => $status->video,
             'render_id' => $status->id,
-            'render_seconds' => $this->scenesSeconds($video, $step->step),
+            // T16c M3: `scenes_seconds_wall` (= `render_seconds`, kept for older readers) is the wall time of this
+            // run; `scenes_seconds_sum` adds the render time of every scene file used, also of the reused ones.
+            'render_seconds' => $wall,
+            'scenes_seconds_wall' => $wall,
+            'scenes_seconds_sum' => is_int($sum) || is_float($sum) ? (float) $sum : null,
+            'rendered_scenes' => $int('rendered_scenes'),
+            'reused_scenes' => $int('reused_scenes'),
             'assembly_seconds' => self::assemblySeconds($step, $status),
             'scene_hashes' => is_array($state['scene_hashes'] ?? null) ? $state['scene_hashes'] : null,
             'narration_sha256' => is_string($state['narration_sha256'] ?? null) ? $state['narration_sha256'] : null,
