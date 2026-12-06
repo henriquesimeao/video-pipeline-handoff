@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Models\Channel;
 use App\Models\Character;
+use App\Models\CharacterImage;
 use App\Models\ProviderPrice;
 use App\Models\Script;
 use App\Models\ScriptRevision;
@@ -14,6 +15,7 @@ use Illuminate\Database\Eloquent\Model;
 dataset('domain models', [
     'voice' => Voice::class,
     'character' => Character::class,
+    'character image' => CharacterImage::class,
     'channel' => Channel::class,
     'template' => Template::class,
     'script' => Script::class,

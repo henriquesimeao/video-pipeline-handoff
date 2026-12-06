@@ -27,6 +27,17 @@ it('summarizes each scene of the example at 150 words per minute', function (): 
         ->and($scenes[0]['section'])->toBe('Intro');
 });
 
+it('shows expression codes with their descriptions for a reference character (decision 100)', function (): void {
+    $payload = elevatorPayload();
+    $payload['scenes'][0]['character'] = ['pose' => 'e1', 'emotion' => 'g1'];
+    $payload['scenes'][2]['character'] = ['pose' => 'pointing', 'emotion' => 'E2'];
+
+    $scenes = (new RevisionSummary($payload, expressions: ['E1' => 'Atento', 'E2' => '', 'G1' => 'Aponta']))->scenes();
+
+    expect(array_column($scenes, 'pose'))->toBe(['E1 — Atento', null, 'pointing', 'thinking', null, 'waving'])
+        ->and(array_column($scenes, 'emotion'))->toBe(['G1 — Aponta', null, 'E2', 'confident', null, 'happy']);
+});
+
 it('shows no pose when the channel has no character', function (): void {
     $scenes = (new RevisionSummary(elevatorPayload(), channelHasCharacter: false))->scenes();
 

@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Filament\Resources\Characters\CharacterResource;
 use App\Filament\Resources\Characters\Pages\CreateCharacter;
 use App\Filament\Resources\Characters\Pages\EditCharacter;
 use App\Filament\Resources\Characters\Pages\ListCharacters;
@@ -130,47 +131,21 @@ it('soft deletes and restores a character', function (): void {
     expect($character->refresh()->trashed())->toBeFalse();
 });
 
-it('keeps a character used by a channel when force deleting it', function (): void {
+it('does not offer force delete: soft-deleted characters keep their images (decision 100)', function (): void {
     $character = Character::factory()->create();
     Channel::factory()->withCharacter($character)->create();
     $character->delete();
 
     Livewire::test(ListCharacters::class)
         ->filterTable('trashed', false)
-        ->callAction(TestAction::make('forceDelete')->table($character))
-        ->assertNotified('Não foi possível excluir permanentemente');
+        ->assertActionDoesNotExist(TestAction::make('forceDelete')->table($character))
+        ->assertActionDoesNotExist(TestAction::make('forceDelete')->table()->bulk());
 
-    expect(Character::withTrashed()->find($character->getKey()))->not->toBeNull();
-});
+    Livewire::test(EditCharacter::class, ['record' => $character->getRouteKey()])
+        ->assertActionDoesNotExist('forceDelete')
+        ->assertActionVisible('restore');
 
-it('keeps a character used only by a soft-deleted channel when force deleting it', function (): void {
-    $character = Character::factory()->create();
-    Channel::factory()->withCharacter($character)->create()->delete();
-    $character->delete();
-
-    Livewire::test(ListCharacters::class)
-        ->filterTable('trashed', false)
-        ->callAction(TestAction::make('forceDelete')->table($character))
-        ->assertNotified('Não foi possível excluir permanentemente');
-
-    expect(Character::withTrashed()->find($character->getKey()))->not->toBeNull();
-});
-
-it('bulk force deletes unreferenced characters and keeps referenced ones', function (): void {
-    $usedByActive = Character::factory()->create();
-    $usedByTrashed = Character::factory()->create();
-    $unused = Character::factory()->create();
-    Channel::factory()->withCharacter($usedByActive)->create();
-    Channel::factory()->withCharacter($usedByTrashed)->create()->delete();
-    collect([$usedByActive, $usedByTrashed, $unused])->each->delete();
-
-    Livewire::test(ListCharacters::class)
-        ->filterTable('trashed', false)
-        ->selectTableRecords([$usedByActive->getKey(), $usedByTrashed->getKey(), $unused->getKey()])
-        ->callAction(TestAction::make('forceDelete')->table()->bulk())
-        ->assertNotified('1 excluído permanentemente; 2 mantidos porque ainda estão em uso (inclusive por registros excluídos).');
-
-    expect(Character::withTrashed()->find($unused->getKey()))->toBeNull()
-        ->and(Character::withTrashed()->find($usedByActive->getKey()))->not->toBeNull()
-        ->and(Character::withTrashed()->find($usedByTrashed->getKey()))->not->toBeNull();
+    expect(CharacterResource::canForceDelete($character))->toBeFalse()
+        ->and(CharacterResource::canForceDeleteAny())->toBeFalse()
+        ->and(Character::withTrashed()->find($character->getKey()))->not->toBeNull();
 });

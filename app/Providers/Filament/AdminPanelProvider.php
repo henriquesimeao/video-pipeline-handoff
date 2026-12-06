@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Providers\Filament;
 
 use App\Http\Controllers\AssetMediaController;
+use App\Http\Controllers\CharacterImageMediaController;
 use Filament\Http\Middleware\Authenticate;
 use Filament\Http\Middleware\AuthenticateSession;
 use Filament\Http\Middleware\DisableBladeIconComponents;
@@ -64,9 +65,10 @@ final class AdminPanelProvider extends PanelProvider
             ->authMiddleware([
                 Authenticate::class,
             ])
-            // Audio player of the video page (T09): only for the signed-in user.
+            // Audio player of the video page (T09) and character images (T17): only for the signed-in user.
             ->authenticatedRoutes(function (): void {
                 Route::get('/media/assets/{asset}', AssetMediaController::class)->name('media.asset');
+                Route::get('/media/character-images/{image}', CharacterImageMediaController::class)->name('media.character-image');
             });
     }
 }
