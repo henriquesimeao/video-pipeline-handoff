@@ -74,7 +74,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T12c | concluída e integrada (custo pelos tokens reais, decisão 88); 1637 testes |
 | T14a | concluída, revisada e integrada (com T14e): 4 templates, `/assemblies` com quadros alinhados, fades no meio da pausa, trilha relativa à voz, avisos de loudness |
 | T14b | concluída, revisada e integrada (com T14d); 1720 testes na main |
-| T14c | orquestração do render + diagramas + modo teste — em execução (em paralelo com T14e) |
+| T14c | implementada (1821 testes após merge da main); em revisão |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
 | T15 | a especificar |
 | T16 | a especificar |
