@@ -154,4 +154,32 @@ return [
         'min_free_gb' => (int) env('RENDER_MIN_FREE_GB', 10),
     ],
 
+    /*
+    |--------------------------------------------------------------------------
+    | Character clips (Gemini Omni Flash)
+    |--------------------------------------------------------------------------
+    |
+    | Video clips of a reference character (decision 104), for now only through
+    | `pipeline:clip-spike`. omni_model: model id of the Interactions API.
+    | omni_timeout_seconds: HTTP timeout of the generation call, and the
+    | longest wait for a `delivery: uri` file to become ACTIVE (polled every
+    | omni_poll_seconds). Cost by tokens at three prices per "1M tokens" in
+    | provider_prices, sku derived from the model: "<model>-input",
+    | "<model>-output-video" (video with its audio) and "<model>-output-text"
+    | (text and thinking). omni_video_tokens_per_second: output tokens per
+    | second of video by resolution, for the estimate;
+    | omni_estimated_input_tokens (prompt) and
+    | omni_estimated_tokens_per_reference_image: input of the estimate.
+    |
+    */
+
+    'character' => [
+        'omni_model' => 'gemini-omni-1.2-flash',
+        'omni_timeout_seconds' => 600,
+        'omni_poll_seconds' => 5,
+        'omni_video_tokens_per_second' => ['360p' => 1931, '720p' => 5792, '1080p' => 8688],
+        'omni_estimated_input_tokens' => 100,
+        'omni_estimated_tokens_per_reference_image' => 1120,
+    ],
+
 ];
