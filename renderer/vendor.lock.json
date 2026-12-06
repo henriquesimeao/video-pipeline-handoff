@@ -1,0 +1,16 @@
+{
+  "comment": "Browser files the service writes into composition folders (_vendor/<dest>/), taken at image build from the package installed by npm ci (renderer/package-lock.json) and checked against these sha256 values by bin/install-vendor.mjs (the build fails on any difference). Same values as the T21 spike lock (renderer/spikes/animation/libs.lock.json). Bump together with renderer/package.json and package-lock.json.",
+  "packages": [
+    {
+      "name": "@lottiefiles/dotlottie-web",
+      "version": "0.83.2",
+      "license": "MIT",
+      "dest": "dotlottie",
+      "files": [
+        { "src": "dist/index.js", "name": "index.js", "sha256": "3c2e97589baa386ff4e5cb4d879c92cd06db5a01f19c038ab9a2442497be85d8" },
+        { "src": "dist/dotlottie-player.wasm", "name": "dotlottie-player.wasm", "sha256": "70c460be2e3723737823562727526eda36d4f115b947d0c24a11715951d752f8" },
+        { "src": "LICENSE", "name": "LICENSE", "sha256": "779cec663b3c6590082566f2a000170d7a4d1a4bfc6f954e61efa4adddc652a8" }
+      ]
+    }
+  ]
+}

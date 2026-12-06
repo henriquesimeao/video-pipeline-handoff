@@ -11,6 +11,7 @@ renderer/templates/hyperframes/
   labeled_diagram/landscape/index.html  template scene `labeled_diagram` (decision 89)
   narrator_card/landscape/index.html    character scenes until Phase 4 (decision 78)
   character_clip/landscape/index.html   character scenes with a clip of the character bank (Phase 4, decision 104; see below)
+  lottie/landscape/index.html, lottie-fit.js, lottie-guard.js   template scene `lottie` (decision 107; HyperFrames only; see below)
   thumbnail/landscape/index.html        YouTube thumbnail 1280×720, snapshots only (T15, decision 99; see below)
 ```
 
@@ -130,6 +131,11 @@ When both fades do not fit in the scene length, they are scaled down to fit.
 | `character_clip` | `clip` | `media/…` | `""` | the bank clip, copied as `media/clip.<ext>` (T18a); mp4, mov, mkv or webm |
 | | `clip_frames` | JSON integer | `0` | `frames` of `POST /probe` for that file (a string such as `"100"` is 422 `invalid_value`) |
 | | `clip_fps` | JSON number | `0` | `fps` of `POST /probe` for that file (`25`, `29.97`; not a string) |
+| `lottie` | `animation` | `media/….json` \| `media/….lottie` | `""` | the animation row's file, copied as `media/animation.<json\|lottie>` (T22a) |
+| | `animation_frames` | JSON integer | `0` | `op − ip` of the animation (1–36 000; a string is 422 `invalid_value`) |
+| | `animation_fps` | JSON number | `0` | `fr` of the animation (0 < fps ≤ **240**: a cap kept on purpose; T22a enforces the same cap when an animation is uploaded, so a file that passes there never gets a 422 here) |
+| | `loopable` | JSON boolean | `false` | the animation row's `loopable` |
+| | `layout` | `full` \| `right` | `full` | `visual.params.layout` |
 
 Paths in a request (`composition_dir`, `output`, `POST /probe` `path`) are relative to `MEDIA_ROOT`, the root of the
 Laravel `local` disk: Laravel sends the `path` column of its own tables unchanged.
@@ -226,6 +232,106 @@ Render time (arm64 Mac, 20M, 1 worker / 1 tab; the 960×720 test clip): HyperFra
 (2.1–2.2 s) because `<OffthreadVideo>` extracts every frame of the clip. The fit itself (one FFmpeg run) took
 0.23–0.42 s for 3–9 s scenes (0.49 s for 9 s and 1.09 s for 30 s after T18g added the BT.709 conversion).
 
+## `lottie` (T22b, decision 107)
+
+A Lottie animation of the animation library (`animations`: Lottie JSON or dotLottie), **HyperFrames only**: it is not
+in `REMOTION_TEMPLATES`, so `engine: "remotion"` with `template: "lottie"` is 422 `unknown_template` (T22a blocks it
+in planning). Muted (no media element), with the common fades, corner logo and `section` kicker.
+
+**Scene folder** (T22a writes it like any other): `index.html` (root `data-duration` = the scene length), **`lottie-fit.js`**
+and **`lottie-guard.js`** (every file of `lottie/landscape/` is copied, as `HyperFramesTemplates::files()` already does),
+`_shared/`, `media/animation.<json|lottie>`, `media/logo.<ext>`. The service adds `_vendor/gsap.min.js` and `_vendor/dotlottie/`.
+`lottie-fit.js` and `lottie-guard.js` live in the template folder, not in `_shared/`, so the input hash of every other
+template is unchanged (the hash of lottie scenes changes with T22d: the folder has one more file).
+
+**Layouts.**
+- `full`: the animation contain-fit (dotLottie `layout: contain`, centred) in `x 96–1824, y 150–1026`; with
+  `on_screen_text` the area stops at `y 780`, above the lower third (whose top is at `y ≥ 804`), so the text never covers
+  the animation.
+- `right`: the animation contain-fit in `x 960–1824, y 150–930`; `section` and `on_screen_text` (as a title, ≤ 120,
+  smaller above 60 graphemes) on the left half, no lower third.
+
+**Fit** (`renderer/lib/lottie-fit.mjs`, pure; the page imports `lottie-fit.js`, a **byte-identical copy** —
+`tests/lottie.test.mjs` fails when they differ; refresh with
+`cp renderer/lib/lottie-fit.mjs renderer/templates/hyperframes/lottie/landscape/lottie-fit.js`). Scene frames
+`n = ceil(data-duration × 30)` (README "Frames"), scene `s = n / 30`, animation `a = animation_frames / animation_fps`,
+`rate = a / s`:
+
+| Case | Playback | Example (60 frames at 30 fps = 2 s) |
+|---|---|---|
+| `loopable` | natural speed, frame = `(t × animation_fps) mod animation_frames` | 5 s scene: 2.5 loops |
+| `0.8 ≤ rate ≤ 1.25` (`stretch`) | `rate`× (frame = `t × animation_frames / s`): lasts exactly the scene | 2.4 s: 0.833×; 1.6 s: 1.25×; 2.5 s: 0.8× |
+| `rate > 1.25` (`cut`) | natural speed, cut at the scene end | 1 s and 1.5 s: the first 30 / 45 frames |
+| `rate < 0.8` (`hold`) | 0.8×, then the last frame held | 3 s: frame 59 reached at 2.458 s, held to the end |
+
+The frame is a function of the seek time alone: the page listens to `hf-seek` and calls `player.setFrame()` (dotLottie
+renders synchronously into the canvas; fractional frames are interpolated, whole frames are snapped against float
+error). The player is **not** pushed to `window.__hfLottie`: HyperFrames' Lottie adapter seeks those at natural speed
+and would overwrite the fit. Loading (the animation fetch and the WASM compile) is the `window.__hf.buildReady['lottie']`
+promise, so the first seek waits for it; a load error rejects it and the render fails. `animation_frames` and
+`animation_fps` are checked against the file once it loads (the player's `totalFrames`, and `totalFrames / duration`,
+within 0.001): a difference **rejects `buildReady`** and the render fails with «animation_frames 61 but the player
+reports 60 frames» (or `animation_fps 25 but the player reports 30 frames per second`), because the scene would be
+played at the wrong speed. With `ip ≠ 0` the file counts from `ip`: `animation_frames = op − ip`, and the player's frame 0
+is the animation's first visible frame (tests: an animation with `ip` 30 shows the same frames as one with `ip` 0).
+Measured (tests/lottie-integration.test.mjs, grey-ramp animation): the animation
+frame on screen is within **0.34 frames** of `lottieFrameAt()` on every frame of every case (the test tolerance is 0.6; 0.31 for the `ip` 30 case); two renders of the same
+scene are frame-identical (72/72 `framemd5`); a `.lottie` and the same animation as JSON give identical frames.
+
+**No network (T22d).** The dotLottie library carries CDN URLs: `https://cdn.jsdelivr.net/npm/@lottiefiles/dotlottie-web@<v>/dist/dotlottie-player.wasm`
+(its default WASM URL) and `https://unpkg.com/…` (backup), plus a buffered-fetch retry. The page does two things about it:
+1. It calls `DotLottie.setWasmUrl('./_vendor/dotlottie/dotlottie-player.wasm')`, which also drops the backup URL: a local
+   WASM that fails to load (corrupt, wrong file) ends in «WASM loading failed from all sources», not in a CDN fetch.
+2. **`lottie-guard.js`**, a classic script that is the first one in the body (before the module imports the library),
+   replaces `fetch`, `XMLHttpRequest.prototype.open` and `WebAssembly.instantiateStreaming` / `compileStreaming` with
+   versions that refuse any URL not of the page's own origin (`data:` and `blob:` are allowed). A refused request is
+   recorded in `window.__lottieNetworkGuard.hits` and rejects `buildReady` with «network request blocked (fetch
+   https://cdn… ): …», so the render **fails**: never a `done` scene with an empty stage, never a request leaving
+   the container. The page also refuses to start the player when the guard did not load.
+
+Tests: the guard in `vm` (own files pass; CDN URLs, other ports/hosts, `//host`, `ftp:` and unparsable URLs are refused
+without calling the real function; listeners; `file://` pages); a real render with a corrupt local WASM (manifest
+matching its hash, so the service trusts it) fails with no CDN contact; and a real render of the page **without** the
+`setWasmUrl` line, where the library's default CDN URL is requested, fails with the guard's message.
+
+*Blocking outbound for every template.* The service cannot pass Chrome flags (so no `--host-resolver-rules`):
+HyperFrames builds its Chrome arguments itself (`buildChromeArgs` in `hyperframes/dist/chunk-5JNYM57G.js`) and neither
+the CLI nor an environment variable adds to them. The only network switch found in 0.10.x is the environment variable
+`PRODUCER_RESTRICT_PAGE_NETWORK=true`, which sends the page through a local capture proxy (`publicOnly`, with
+`logRefusal`) meant to keep a page off non-public addresses; it is not an outbound block and it was not enabled or
+tested here. A real block for all templates is a compose-level choice (a renderer network with `internal: true`, which
+the app would reach through a second network): left to the orchestrator, nothing changed for the other templates.
+
+**dotLottie in the image.** `@lottiefiles/dotlottie-web` **0.83.2** (MIT) is pinned in `renderer/package.json` + lockfile.
+At image build `bin/install-vendor.mjs` checks the installed version and the sha256 of `dist/index.js`,
+`dist/dotlottie-player.wasm` and `LICENSE` against `renderer/vendor.lock.json` (the T21 values) and copies them to
+`/opt/renderer-vendor/dotlottie/` with a `manifest.json`. For a page whose root `data-composition-id` is `lottie`, the
+service writes the three files to `_vendor/dotlottie/` before each render and snapshot. Each file is copied to a temporary
+name in the same folder (`.<name>.<32 hex>.tmp`) and renamed over the old one, so an earlier copy is replaced, never written in
+place (a mirrored folder whose files are hard links to another copy keeps the other copy's data), and a reader never sees
+a half-written file; a temporary file left by a killed service is removed on the next install. It
+refuses (422) a `_vendor` that is not a folder, a `_vendor/dotlottie` that is a symlink or not a folder, or one holding
+any other entry (`invalid_path`, also at submit). `/health` reports `dotlottie` (the version, once every manifest file
+matches its sha256; null otherwise; not part of `ok`); Laravel puts it in the hash of lottie scenes.
+
+Errors (422 at submit; the same `error_code` on a job that fails when it starts):
+
+| Code | When |
+|---|---|
+| `invalid_value` | `animation` not a `media/….json`/`.lottie` path; `animation_frames` not an integer 1–36 000; `animation_fps` not a number in (0, 240]; `loopable` not a boolean; `layout` not `full`/`right` |
+| `not_found` / `invalid_path` | the animation file is missing / not a regular file |
+| `invalid_path` / `path_escape` | `_vendor` or `_vendor/dotlottie` that is not the service's (see above) |
+| 503 `engine_unavailable` | the image has no verified dotLottie files (`/health` `dotlottie` null) |
+
+**`.wasm` MIME warning.** The HyperFrames render file server has no content type for `.wasm` (its table in
+`hyperframes/dist/chunk-5JNYM57G.js` lists no `.wasm`, so it is not `application/wasm`); Chrome logs
+`WebAssembly.instantiateStreaming failed because your server does not serve Wasm with application/wasm MIME type` and
+dotLottie falls back to `WebAssembly.instantiate`, once per page load. The service does not control that server, so
+it stays as it is: harmless (same frames, the fallback costs milliseconds at load).
+
+Render time (arm64 Mac, `quality: high`, 20M, 1 worker): 30 s loop scene 48.1 s (**1.60 s per video second**); 4 s
+scene 6.9 s (1.73); 5 s 7.9 s (1.57); 2.4–3 s scenes 1.9–2.2; 1 s scenes ~2.6 (start-up dominates).
+
 ## `thumbnail` (T15, decisions 73, 99)
 
 `thumbnail/landscape/index.html` is not a scene: it is the YouTube thumbnail, **1280×720**, captured with
@@ -257,7 +363,8 @@ exactly 1280×720, keeps a PNG up to 2 000 000 bytes and converts a bigger one t
    URLs, no `fetch`/XHR. Fonts in the image: Inter (`fonts-inter`, OFL), Noto (incl. CJK and emoji), Liberation,
    DejaVu, FreeFont.
 2. **GSAP** comes from `<script src="_vendor/gsap.min.js"></script>`, written by the service (GSAP 3.15.0 vendored by
-   the pinned `hyperframes` package) before every render and snapshot. Do not commit a `_vendor/` folder.
+   the pinned `hyperframes` package) before every render and snapshot; a `lottie` page also gets `_vendor/dotlottie/`
+   (see `lottie`). Do not commit a `_vendor/` folder.
 3. **Composition structure** (HyperFrames 0.10.15, `hyperframes lint` 0 errors / 0 warnings):
    - root `<div id="root" data-composition-id="<key>" data-width="1920" data-height="1080" data-duration="5">`;
    - a scene is one shot, so its layers are **static** children (no `data-start`): lint allows at most 3 timed
@@ -427,6 +534,7 @@ HyperFrames tools (`hyperframes`, `ffmpeg`, `chromium`), so a broken Remotion ne
 | `remotion_problem` | why not (null when `remotion_ok`), e.g. `no Remotion bundle (index.html) in /opt/remotion-bundle` |
 | `remotion_bundle_stale` | true when the bundle's `bundle.json` `source_sha256` differs from the sources mounted at runtime (`remotion/src/**`, `_shared/scene.css`, the five scene `index.html`): the image was not rebuilt after a change (also logged once); null when unknown. A warning only: renders keep running |
 | `clip_fit` | **SHA-256 of how a character clip is fitted**: `lib/clip.mjs` (FFmpeg arguments, checks) and `remotion/src/clip-fit.js` (the speed/trim/hold rule), hashed as `<file name>\0<bytes>\0` in that order, computed once per process (T18g). Laravel puts it in the input hash of a `character_clip` scene, so a change of the fit invalidates the renders made with the old one; null when a file cannot be read. Not part of `ok` |
+| `dotlottie` | version of the dotLottie files in the image (`/opt/renderer-vendor/dotlottie/`, decision 107), once every file of its `manifest.json` matches its sha256; null otherwise. Laravel puts it in the input hash of a `lottie` scene. Not part of `ok` |
 
 Any change of what the browser loads changes `remotion_bundle`; rebuilding the image from the same sources gives the
 same value: the bundle stage builds the bundle **twice** and fails unless both hashes are equal.

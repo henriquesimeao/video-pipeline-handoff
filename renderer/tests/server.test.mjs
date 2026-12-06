@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
 import { clipFitHash } from '../lib/clip.mjs';
-import { FAKE_BUNDLE_SHA, argValue, isAlive, makeMediaRoot, readCalls, startService, statusFile, testConfig, waitFor } from './support/helpers.mjs';
+import { FAKE_BUNDLE_SHA, FAKE_DOTLOTTIE_VERSION, argValue, isAlive, makeMediaRoot, readCalls, startService, statusFile, testConfig, waitFor } from './support/helpers.mjs';
 
 const renderBody = (id, extra = {}) => ({
   id,
@@ -73,6 +73,7 @@ describe('HTTP API', () => {
       remotion_ok: true,
       remotion_problem: null,
       clip_fit: await clipFitHash(),
+      dotlottie: FAKE_DOTLOTTIE_VERSION,
     });
     assert.match(response.body.clip_fit, /^[0-9a-f]{64}$/);
   });
@@ -479,6 +480,7 @@ describe('/health with a missing tool', () => {
         remotion_ok: false,
         remotion_problem: 'chrome-headless-shell not available',
         clip_fit: await clipFitHash(),
+        dotlottie: FAKE_DOTLOTTIE_VERSION,
       });
       assert.equal((await api.request('GET', '/health', { token: null })).status, 503);
       const versionCalls = (await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === '--version');

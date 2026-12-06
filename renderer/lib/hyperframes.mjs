@@ -3,13 +3,15 @@ import { lstat, mkdir, readFile, rename, rm, stat, statfs, unlink, writeFile } f
 import path from 'node:path';
 import { renderArgs, snapshotArgs, snapshotFileName } from './args.mjs';
 import { CLIP_TEMPLATE, ClipFitter } from './clip.mjs';
-import { compositionDurationSeconds, compositionIdOf, framesForDuration, injectVariables, installVendor, stageWithVariables } from './composition.mjs';
+import { assertOwnVendor, compositionDurationSeconds, compositionIdOf, framesForDuration, injectVariables, installVendor, stageWithVariables } from './composition.mjs';
 import { MULTI_WORKER_MAX_SECONDS } from './config.mjs';
 import { HttpError, invalid } from './errors.mjs';
+import { LOTTIE_TEMPLATE, checkLottieScene } from './lottie.mjs';
 import { SERVICE_DIR, STAGING_DIR, assertNoSymlinks, assertNotSymlink, isInside } from './paths.mjs';
 import { MediaProber } from './probe.mjs';
 import { runProcess } from './process.mjs';
 import { WORK_DIR } from './queue.mjs';
+import { DOTLOTTIE_FILES, VendorVersions } from './vendor.mjs';
 
 const PROBE_TIMEOUT_MS = 30_000;
 const VERSION_TIMEOUT_MS = 15_000;
@@ -114,10 +116,35 @@ export class HyperFrames {
     this.measureFree = measure;
     this.now = now;
     this.versionsCache = null;
+    this.vendorVersions = new VendorVersions({ now });
     this.clips = clips ?? new ClipFitter({
       ffmpeg: config.commands.ffmpeg,
       prober: new MediaProber({ ffprobe: config.commands.ffprobe, timeoutMs: config.probeTimeoutMs }),
     });
+  }
+
+  /**
+   * Version of the dotLottie files in the image (`DOTLOTTIE_DIR`, decision 107), or null when they are missing or
+   * do not match their manifest. `/health` reports it as `dotlottie`; Laravel puts it in the hash of lottie scenes.
+   *
+   * @returns {Promise<string|null>}
+   */
+  dotlottieVersion() {
+    return this.vendorVersions.get(this.config.dotlottieDir ?? null, DOTLOTTIE_FILES);
+  }
+
+  /**
+   * Vendor options of {@link installVendor} for a page: a `lottie` page (checked with {@link checkLottieScene}
+   * first) also gets `_vendor/dotlottie/`.
+   */
+  async vendorFor(html, compositionDir, variables) {
+    if (compositionIdOf(html) !== LOTTIE_TEMPLATE) {
+      return {};
+    }
+    await checkLottieScene({ compositionDir, variables, dotlottieVersion: await this.dotlottieVersion() });
+    await assertOwnVendor(compositionDir, { dotlottie: true });
+
+    return { dotlottieDir: this.config.dotlottieDir };
   }
 
   /**
@@ -206,6 +233,7 @@ export class HyperFrames {
       this.clipSceneFrames(html, request.fps);
       await this.clips.check({ compositionDir: dir, variables: request.variables, limited: true });
     }
+    await this.vendorFor(html, dir, request.variables);
     await this.paths.writable(request.output, 'output');
   }
 
@@ -231,7 +259,7 @@ export class HyperFrames {
     const clipScene = compositionIdOf(html) === CLIP_TEMPLATE;
     const sceneFrames = clipScene ? this.clipSceneFrames(html, request.fps) : null;
     if (!clipScene) {
-      await installVendor(compositionDir, this.config.gsapFile);
+      await installVendor(compositionDir, this.config.gsapFile, await this.vendorFor(html, compositionDir, request.variables));
     }
 
     const jobDir = path.join(this.serviceDir, request.id);
@@ -379,7 +407,7 @@ export class HyperFrames {
     const html = await readFile(path.join(compositionDir, 'index.html'), 'utf8');
     const clipScene = compositionIdOf(html) === CLIP_TEMPLATE;
     if (!clipScene) {
-      await installVendor(compositionDir, this.config.gsapFile);
+      await installVendor(compositionDir, this.config.gsapFile, await this.vendorFor(html, compositionDir, request.variables));
     }
 
     const names = request.at.map((time) => snapshotFileName(time));

@@ -8,6 +8,7 @@ import { HOLD_ZOOM, clipFit } from '../remotion/src/clip-fit.js';
 import { SCENES } from '../remotion/src/scenes.js';
 import { CSS_TEMPLATE_KEYS, generateTemplatesCss, scopeTemplateCss, styleBlocks } from '../remotion/templates-css.mjs';
 import { SHARED_DIR, TEMPLATES_ROOT, TEMPLATE_KEYS, framesToSeconds } from '../lib/templates.mjs';
+import { REMOTION_TEMPLATES } from '../lib/args.mjs';
 import { RENDERER_ROOT } from './support/helpers.mjs';
 
 /**
@@ -150,9 +151,10 @@ const CASES = {
 };
 
 describe('Remotion tweens = the HTML templates (vm, real SceneKit, recording GSAP stub)', () => {
-  it('covers every scene template', () => {
-    assert.deepEqual(Object.keys(CASES).sort(), [...TEMPLATE_KEYS].sort());
-    assert.deepEqual(Object.keys(SCENES).sort(), [...TEMPLATE_KEYS].sort());
+  it('covers every scene template that Remotion has (every HyperFrames one except lottie, decision 107)', () => {
+    assert.deepEqual([...REMOTION_TEMPLATES].sort(), TEMPLATE_KEYS.filter((key) => key !== 'lottie').sort());
+    assert.deepEqual(Object.keys(CASES).sort(), [...REMOTION_TEMPLATES].sort());
+    assert.deepEqual(Object.keys(SCENES).sort(), [...REMOTION_TEMPLATES].sort());
   });
 
   for (const [key, cases] of Object.entries(CASES)) {
@@ -201,8 +203,8 @@ describe('Remotion CSS = the HTML templates <style> blocks', () => {
 
   it('every declaration of every template reaches the generated CSS, scoped to its template', async () => {
     const css = await generateTemplatesCss();
-    assert.deepEqual(CSS_TEMPLATE_KEYS, TEMPLATE_KEYS);
-    for (const key of TEMPLATE_KEYS) {
+    assert.deepEqual(CSS_TEMPLATE_KEYS, REMOTION_TEMPLATES);
+    for (const key of REMOTION_TEMPLATES) {
       const html = await readFile(path.join(TEMPLATES_ROOT, key, 'landscape', 'index.html'), 'utf8');
       for (const block of styleBlocks(html)) {
         for (const declaration of block.split(/[;{}]/).map((part) => part.trim()).filter((part) => /^[a-z-]+\s*:/.test(part))) {

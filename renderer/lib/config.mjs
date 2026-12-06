@@ -24,6 +24,9 @@ export const REMOTION_CHILD = path.resolve(path.dirname(fileURLToPath(import.met
  * PROBE_CONCURRENCY     `POST /probe` calls running at once (default 2); more answer 503 with Retry-After. Each
  *                       probe is one ffprobe (two when the container has no frame count), at most 20 s.
  * GSAP_FILE             GSAP build copied into each composition as `_vendor/gsap.min.js`
+ * DOTLOTTIE_DIR         dotLottie files checked at image build (`/opt/renderer-vendor/dotlottie`: index.js,
+ *                       dotlottie-player.wasm, LICENSE, manifest.json); copied into a `lottie` composition as
+ *                       `_vendor/dotlottie/` (decision 107)
  * HYPERFRAMES_BIN, FFPROBE_BIN, FFMPEG_BIN  commands (tests point them at fakes)
  * PRODUCER_HEADLESS_SHELL_PATH  pinned chrome-headless-shell (set by the image entrypoint); Remotion uses it too
  * REMOTION_BUNDLE_DIR   Remotion bundle made at image build (default /opt/remotion-bundle; outside /srv/renderer,
@@ -95,6 +98,7 @@ export function loadConfig(env = process.env) {
     snapshotTimeoutMs: positiveInt(env, 'SNAPSHOT_TIMEOUT_S', 180) * 1000,
     requestTimeoutMs: 60_000,
     gsapFile: env.GSAP_FILE || '/opt/renderer-vendor/gsap.min.js',
+    dotlottieDir: env.DOTLOTTIE_DIR || '/opt/renderer-vendor/dotlottie',
     remotionBundleDir: env.REMOTION_BUNDLE_DIR || '/opt/remotion-bundle',
     remotionConcurrency: positiveInt(env, 'REMOTION_CONCURRENCY', 1, 16),
     commands: {

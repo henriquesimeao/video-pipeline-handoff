@@ -1,0 +1,243 @@
+<!doctype html>
+<!--
+  lottie (T22b; decision 107): a Lottie animation of the animation library (Lottie JSON or dotLottie), muted, played
+  by @lottiefiles/dotlottie-web from _vendor/dotlottie/ (written by the service, like GSAP) and fitted to the scene by
+  lottie-fit.js (a byte-identical copy of renderer/lib/lottie-fit.mjs): loopable → natural speed in a loop; otherwise
+  stretched to the scene between 0.8× and 1.25×, cut when longer, played at 0.8× and held on its last frame when
+  shorter. The frame is a function of the seek time alone (hf-seek), never the player's clock.
+  layout `full`: the animation contain-fit in the area above the lower third (on_screen_text), section kicker on top;
+  layout `right`: the animation contain-fit in the right half, section + on_screen_text as a title on the left.
+  lottie-guard.js (a classic script, first in the body) refuses every request that is not of the page's own origin:
+  dotLottie has CDN fallbacks for its WASM that a render must never reach. A refused request, a WASM that does not
+  load, or animation_frames / animation_fps that differ from the file reject buildReady: the render fails.
+  Scene folder: this file, lottie-fit.js, lottie-guard.js, _shared/, media/animation.<json|lottie>, media/logo.<ext>.
+  The root data-duration is the scene length and the only data-duration in the file (README, "Scene folder").
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"duration_s","type":"number","label":"Scene length (s)","default":5},
+  {"id":"fade_in_ms","type":"number","label":"Fade in (ms)","default":300},
+  {"id":"fade_out_ms","type":"number","label":"Fade out (ms)","default":300},
+  {"id":"fade_color","type":"string","label":"Fade colour (#rrggbb; empty = background colour)","default":""},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"font_body","type":"string","label":"Body font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""},
+  {"id":"section","type":"string","label":"Section","default":""},
+  {"id":"on_screen_text","type":"string","label":"On-screen text","default":""},
+  {"id":"animation","type":"string","label":"Animation (media/animation.json or media/animation.lottie)","default":""},
+  {"id":"animation_frames","type":"number","label":"Animation frames (op - ip)","default":0},
+  {"id":"animation_fps","type":"number","label":"Animation frame rate (fr)","default":0},
+  {"id":"loopable","type":"boolean","label":"Loop until the end of the scene","default":false},
+  {"id":"layout","type":"string","label":"Layout: full, right","default":"full"}
+]'>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="_shared/scene.css">
+  <style>
+    html, body, #root { width: 1920px; height: 1080px; }
+    #glow { left: 360px; top: -160px; width: 1200px; height: 1200px; border-radius: 50%; opacity: 0.22;
+      background: radial-gradient(circle, var(--color-primary) 0%, rgba(0, 0, 0, 0) 62%); }
+    #root.layout-right #glow { left: 790px; top: -60px; }
+    #stage { left: var(--safe-x); top: 150px; width: 1728px; height: 876px; }
+    #stage canvas { display: block; width: 100%; height: 100%; }
+    #column {
+      left: var(--safe-x); top: var(--safe-y); width: 1300px;
+      display: flex; flex-direction: column; justify-content: flex-start; align-items: flex-start; gap: 28px;
+    }
+    #column > * { position: relative; }
+    #root.layout-right #column { top: 150px; width: 760px; height: 780px; justify-content: center; }
+    #kicker { max-width: 100%; }
+    #rule { width: 140px; height: 10px; border-radius: 5px; background: var(--color-primary); transform-origin: 0 50%; transform: scaleX(0); }
+    #title {
+      width: 760px; max-height: 400px;
+      font-size: 68px; line-height: 80px; font-weight: 800; letter-spacing: -0.015em;
+      display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 5; overflow: hidden;
+      overflow-wrap: anywhere; opacity: 0;
+    }
+    #title.is-long { font-size: 56px; line-height: 66px; max-height: 330px; }
+    #root.layout-full #rule, #root.layout-full #title, #title:empty, #kicker:empty { display: none; }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="lottie" data-width="1920" data-height="1080" data-duration="5">
+    <div id="glow" class="layer"></div>
+    <div id="stage" class="layer"><canvas id="anim" width="1728" height="876"></canvas></div>
+    <div id="column" class="layer">
+      <div id="kicker" class="kicker"></div>
+      <div id="rule"></div>
+      <div id="title" class="heading"></div>
+    </div>
+    <img id="logo" class="layer corner-logo" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+    <div id="lower-third" class="layer lower-third"></div>
+    <div id="fade" class="layer fade"></div>
+  </div>
+  <script src="lottie-guard.js"></script>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      var root = kit.byId('root');
+      var layout = kit.choice(vars.layout, ['full', 'right'], 'full');
+      var hasText = scene.onScreenText !== '';
+
+      /**
+       * Area of the animation (px). `full` stops above the lower third (bottom 120 px, at most two lines: its top is
+       * at y ≥ 804), so the text never covers the animation; `right` is the right half, the text is on the left.
+       */
+      var STAGES = {
+        full: { left: 96, top: 150, width: 1728, height: hasText ? 630 : 876 },
+        right: { left: 960, top: 150, width: 864, height: 780 }
+      };
+      var box = STAGES[layout];
+      var stage = kit.byId('stage');
+      var canvas = kit.byId('anim');
+      stage.style.left = box.left + 'px';
+      stage.style.top = box.top + 'px';
+      stage.style.width = box.width + 'px';
+      stage.style.height = box.height + 'px';
+      // The drawing buffer is the box at 1:1 (devicePixelRatio 1, no auto resize): dotLottie fits the animation in it.
+      canvas.width = box.width;
+      canvas.height = box.height;
+
+      root.classList.add('layout-' + layout);
+      kit.brand(root, scene);
+      kit.image(kit.byId('logo'), scene.logo, 0.92);
+
+      var tl = kit.timeline(scene);
+      kit.kicker(tl, scene, 0.05);
+      if (layout === 'right') {
+        var title = kit.byId('title');
+        if (hasText) {
+          if (kit.graphemes(scene.onScreenText).length > 60) {
+            title.classList.add('is-long');
+          }
+          kit.setText(title, scene.onScreenText);
+          var start = kit.span(scene, 0.15).start;
+          tl.fromTo('#rule', { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: 'power2.out' }, start);
+          tl.fromTo(title, { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: 'power3.out' }, start + 0.1);
+        }
+      } else {
+        kit.lowerThird(tl, scene);
+      }
+      kit.finish(tl, scene);
+
+      /** A whole number ≥ 1, or null (JSON integers; numeric strings accepted). */
+      function wholeOrNull(value) {
+        var parsed = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+
+        return typeof parsed === 'number' && isFinite(parsed) && Math.floor(parsed) === parsed && parsed >= 1 ? parsed : null;
+      }
+      /** A positive finite number, or null. */
+      function positiveOrNull(value) {
+        var parsed = typeof value === 'string' && value.trim() !== '' ? Number(value) : value;
+
+        return typeof parsed === 'number' && isFinite(parsed) && parsed > 0 && parsed <= 240 ? parsed : null;
+      }
+      var animation = kit.media(vars.animation);
+
+      // The player (module script below) loads behind buildReady: the first seek waits for it. Seeks that arrive
+      // before it is ready are kept and replayed. Each seek draws the frame of its time (lottie-fit.js).
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = window.__hf.buildReady || {};
+      var state = window.__lottieScene = {
+        canvas: canvas,
+        animation: /\.(json|lottie)$/.test(animation) ? animation : '',
+        frames: wholeOrNull(vars.animation_frames),
+        fps: positiveOrNull(vars.animation_fps),
+        loopable: vars.loopable === true || vars.loopable === 'true',
+        duration: scene.duration,
+        sceneFps: scene.fps,
+        pendingTime: 0,
+        renderAt: null
+      };
+      window.__hf.buildReady['lottie'] = new Promise(function (resolve, reject) {
+        state.resolve = resolve;
+        state.reject = reject;
+      });
+      window.addEventListener('hf-seek', function (event) {
+        state.pendingTime = event.detail.time;
+        if (state.renderAt) {
+          state.renderAt(event.detail.time);
+        }
+      });
+
+      window.__timelines = window.__timelines || {};
+      window.__timelines['lottie'] = tl;
+    })();
+  </script>
+  <script type="module">
+    import { DotLottie } from './_vendor/dotlottie/index.js';
+    import { lottieFit, lottieFrameAt, sceneFramesFor } from './lottie-fit.js';
+
+    const state = window.__lottieScene;
+    const fail = (message) => {
+      console.error('[lottie] ' + message);
+      state.reject(new Error(message));
+    };
+    try {
+      // Never run unguarded: the library has CDN fallbacks (lottie-guard.js). A refused request fails the render.
+      const guard = window.__lottieNetworkGuard;
+      if (!guard || typeof guard.listen !== 'function') {
+        throw new Error('lottie-guard.js did not load: refusing to start the player without the network guard');
+      }
+      guard.listen((hit) => fail('network request blocked (' + hit.api + ' ' + hit.url + '): the dotLottie player could not load its files from _vendor/dotlottie/ and tried the network'));
+      if (!state.animation) {
+        throw new Error('variables.animation must be media/animation.json or media/animation.lottie');
+      }
+      // setWasmUrl is required, not optional: without it the library's primary URL is the jsdelivr CDN, and it
+      // also drops the library's backup (unpkg) URL, so a local file that fails to load is an error, not a CDN fetch.
+      // lottie-guard.js refuses the network anyway (tests/lottie-integration.test.mjs runs this page without this line).
+      DotLottie.setWasmUrl(new URL('./_vendor/dotlottie/dotlottie-player.wasm', import.meta.url).href);
+      // Never `window.__hfLottie`: HyperFrames' Lottie adapter would seek the player at natural speed over our fit.
+      const player = new DotLottie({
+        canvas: state.canvas,
+        src: new URL(state.animation, import.meta.url).href,
+        autoplay: false,
+        loop: false,
+        useFrameInterpolation: true,
+        layout: { fit: 'contain', align: [0.5, 0.5] },
+        renderConfig: { autoResize: false, freezeOnOffscreen: false, devicePixelRatio: 1 },
+      });
+      player.addEventListener('load', () => {
+        const ownFrames = Math.round(player.totalFrames);
+        const ownFps = player.duration > 0 ? player.totalFrames / player.duration : null;
+        // The variables come from the animation row; a file that disagrees would be played at the wrong speed.
+        if (state.frames !== null && Math.abs(player.totalFrames - state.frames) > 0.001) {
+          fail('animation_frames ' + state.frames + ' but the player reports ' + player.totalFrames + ' frames (op − ip of the file)');
+          return;
+        }
+        if (state.fps !== null && ownFps !== null && Math.abs(ownFps - state.fps) > 0.001) {
+          fail('animation_fps ' + state.fps + ' but the player reports ' + ownFps + ' frames per second (fr of the file)');
+          return;
+        }
+        const plan = lottieFit({
+          animationFrames: state.frames ?? ownFrames,
+          animationFps: state.fps ?? ownFps,
+          sceneFrames: sceneFramesFor(state.duration, state.sceneFps),
+          fps: state.sceneFps,
+          loopable: state.loopable,
+        });
+        if (!plan) {
+          fail('the animation has no usable length (animation_frames ' + state.frames + ', animation_fps ' + state.fps + ', player ' + ownFrames + ' frames)');
+          return;
+        }
+        const last = Math.max(0, Math.min(plan.animationFrames, ownFrames) - 1);
+        state.plan = plan;
+        state.renderAt = (t) => player.setFrame(Math.min(lottieFrameAt(plan, t), last));
+        state.renderAt(state.pendingTime);
+        state.resolve();
+      });
+      player.addEventListener('loadError', (event) => {
+        fail('load failed: ' + (event && event.error ? event.error.message || event.error : 'unknown'));
+      });
+    } catch (error) {
+      fail('setup failed: ' + (error && error.message ? error.message : error));
+    }
+  </script>
+</body>
+</html>
