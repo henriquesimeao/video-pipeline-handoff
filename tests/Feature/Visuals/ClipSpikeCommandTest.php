@@ -37,12 +37,24 @@ function clipSpike(Character $character, array $options = []): array
     return ['prompt' => 'Medium close-up. He points at the counterweight.', '--character' => $character->getKey(), ...$options];
 }
 
+/**
+ * The only run folder of the spike: `<Ymd-His>-<8 random characters>` (frozen time 2026-12-06 12:30:15 UTC = 09:30:15 São Paulo).
+ */
+function clipDirectory(): string
+{
+    $directories = Storage::disk('local')->directories('spikes/clips');
+
+    expect($directories)->toHaveCount(1)
+        ->and($directories[0])->toMatch('#^spikes/clips/20261206-093015-[0-9a-z]{8}$#');
+
+    return $directories[0];
+}
+
 it('shows the plan and estimate, generates after confirmation and saves the clip, request and response', function (): void {
     OmniFakes::prices();
     $character = clipCharacter();
     $video = OmniFakes::mp4(6000);
     OmniFakes::fakeInteraction(Http::response(OmniFakes::inline($video, OmniFakes::usage())));
-    $directory = 'spikes/clips/20261206-093015';
 
     $this->artisan('pipeline:clip-spike', clipSpike($character))
         ->expectsOutput('Modelo gemini-omni-1.2-flash, 8 s, 720p, 16:9, entrega inline (store false).')
@@ -58,12 +70,13 @@ it('shows the plan and estimate, generates after confirmation and saves the clip
         ->expectsOutput('Custo real (calculado, não registrado): US$ 0.5626 (vídeo 46336 tokens = US$ 0.5560; raciocínio + texto 300 tokens = US$ 0.0027; entrada 2600 tokens = US$ 0.0039).')
         ->expectsOutputToContain('Clipe: video/mp4, 5,9 KB, gerado em')
         ->expectsOutput('Interação: v1_interaction-1.')
-        ->expectsOutputToContain("{$directory}/clip.mp4")
+        ->expectsOutputToContain('/clip.mp4')
         ->expectsOutputToContain('Para copiar para o host: docker compose cp app:')
         ->doesntExpectOutputToContain(CLIP_SPIKE_KEY)
         ->assertSuccessful();
 
     $disk = Storage::disk('local');
+    $directory = clipDirectory();
     $sheet = $character->approvedImage(CharacterImageRole::Sheet);
     $set = $character->approvedImage(CharacterImageRole::Set);
     $sheetBytes = (string) $disk->get((string) $sheet?->path);
@@ -143,7 +156,7 @@ it('with --delivery=uri polls the file and downloads the clip', function (): voi
         ->expectsOutputToContain('(1 leituras do arquivo)')
         ->assertSuccessful();
 
-    Storage::disk('local')->assertExists('spikes/clips/20261206-093015/clip.mp4');
+    Storage::disk('local')->assertExists(clipDirectory().'/clip.mp4');
 });
 
 it('sends nothing and writes nothing when the confirmation is declined', function (): void {
@@ -237,8 +250,10 @@ it('reports a refusal with its tokens, keeps the request and saves no clip', fun
         ->assertFailed();
 
     $disk = Storage::disk('local');
-    $disk->assertExists('spikes/clips/20261206-093015/request.json');
-    $disk->assertMissing('spikes/clips/20261206-093015/clip.mp4');
+    $directory = clipDirectory();
+    $disk->assertExists("{$directory}/request.json");
+    $disk->assertExists("{$directory}/response.json");
+    $disk->assertMissing("{$directory}/clip.mp4");
     expect(CostLedger::query()->count())->toBe(0);
 });
 
@@ -263,4 +278,109 @@ it('names the file when the uri delivery times out', function (): void {
         ->expectsOutputToContain('Falha ao gerar o clipe: Gemini (file_timeout): the file slow1 was not ACTIVE after 10 s')
         ->expectsOutput('O clipe foi gerado: o arquivo files/slow1 pode ficar disponível depois.')
         ->assertFailed();
+});
+
+it('prints the probable cost and writes response.json when an answer was paid but unusable', function (): void {
+    OmniFakes::prices();
+    $answer = OmniFakes::inline(usage: OmniFakes::usage());
+    $answer['steps'][2]['content'][0]['data'] = '%%%';
+    OmniFakes::fakeInteraction(Http::response($answer));
+
+    $this->artisan('pipeline:clip-spike', clipSpike(clipCharacter(), ['--force' => true]))
+        ->expectsOutputToContain('Falha ao gerar o clipe: Gemini (invalid_response): the video data is not valid base64.')
+        ->expectsOutput('Tokens: entrada 2600, vídeo 46336, texto + raciocínio 300 (raciocínio 300).')
+        ->expectsOutput('Custo provável (cobrado, sem clipe utilizável): US$ 0.5626 (vídeo 46336 tokens = US$ 0.5560; raciocínio + texto 300 tokens = US$ 0.0027; entrada 2600 tokens = US$ 0.0039).')
+        ->expectsOutputToContain('Resposta (sem mídia) gravada em:')
+        ->assertFailed();
+
+    $directory = clipDirectory();
+    $response = (string) Storage::disk('local')->get("{$directory}/response.json");
+    Storage::disk('local')->assertMissing("{$directory}/clip.mp4");
+    expect($response)->toContain('v1_interaction-1', 'total_input_tokens', '[3 base64 characters omitted]')
+        ->and($response)->not->toContain('%%%')
+        ->and(CostLedger::query()->count())->toBe(0);
+});
+
+it('estimates the probable cost when the unusable answer had no usage', function (): void {
+    OmniFakes::prices();
+    $answer = OmniFakes::inline();
+    $answer['steps'][2]['content'][0]['data'] = '%%%';
+    OmniFakes::fakeInteraction(Http::response($answer));
+
+    $this->artisan('pipeline:clip-spike', clipSpike(clipCharacter(), ['--force' => true]))
+        ->expectsOutput('Campos de usage: — (resposta sem usage).')
+        ->expectsOutput('Tokens: entrada 2340, vídeo 46336, texto + raciocínio 0 (raciocínio 0), estimado.')
+        ->expectsOutput('Custo provável (cobrado, sem clipe utilizável): US$ 0.5595 (vídeo 46336 tokens = US$ 0.5560; entrada 2340 tokens = US$ 0.0035).')
+        ->assertFailed();
+
+    Storage::disk('local')->assertExists(clipDirectory().'/response.json');
+});
+
+it('names the file and a curl line when the download fails after the retries', function (): void {
+    OmniFakes::prices();
+    Http::fake(function (Request $request): mixed {
+        return match (true) {
+            $request->url() === OmniFakes::INTERACTIONS => Http::response(OmniFakes::uri('abc123', null, OmniFakes::usage())),
+            $request->url() === OmniFakes::BASE.'/v1beta/files/abc123' => Http::response(['state' => 'ACTIVE']),
+            default => Http::response([], 503),
+        };
+    });
+
+    $this->artisan('pipeline:clip-spike', clipSpike(clipCharacter(), ['--delivery' => 'uri', '--force' => true]))
+        ->expectsOutputToContain('Falha ao gerar o clipe: Gemini HTTP 503')
+        ->expectsOutput('Custo provável (cobrado, sem clipe utilizável): US$ 0.5626 (vídeo 46336 tokens = US$ 0.5560; raciocínio + texto 300 tokens = US$ 0.0027; entrada 2600 tokens = US$ 0.0039).')
+        ->expectsOutput('O clipe foi gerado, mas não foi baixado: arquivo files/abc123.')
+        ->expectsOutput('Para baixar depois: curl -H "x-goog-api-key: $GEMINI_API_KEY" -o clip.mp4 "https://generativelanguage.googleapis.com/v1beta/files/abc123:download?alt=media"')
+        ->doesntExpectOutputToContain(CLIP_SPIKE_KEY)
+        ->assertFailed();
+
+    Storage::disk('local')->assertExists(clipDirectory().'/response.json');
+    Http::assertSentCount(2 + 4);
+});
+
+it('prints the estimate as possibly billed when the request timed out', function (): void {
+    OmniFakes::prices();
+    Http::fake([OmniFakes::INTERACTIONS => Http::failedConnection('cURL error 28: Operation timed out')]);
+
+    $this->artisan('pipeline:clip-spike', clipSpike(clipCharacter(), ['--force' => true]))
+        ->expectsOutputToContain('Falha ao gerar o clipe: Gemini (request_timeout): no answer within 600 s')
+        ->expectsOutput('Custo estimado (pode ter sido cobrado): US$ 0.5595 (vídeo 46336 tokens = US$ 0.5560; entrada 2340 tokens = US$ 0.0035).')
+        ->assertFailed();
+
+    Storage::disk('local')->assertMissing(clipDirectory().'/response.json');
+});
+
+it('explains a still-running interaction and prints the probable cost', function (): void {
+    OmniFakes::prices();
+    OmniFakes::fakeInteraction(Http::response(['id' => 'v1_running', 'status' => 'in_progress']));
+
+    $this->artisan('pipeline:clip-spike', clipSpike(clipCharacter(), ['--force' => true]))
+        ->expectsOutputToContain('a interação respondeu «in_progress» sem vídeo (id v1_running)')
+        ->expectsOutputToContain('Custo provável (cobrado, sem clipe utilizável): US$ 0.5595')
+        ->assertFailed();
+
+    expect((string) Storage::disk('local')->get(clipDirectory().'/response.json'))->toContain('in_progress');
+});
+
+it('warns when the downloaded bytes are not an MP4', function (): void {
+    OmniFakes::fakeInteraction(Http::response(OmniFakes::inline('this is certainly not an iso media file')));
+
+    $this->artisan('pipeline:clip-spike', clipSpike(clipCharacter(), ['--force' => true]))
+        ->expectsOutput('Os bytes não parecem um MP4 (sem a caixa ftyp): confira o arquivo.')
+        ->assertSuccessful();
+});
+
+it('keeps two runs in the same second in separate folders', function (): void {
+    $character = clipCharacter();
+    OmniFakes::fakeInteraction(Http::response(OmniFakes::inline()));
+
+    $this->artisan('pipeline:clip-spike', clipSpike($character, ['--force' => true]))->assertSuccessful();
+    $this->artisan('pipeline:clip-spike', clipSpike($character, ['--force' => true]))->assertSuccessful();
+
+    $directories = Storage::disk('local')->directories('spikes/clips');
+    expect($directories)->toHaveCount(2)
+        ->and($directories[0])->not->toBe($directories[1]);
+    foreach ($directories as $directory) {
+        Storage::disk('local')->assertExists("{$directory}/clip.mp4");
+    }
 });

@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace App\Domain\Visuals\Gemini;
 
+use App\Domain\Visuals\Gemini\Video\ContentLengthGuard;
 use App\Domain\Visuals\Gemini\Video\GeminiVideoBlocked;
 use App\Domain\Visuals\Gemini\Video\GeminiVideoTimedOut;
 use App\Domain\Visuals\Gemini\Video\GeneratedVideo;
 use App\Domain\Visuals\Gemini\Video\ReferenceImage;
+use App\Domain\Visuals\Gemini\Video\VideoFailureContext;
 use App\Domain\Visuals\Gemini\Video\VideoUsage;
 use Carbon\CarbonImmutable;
 use Illuminate\Http\Client\ConnectionException;
@@ -28,15 +30,29 @@ use Illuminate\Support\Sleep;
  * - `inline` (default): the video comes base64 in the answer; `store: false` (nothing kept on Google's side);
  * - `uri`: `response_format.delivery = "uri"` for clips above ~4 MB. The docs say service-hosted URI delivery needs
  *   `store: true`, so this mode sends it. The client polls `GET /v1beta/files/{id}` every
- *   `pipeline.character.omni_poll_seconds` until `ACTIVE` (at most `omni_timeout_seconds`, then
- *   {@see GeminiVideoTimedOut}), then downloads `GET /v1beta/files/{id}:download?alt=media`. Only the file id is
- *   taken from the answer's URI: the key is sent to the configured base URL only, never to a host named in a
- *   response.
+ *   `pipeline.character.omni_poll_seconds` until `ACTIVE`, then downloads the file. Polling and download share ONE
+ *   deadline of `omni_timeout_seconds` (then {@see GeminiVideoTimedOut}); the download retries up to
+ *   {@see DOWNLOAD_RETRIES} times on 429, 5xx and connection errors, waiting the poll interval or the `Retry-After`
+ *   the API asked for, whichever is longer. The download goes to the answer's URI only when it is `https` on the
+ *   configured Gemini host and a `:download` URL without credentials; otherwise only the file id is taken from it
+ *   and `GET /v1beta/files/{id}:download?alt=media` is used. The key is sent to the configured host only, never to
+ *   a host named in a response.
+ * - Both modes are synchronous: an interaction that answers `in_progress`/`queued` without a video is an error (the
+ *   spike does not poll interactions: `store` is false for inline delivery).
  *
  * The answer is parsed defensively: the REST shape `steps[model_output].content[{type: video, data|uri,
  * mime_type}]` and the SDK convenience `output_video`. No video but some text → {@see GeminiVideoBlocked}; a 2xx
  * that cannot be used → {@see GeminiInvalidResponse} (not retried: a new call pays for a new clip). `usage` is
  * parsed into a {@see VideoUsage} (the estimate when absent) and its shape is logged.
+ *
+ * Any failure after a 2xx answer (refusal, unusable answer, failed download, timeout waiting for the file) carries a
+ * {@see VideoFailureContext} (the parsed usage, the file id and the answer without media): Google generated and
+ * billed the clip even though there is none to use.
+ *
+ * Sizes: a `Content-Length` above the cap aborts the transfer before the body is read ({@see ContentLengthGuard});
+ * the download streams to a temporary file and checks its real size. Caps: `omni_max_response_bytes` (the
+ * interaction answer) and `omni_max_video_bytes` (the clip), defaulting to {@see MAX_RESPONSE_BYTES} and
+ * {@see MAX_VIDEO_BYTES}.
  *
  * The key lives only in a private property: never a method argument, never in a message or log; connection errors
  * are rethrown without the original exception. The generation call's HTTP timeout is `omni_timeout_seconds`;
@@ -74,6 +90,12 @@ final class GeminiVideoClient
     /** Largest interaction answer accepted (an inline video of {@see MAX_VIDEO_BYTES} in base64, plus the rest). */
     public const int MAX_RESPONSE_BYTES = 72 * 1024 * 1024;
 
+    /** Retries of the file download after the first attempt (429, 5xx, connection errors). */
+    public const int DOWNLOAD_RETRIES = 3;
+
+    /** Interaction statuses that mean "still generating": the spike only handles synchronous answers. */
+    private const array IN_FLIGHT_STATUSES = ['in_progress', 'queued', 'running', 'pending'];
+
     private const string FILE_ID_PATTERN = '/(?:^|\/)files\/([A-Za-z0-9][A-Za-z0-9_-]{0,127})(?=$|[:\/?#])/';
 
     private readonly ?string $apiKey;
@@ -88,6 +110,10 @@ final class GeminiVideoClient
 
     public readonly int $pollSeconds;
 
+    public readonly int $maxVideoBytes;
+
+    public readonly int $maxResponseBytes;
+
     public function __construct(private readonly HttpFactory $http)
     {
         $key = config('services.gemini.key');
@@ -96,6 +122,8 @@ final class GeminiVideoClient
         $model = config('pipeline.character.omni_model');
         $timeout = config('pipeline.character.omni_timeout_seconds');
         $poll = config('pipeline.character.omni_poll_seconds');
+        $maxVideo = config('pipeline.character.omni_max_video_bytes');
+        $maxResponse = config('pipeline.character.omni_max_response_bytes');
 
         $this->apiKey = is_string($key) && trim($key) !== '' ? trim($key) : null;
         $this->baseUrl = is_string($baseUrl) && $baseUrl !== '' ? rtrim($baseUrl, '/') : 'https://generativelanguage.googleapis.com';
@@ -103,6 +131,8 @@ final class GeminiVideoClient
         $this->model = is_string($model) && trim($model) !== '' ? trim($model) : self::DEFAULT_MODEL;
         $this->timeoutSeconds = is_int($timeout) && $timeout > 0 ? $timeout : 600;
         $this->pollSeconds = is_int($poll) && $poll > 0 ? $poll : 5;
+        $this->maxVideoBytes = is_int($maxVideo) && $maxVideo > 0 ? $maxVideo : self::MAX_VIDEO_BYTES;
+        $this->maxResponseBytes = is_int($maxResponse) && $maxResponse > 0 ? $maxResponse : self::MAX_RESPONSE_BYTES;
     }
 
     public function hasApiKey(): bool
@@ -148,13 +178,13 @@ final class GeminiVideoClient
         unset($body);
 
         $length = strlen($response->body());
-        if ($length > self::MAX_RESPONSE_BYTES) {
-            throw GeminiInvalidResponse::because(sprintf('the response has %d bytes; the maximum is %d.', $length, self::MAX_RESPONSE_BYTES))->withoutRetry();
+        if ($length > $this->maxResponseBytes) {
+            throw self::unusableAfterAnswer(sprintf('the response has %d bytes; the maximum is %d.', $length, $this->maxResponseBytes));
         }
 
         $data = $response->json();
         if (! is_array($data) || array_is_list($data)) {
-            throw GeminiInvalidResponse::because('the response is not a JSON object.')->withoutRetry();
+            throw self::unusableAfterAnswer('the response is not a JSON object.');
         }
 
         return $this->video($data, $summary, $durationSeconds, $resolution, count($references), $delivery);
@@ -284,9 +314,17 @@ final class GeminiVideoClient
      */
     private function post(array $body): Response
     {
+        $guard = new ContentLengthGuard($this->maxResponseBytes);
+
         try {
-            $response = $this->request()->acceptJson()->asJson()->timeout($this->timeoutSeconds)->post('/v1beta/interactions', $body);
+            $response = $this->request()->acceptJson()->asJson()->timeout($this->timeoutSeconds)
+                ->withOptions(['on_headers' => $guard])
+                ->post('/v1beta/interactions', $body);
         } catch (ConnectionException $exception) {
+            if ($guard->tripped() !== null) {
+                throw self::unusableAfterAnswer(self::tooLargeMessage($guard->tripped(), $this->maxResponseBytes, 'the response'));
+            }
+
             // The original message is never kept: it may carry request details.
             if (self::isTimeout($exception)) {
                 throw GeminiVideoTimedOut::request($this->timeoutSeconds);
@@ -295,11 +333,35 @@ final class GeminiVideoClient
             throw GeminiServerError::withoutStatus('connection_failed', 'could not reach the API.');
         }
 
+        if ($response->successful() && $guard->check($response) !== null) {
+            throw self::unusableAfterAnswer(self::tooLargeMessage($guard->tripped(), $this->maxResponseBytes, 'the response'));
+        }
+
         if (! $response->successful()) {
             throw GeminiException::fromResponse($response, $this->redact(...));
         }
 
         return $response;
+    }
+
+    /**
+     * Text of the refusal of a body by its announced size (`Content-Length`).
+     */
+    private static function tooLargeMessage(?int $announced, int $max, string $what): string
+    {
+        return sprintf('%s announces %d bytes (Content-Length); the maximum is %d.', $what, $announced ?? 0, $max);
+    }
+
+    /**
+     * A 2xx answer that cannot be used (not retried: a new call pays for a new clip); carries an empty context
+     * because the answer was not read. Failures after the answer was parsed get theirs in {@see video()}.
+     */
+    private static function unusableAfterAnswer(string $reason): GeminiInvalidResponse
+    {
+        $exception = GeminiInvalidResponse::because($reason)->withoutRetry();
+        VideoFailureContext::attach($exception, null, null, []);
+
+        return $exception;
     }
 
     /**
@@ -363,6 +425,7 @@ final class GeminiVideoClient
 
         $shape = array_values(array_unique($shape));
         $interactionId = is_string($data['id'] ?? null) && $data['id'] !== '' ? $data['id'] : null;
+        $answer = $this->withoutMedia($data);
 
         Log::info('Gemini Omni answered.', [
             'interaction_id' => $interactionId,
@@ -370,50 +433,67 @@ final class GeminiVideoClient
             'usage_shape' => $usage?->rawShape,
         ]);
 
-        if ($videos === []) {
-            if ($texts !== []) {
-                throw GeminiVideoBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))), $usage);
+        $fileId = null;
+
+        try {
+            if ($videos === []) {
+                if ($texts !== []) {
+                    throw GeminiVideoBlocked::withRefusal($this->redact(implode(' ', array_unique($texts))), $usage);
+                }
+
+                if ($status !== null && in_array(strtolower($status), self::IN_FLIGHT_STATUSES, true)) {
+                    throw GeminiInvalidResponse::because(sprintf(
+                        'a interação respondeu «%s» sem vídeo (id %s): o spike só aceita a resposta síncrona, sem geração em segundo plano nem leitura posterior da interação. O clipe pode ter sido cobrado.',
+                        $status,
+                        $interactionId ?? '—',
+                    ))->withoutRetry();
+                }
+
+                throw GeminiInvalidResponse::because($status !== null && $status !== 'completed'
+                    ? "the interaction status is «{$status}» and it has no video."
+                    : 'the response has no video and no text.')->withoutRetry();
             }
 
-            throw GeminiInvalidResponse::because($status !== null && $status !== 'completed'
-                ? "the interaction status is «{$status}» and it has no video."
-                : 'the response has no video and no text.')->withoutRetry();
-        }
+            $video = $videos[0];
+            $billed = $usage ?? VideoUsage::estimate($durationSeconds, $resolution, $references);
+            $polls = 0;
+            $fileUri = null;
 
-        $video = $videos[0];
-        $usage ??= VideoUsage::estimate($durationSeconds, $resolution, $references);
-        $polls = 0;
-        $fileUri = null;
-
-        if ($video['data'] !== null) {
-            $bytes = base64_decode($video['data'], true);
-            if ($bytes === false || $bytes === '') {
-                throw GeminiInvalidResponse::because('the video data is not valid base64.')->withoutRetry();
+            if ($video['data'] !== null) {
+                $bytes = base64_decode($video['data'], true);
+                if ($bytes === false || $bytes === '') {
+                    throw GeminiInvalidResponse::because('the video data is not valid base64.')->withoutRetry();
+                }
+            } else {
+                $fileUri = (string) $video['uri'];
+                $fileId = self::fileId($fileUri)
+                    ?? throw GeminiInvalidResponse::because('the video URI does not name a Gemini file.')->withoutRetry();
+                $deadline = CarbonImmutable::now()->addSeconds($this->timeoutSeconds);
+                $polls = $this->waitUntilActive($fileId, $deadline);
+                $bytes = $this->download($fileId, $fileUri, $deadline);
             }
-        } else {
-            $fileUri = (string) $video['uri'];
-            $fileId = self::fileId($fileUri)
-                ?? throw GeminiInvalidResponse::because('the video URI does not name a Gemini file.')->withoutRetry();
-            $polls = $this->waitUntilActive($fileId);
-            $bytes = $this->download($fileId);
-        }
 
-        if (strlen($bytes) > self::MAX_VIDEO_BYTES) {
-            throw GeminiInvalidResponse::because(sprintf('the video has %d bytes; the maximum is %d.', strlen($bytes), self::MAX_VIDEO_BYTES))->withoutRetry();
-        }
+            if (strlen($bytes) > $this->maxVideoBytes) {
+                throw GeminiInvalidResponse::because(sprintf('the video has %d bytes; the maximum is %d.', strlen($bytes), $this->maxVideoBytes))->withoutRetry();
+            }
 
-        return new GeneratedVideo(
-            bytes: $bytes,
-            mimeType: $video['mime'] ?? GeneratedVideo::MIME_MP4,
-            usage: $usage,
-            interactionId: $interactionId,
-            delivery: $delivery,
-            fileUri: $fileUri,
-            responseShape: $shape,
-            request: $request,
-            response: $this->withoutMedia($data),
-            filePolls: $polls,
-        );
+            return new GeneratedVideo(
+                bytes: $bytes,
+                mimeType: $video['mime'] ?? GeneratedVideo::MIME_MP4,
+                usage: $billed,
+                interactionId: $interactionId,
+                delivery: $delivery,
+                fileUri: $fileUri,
+                responseShape: $shape,
+                request: $request,
+                response: $answer,
+                filePolls: $polls,
+            );
+        } catch (GeminiException $exception) {
+            VideoFailureContext::attach($exception, $usage, $fileId, $answer);
+
+            throw $exception;
+        }
     }
 
     /**
@@ -448,14 +528,14 @@ final class GeminiVideoClient
     }
 
     /**
-     * Polls the file until `ACTIVE`; returns the number of reads. Retryable errors (429, 5xx, connection) keep
-     * polling until the limit; other errors are thrown; `FAILED` → {@see GeminiInvalidResponse}.
+     * Polls the file until `ACTIVE` or until the shared `$deadline`; returns the number of reads. Retryable errors
+     * (429, 5xx, connection) keep polling until the deadline; other errors are thrown; `FAILED` →
+     * {@see GeminiInvalidResponse}.
      *
      * @throws GeminiException
      */
-    private function waitUntilActive(string $fileId): int
+    private function waitUntilActive(string $fileId, CarbonImmutable $deadline): int
     {
-        $deadline = CarbonImmutable::now()->addSeconds($this->timeoutSeconds);
         $polls = 0;
         $state = 'unknown';
 
@@ -498,26 +578,131 @@ final class GeminiVideoClient
     }
 
     /**
+     * The URL the clip of a `delivery: uri` answer is downloaded from: the answer's own URI when it is `https` on the
+     * configured Gemini host, has no credentials or fragment, names this file's `:download` and asks for
+     * `alt=media` (Google serves it under `/download/v1beta/files/<id>:download`); otherwise only the file id is
+     * used: `<base URL>/v1beta/files/<id>:download?alt=media`. The key is sent to this URL, so the host test is
+     * strict: a URI naming any other host never receives it.
+     */
+    public function downloadUrl(string $fileId, ?string $uri = null): string
+    {
+        if ($uri !== null && $this->isTrustedDownloadUri($uri, $fileId)) {
+            return $uri;
+        }
+
+        return "{$this->baseUrl}/v1beta/files/{$fileId}:download?alt=media";
+    }
+
+    private function isTrustedDownloadUri(string $uri, string $fileId): bool
+    {
+        $parts = parse_url($uri);
+        $base = parse_url($this->baseUrl);
+
+        if (! is_array($parts) || ! is_array($base) || ! isset($base['host'])) {
+            return false;
+        }
+
+        parse_str($parts['query'] ?? '', $query);
+
+        return ($base['scheme'] ?? '') === 'https'
+            && ($parts['scheme'] ?? '') === 'https'
+            && strtolower($parts['host'] ?? '') === strtolower($base['host'])
+            && ($parts['port'] ?? null) === ($base['port'] ?? null)
+            && ! isset($parts['user'])
+            && ! isset($parts['pass'])
+            && ! isset($parts['fragment'])
+            && preg_match('#^(?:/download)?/v1(?:beta\d*)?/files/'.preg_quote($fileId, '#').':download$#', $parts['path'] ?? '') === 1
+            && ($query['alt'] ?? null) === 'media';
+    }
+
+    /**
+     * Downloads the clip, within the shared `$deadline`: up to {@see DOWNLOAD_RETRIES} retries on retryable errors
+     * (429, 5xx, connection), waiting the poll interval or the `Retry-After` of the error, whichever is longer.
+     *
      * @throws GeminiException
      */
-    private function download(string $fileId): string
+    private function download(string $fileId, ?string $uri, CarbonImmutable $deadline): string
     {
+        $url = $this->downloadUrl($fileId, $uri);
+        $retries = 0;
+        $last = null;
+
+        while (true) {
+            $remaining = (int) ceil(CarbonImmutable::now()->diffInSeconds($deadline, false));
+
+            if ($remaining <= 0) {
+                throw $last ?? GeminiVideoTimedOut::file($fileId, $this->timeoutSeconds, 'ACTIVE, download not started');
+            }
+
+            try {
+                return $this->downloadOnce($fileId, $url, $remaining);
+            } catch (GeminiException $exception) {
+                if (! $exception->isRetryable() || $retries >= self::DOWNLOAD_RETRIES) {
+                    throw $exception;
+                }
+
+                $retries++;
+                $last = $exception;
+                Sleep::for(min(max($this->pollSeconds, $exception->retryAfterSeconds ?? 0), $remaining))->seconds();
+            }
+        }
+    }
+
+    /**
+     * One download attempt, streamed to a temporary file (removed afterwards) so the size is checked on disk.
+     *
+     * @throws GeminiException
+     */
+    private function downloadOnce(string $fileId, string $url, int $timeoutSeconds): string
+    {
+        $path = tempnam(sys_get_temp_dir(), 'omni-clip-');
+        if ($path === false) {
+            throw GeminiInvalidResponse::because('could not create a temporary file for the download.')->withoutRetry();
+        }
+
+        $guard = new ContentLengthGuard($this->maxVideoBytes);
+
         try {
-            $response = $this->request()->accept('*/*')->timeout($this->timeoutSeconds)->get("/v1beta/files/{$fileId}:download", ['alt' => 'media']);
-        } catch (ConnectionException) {
-            throw GeminiServerError::withoutStatus('connection_failed', "could not download the video file {$fileId}.");
-        }
+            try {
+                $response = $this->request()->accept('*/*')->timeout($timeoutSeconds)->sink($path)
+                    ->withOptions(['on_headers' => $guard])
+                    ->get($url);
+            } catch (ConnectionException) {
+                if ($guard->tripped() !== null) {
+                    throw GeminiInvalidResponse::because(self::tooLargeMessage($guard->tripped(), $this->maxVideoBytes, "the video file {$fileId}"))->withoutRetry();
+                }
 
-        if (! $response->successful()) {
-            throw GeminiException::fromResponse($response, $this->redact(...));
-        }
+                throw GeminiServerError::withoutStatus('connection_failed', "could not download the video file {$fileId}.");
+            }
 
-        $bytes = $response->body();
-        if ($bytes === '') {
-            throw GeminiInvalidResponse::because("the video file {$fileId} is empty.")->withoutRetry();
-        }
+            if (! $response->successful()) {
+                throw GeminiException::fromResponse($response, $this->redact(...));
+            }
 
-        return $bytes;
+            if ($guard->check($response) !== null) {
+                throw GeminiInvalidResponse::because(self::tooLargeMessage($guard->tripped(), $this->maxVideoBytes, "the video file {$fileId}"))->withoutRetry();
+            }
+
+            clearstatcache(true, $path);
+            $size = filesize($path);
+
+            if ($size === false || $size === 0) {
+                throw GeminiInvalidResponse::because("the video file {$fileId} is empty.")->withoutRetry();
+            }
+
+            if ($size > $this->maxVideoBytes) {
+                throw GeminiInvalidResponse::because(sprintf('the video file %s has %d bytes; the maximum is %d.', $fileId, $size, $this->maxVideoBytes))->withoutRetry();
+            }
+
+            $bytes = file_get_contents($path);
+            if ($bytes === false || $bytes === '') {
+                throw GeminiInvalidResponse::because("the video file {$fileId} could not be read after the download.")->withoutRetry();
+            }
+
+            return $bytes;
+        } finally {
+            @unlink($path);
+        }
     }
 
     /**

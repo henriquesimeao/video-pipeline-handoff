@@ -10,6 +10,7 @@ use App\Domain\Visuals\Gemini\Video\GeminiVideoBlocked;
 use App\Domain\Visuals\Gemini\Video\GeminiVideoTimedOut;
 use App\Domain\Visuals\Gemini\Video\ReferenceImage;
 use App\Domain\Visuals\Gemini\Video\VideoCost;
+use App\Domain\Visuals\Gemini\Video\VideoFailureContext;
 use App\Domain\Visuals\Gemini\Video\VideoUsage;
 use App\Enums\CharacterImageRole;
 use App\Enums\CharacterKind;
@@ -30,11 +31,14 @@ use Throwable;
  * Loads the approved images of the character for the roles of `--refs` (in that order), appends the character's
  * `prompt_suffix` to the prompt, shows the parameters and the estimate by tokens (prices `google` /
  * `<model>-output-video`, `-output-text`, `-input`), asks for confirmation unless `--force`, calls the API and saves
- * under `spikes/clips/<YYYYmmdd-His>/` on disk `local` (display timezone): `clip.mp4`, `request.json` (written
+ * under `spikes/clips/<YYYYmmdd-His>-<8 random characters>/` on disk `local` (display timezone; the suffix keeps two
+ * runs in the same second apart): `clip.mp4`, `request.json` (written
  * before the call, image bytes replaced by their size and sha256) and `response.json` (video bytes replaced by
- * their length). Prints the response fields, the `usage` fields, the tokens, the cost (real when the response had
- * `usage`, else the estimate, labelled so), the elapsed seconds and a `docker compose cp` line. Writes no
- * `cost_ledger` row.
+ * their length; also written for every failure after Google answered with a 2xx). Prints the response fields, the
+ * `usage` fields, the tokens, the cost (real when the response had
+ * `usage`, else the estimate, labelled so), the elapsed seconds and a `docker compose cp` line. A failure after a
+ * 2xx answer prints the probable cost («cobrado, sem clipe utilizável»); a download that failed names the file and a
+ * `curl` line to fetch it later. Writes no `cost_ledger` row.
  */
 final class ClipSpikeCommand extends Command
 {
@@ -127,7 +131,7 @@ final class ClipSpikeCommand extends Command
         }
 
         $disk = Storage::disk(self::DISK);
-        $directory = 'spikes/clips/'.CarbonImmutable::now($this->displayTimezone())->format('Ymd-His');
+        $directory = 'spikes/clips/'.CarbonImmutable::now($this->displayTimezone())->format('Ymd-His').'-'.strtolower(substr((string) Str::ulid(), -8));
 
         if (! $disk->put("{$directory}/request.json", $this->json($request))) {
             $this->error("Não foi possível gravar {$directory}/request.json; nada foi enviado à Gemini.");
@@ -142,17 +146,7 @@ final class ClipSpikeCommand extends Command
         } catch (GeminiException $exception) {
             $this->error('Falha ao gerar o clipe: '.$exception->getMessage());
             $this->info(sprintf('Tempo até a falha: %s s.', $this->seconds($started)));
-
-            if ($exception instanceof GeminiVideoBlocked && $exception->videoUsage !== null) {
-                $this->showUsage($exception->videoUsage);
-                $billed = $exception->videoUsage->hasOutputTokens();
-                $this->showCost($billed ? 'Custo real (calculado, não registrado)' : 'Custo (não cobrado)', $cost, $model, $exception->videoUsage);
-            }
-
-            if ($exception instanceof GeminiVideoTimedOut && $exception->fileId !== null) {
-                $this->warn("O clipe foi gerado: o arquivo files/{$exception->fileId} pode ficar disponível depois.");
-            }
-
+            $this->reportFailure($exception, $client, $cost, $model, $options, count($references), $disk, $directory);
             $this->info('Pedido gravado em: '.$disk->path("{$directory}/request.json"));
 
             return self::FAILURE;
@@ -192,6 +186,59 @@ final class ClipSpikeCommand extends Command
         $this->info('Para copiar para o host: docker compose cp app:'.$disk->path($directory).' ./spikes/');
 
         return self::SUCCESS;
+    }
+
+    /**
+     * What the owner needs after a failure: for a failure after Google answered (a 2xx), the answer without media
+     * in `response.json`, the tokens and the probable cost (the clip was generated and billed even without a usable
+     * file) and, with `delivery: uri`, the file that can still be downloaded; for a request timeout, the estimate
+     * as «pode ter sido cobrado». An error before any answer (HTTP error, connection) prints nothing extra.
+     *
+     * @param  array{prompt: string, roles: list<CharacterImageRole>, duration: int, resolution: string, aspect: string, delivery: string}  $options
+     */
+    private function reportFailure(
+        GeminiException $exception,
+        GeminiVideoClient $client,
+        VideoCost $cost,
+        string $model,
+        array $options,
+        int $references,
+        Filesystem $disk,
+        string $directory,
+    ): void {
+        $context = VideoFailureContext::of($exception);
+
+        if ($context !== null && $context->response !== []) {
+            if ($disk->put("{$directory}/response.json", $this->json($context->response))) {
+                $this->info('Resposta (sem mídia) gravada em: '.$disk->path("{$directory}/response.json"));
+            } else {
+                $this->warn("Não foi possível gravar {$directory}/response.json.");
+            }
+        }
+
+        if ($exception instanceof GeminiVideoBlocked) {
+            if ($exception->videoUsage !== null) {
+                $this->showUsage($exception->videoUsage);
+                $billed = $exception->videoUsage->hasOutputTokens();
+                $this->showCost($billed ? 'Custo real (calculado, não registrado)' : 'Custo (não cobrado)', $cost, $model, $exception->videoUsage);
+            }
+        } elseif ($context !== null) {
+            $usage = $context->usage ?? VideoUsage::estimate($options['duration'], $options['resolution'], $references);
+            $this->showUsage($usage);
+            $this->showCost('Custo provável (cobrado, sem clipe utilizável)', $cost, $model, $usage);
+        } elseif ($exception instanceof GeminiVideoTimedOut && $exception->errorCode === GeminiVideoTimedOut::REQUEST_TIMEOUT) {
+            $this->showCost('Custo estimado (pode ter sido cobrado)', $cost, $model, VideoUsage::estimate($options['duration'], $options['resolution'], $references));
+        }
+
+        $fileId = $context->fileId ?? ($exception instanceof GeminiVideoTimedOut ? $exception->fileId : null);
+
+        if ($fileId !== null) {
+            $this->warn($exception instanceof GeminiVideoTimedOut
+                ? "O clipe foi gerado: o arquivo files/{$fileId} pode ficar disponível depois."
+                : "O clipe foi gerado, mas não foi baixado: arquivo files/{$fileId}.");
+            // Single quotes on purpose: the variable stays literal for the shell, the key is never printed.
+            $this->line('Para baixar depois: curl -H "x-goog-api-key: $GEMINI_API_KEY" -o clip.mp4 "'.$client->downloadUrl($fileId).'"');
+        }
     }
 
     /**
