@@ -37,6 +37,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         libxshmfence1 libgtk-3-0 libxkbcommon0 \
         fonts-liberation fonts-noto-color-emoji fonts-noto-cjk fonts-noto-core \
         fonts-noto-extra fonts-noto-ui-core fonts-freefont-ttf fonts-dejavu-core \
+        fonts-inter \
         fontconfig \
     && rm -rf /var/lib/apt/lists/* && apt-get clean && fc-cache -f
 

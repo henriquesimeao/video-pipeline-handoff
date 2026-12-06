@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { validId } from './args.mjs';
+import { HttpError } from './errors.mjs';
 
 export const STATUS_FILE = 'status.json';
 /** Per-job folder (below the job's service folder) where HyperFrames writes before the MP4 is moved into place. */
@@ -10,8 +11,9 @@ export const INTERRUPTED = 'interrompido: o serviço de render reiniciou durante
 const PERSIST_INTERVAL_MS = 2000;
 
 /**
- * Render jobs: in-memory FIFO with at most `concurrency` running. `id` is idempotent: submitting a known id
- * (in memory or on disk) returns its current status and starts nothing.
+ * Render and assembly jobs: one in-memory FIFO with at most `concurrency` running (both kinds share it: each
+ * job is CPU heavy). `id` is idempotent: submitting a known id (in memory or on disk) returns its current status
+ * and starts nothing; submitting it with the other kind is a 409. Jobs persisted without `kind` are renders.
  *
  * State lives in `<serviceDir>/<id>/` (`renders/.service/<id>/` below MEDIA_ROOT, a folder no request may name):
  * `status.json`, `variables.json` and the `work/` folder of the render.
@@ -156,7 +158,7 @@ export class RenderQueue {
       }
       const job = await this.load(entry.name);
       if (job && (job.status === 'running' || job.status === 'queued')) {
-        await this.persist({ ...job, status: 'failed', error: INTERRUPTED, finished_at: this.now().toISOString() });
+        await this.persist({ ...job, status: 'failed', error: INTERRUPTED, error_code: 'interrupted', finished_at: this.now().toISOString() });
         changed += 1;
       }
     }
@@ -183,10 +185,14 @@ export class RenderQueue {
       known = this.jobs.get(request.id) ?? afterValidation;
     }
     if (known) {
+      if ((known.kind ?? 'render') !== (request.kind ?? 'render')) {
+        throw new HttpError(409, 'id_conflict', `id ${request.id} is already used by a ${known.kind ?? 'render'} job`);
+      }
       return { created: false, status: publicStatus(known) };
     }
     const job = {
       id: request.id,
+      kind: request.kind ?? 'render',
       status: 'queued',
       progress: 0,
       output: request.output,
@@ -214,10 +220,17 @@ export class RenderQueue {
     return { created: true, status: publicStatus(job) };
   }
 
-  async get(id) {
+  /**
+   * @param {string} id
+   * @param {string|null} [kind] when given, a job of another kind answers null (as if unknown)
+   */
+  async get(id, kind = null) {
     const job = this.jobs.get(id) ?? await this.load(id);
+    if (!job || (kind !== null && (job.kind ?? 'render') !== kind)) {
+      return null;
+    }
 
-    return job ? publicStatus(job) : null;
+    return publicStatus(job);
   }
 
   pump() {
@@ -255,9 +268,11 @@ export class RenderQueue {
       const result = await this.run(job.request, hooks);
       changes = { status: 'done', progress: 1, error: null, ...result };
     } catch (error) {
+      const code = typeof error?.code === 'string' && /^[a-z][a-z0-9_]*$/.test(error.code) ? error.code : null;
       changes = {
         status: 'failed',
         error: signal.aborted ? INTERRUPTED : String(error?.message ?? error).slice(0, 1000),
+        error_code: signal.aborted ? 'interrupted' : code,
         ...(Array.isArray(error?.tail) ? { log_tail: error.tail } : {}),
       };
     }
@@ -279,7 +294,7 @@ export class RenderQueue {
    */
   async shutdown() {
     for (const job of this.pending.splice(0)) {
-      await this.finalise(job, { status: 'failed', error: INTERRUPTED, finished_at: this.now().toISOString() });
+      await this.finalise(job, { status: 'failed', error: INTERRUPTED, error_code: 'interrupted', finished_at: this.now().toISOString() });
     }
     for (const entry of this.running.values()) {
       entry.controller.abort();
@@ -289,17 +304,37 @@ export class RenderQueue {
 }
 
 /**
- * The status answered by `GET /renders/{id}` (without the internal request).
+ * The status answered by `GET /renders/{id}` and `GET /assemblies/{id}` (without the internal request).
+ * Jobs persisted before `kind` existed are renders. Assemblies also carry the measured result (`frames`,
+ * `narration_ms`, `padded_ms`, `trimmed_ms`, `music_gain_db`, `loudness`, `video`; null until done) and
+ * `warnings` (empty until done).
  */
 export function publicStatus(job) {
+  const kind = job.kind ?? 'render';
+  const assembly = kind === 'assembly'
+    ? {
+      frames: job.frames ?? null,
+      narration_ms: job.narration_ms ?? null,
+      padded_ms: job.padded_ms ?? null,
+      trimmed_ms: job.trimmed_ms ?? null,
+      music_gain_db: job.music_gain_db ?? null,
+      loudness: job.loudness ?? null,
+      video: job.video ?? null,
+      warnings: job.warnings ?? [],
+    }
+    : {};
+
   return {
     id: job.id,
+    kind,
     status: job.status,
     progress: job.progress ?? null,
     output: job.output ?? null,
     duration_ms: job.duration_ms ?? null,
     size_bytes: job.size_bytes ?? null,
+    ...assembly,
     error: job.error ?? null,
+    error_code: job.error_code ?? null,
     log_tail: job.log_tail ?? [],
     created_at: job.created_at ?? null,
     started_at: job.started_at ?? null,
