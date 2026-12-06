@@ -12,7 +12,8 @@ import { fileURLToPath } from 'node:url';
 
 export const TEMPLATES_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'hyperframes');
 export const SHARED_DIR = '_shared';
-export const TEMPLATE_KEYS = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'];
+/** HyperFrames scene templates. `lottie` exists only in HyperFrames (decision 107; not in REMOTION_TEMPLATES). */
+export const TEMPLATE_KEYS = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip', 'lottie'];
 export const VARIANTS = ['landscape'];
 
 const DURATION_ATTRIBUTE = /\bdata-duration="[^"]*"/g;
@@ -71,7 +72,9 @@ export function durationAttributes(html) {
 }
 
 /**
- * Builds a scene folder from a template.
+ * Builds a scene folder from a template, as the Laravel side does (`HyperFramesTemplates::files()`): every file of
+ * the variant folder (dot files and `_vendor/` left out; e.g. `lottie-fit.js` of the lottie template), `index.html`
+ * with its `data-duration` set to the scene length, `_shared/`, and the media.
  *
  * @param {{key: string, variant?: string, targetDir: string, durationS: number, media?: Record<string, string>}} options
  *   `media` maps a name under `media/` (e.g. `image.jpg`) to the file to copy there
@@ -82,7 +85,15 @@ export async function stageTemplate({ key, variant = 'landscape', targetDir, dur
     throw new Error(`unknown template ${key}/${variant}`);
   }
   await mkdir(targetDir, { recursive: true });
-  const html = await readFile(path.join(TEMPLATES_ROOT, key, variant, 'index.html'), 'utf8');
+  const variantDir = path.join(TEMPLATES_ROOT, key, variant);
+  const html = await readFile(path.join(variantDir, 'index.html'), 'utf8');
+  await cp(variantDir, targetDir, {
+    recursive: true,
+    filter: (source) => {
+      const relative = path.relative(variantDir, source);
+      return relative === '' || !relative.split(path.sep).some((segment) => segment.startsWith('.') || segment === '_vendor');
+    },
+  });
   await writeFile(path.join(targetDir, 'index.html'), setCompositionDuration(html, durationS));
   await cp(path.join(TEMPLATES_ROOT, SHARED_DIR), path.join(targetDir, SHARED_DIR), { recursive: true });
   for (const [name, source] of Object.entries(media)) {

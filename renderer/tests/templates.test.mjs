@@ -19,6 +19,7 @@ const SPECIFIC = {
   labeled_diagram: { image: '', title: '', highlight_label: '' },
   narrator_card: { channel_name: '' },
   character_clip: { clip: '', clip_frames: 0, clip_fps: 0 },
+  lottie: { animation: '', animation_frames: 0, animation_fps: 0, loopable: false, layout: 'full' },
 };
 
 const html = (key) => readFile(path.join(TEMPLATES_ROOT, key, 'landscape', 'index.html'), 'utf8');
@@ -60,7 +61,7 @@ describe('scene templates (static)', () => {
     }
     assert.ok(!/https?:/i.test(source.replace(/<!--[\s\S]*?-->/g, '')), 'no URL');
   });
-  it('has the four scene keys of decisions 76–78 and 89 plus the thumbnail still (decision 99), and only them', async () => {
+  it('has the scene keys of decisions 76–78, 89, 104 and 107 plus the thumbnail still (decision 99), and only them', async () => {
     const folders = (await readdir(TEMPLATES_ROOT, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
     assert.deepEqual(folders, [SHARED_DIR, 'thumbnail', ...TEMPLATE_KEYS].sort());
   });
@@ -83,12 +84,14 @@ describe('scene templates (static)', () => {
       const source = await html(key);
       assert.ok(source.includes(`window.__timelines['${key}'] = tl;`));
       const scripts = [...source.matchAll(/<script src="([^"]+)"/g)].map((match) => match[1]);
-      assert.deepEqual(scripts, ['_vendor/gsap.min.js', '_shared/scene.js']);
+      // lottie loads its network guard first (lottie-guard.js, T22d): it must run before the module that imports dotLottie.
+      const guard = key === 'lottie' ? ['lottie-guard.js'] : [];
+      assert.deepEqual(scripts, [...guard, '_vendor/gsap.min.js', '_shared/scene.js']);
       assert.deepEqual([...source.matchAll(/<link [^>]*href="([^"]+)"/g)].map((match) => match[1]), ['_shared/scene.css']);
       // Static sources: the two scripts and, on <img>, only the transparent 1×1 placeholder (scripts set the media path);
       // character_clip's <video> has the placeholder the service replaces with the fitted clip (lib/clip.mjs).
       const placeholder = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
-      const allowed = ['_vendor/gsap.min.js', '_shared/scene.js', '_shared/scene.css', placeholder, ...(key === 'character_clip' ? [CLIP_PLACEHOLDER] : [])];
+      const allowed = ['_vendor/gsap.min.js', '_shared/scene.js', '_shared/scene.css', placeholder, ...guard, ...(key === 'character_clip' ? [CLIP_PLACEHOLDER] : [])];
       const sources = [...source.matchAll(/\s(?:src|href)="([^"]*)"/g)].map((match) => match[1]);
       assert.ok(sources.every((value) => allowed.includes(value)), sources.join(', '));
       assert.ok(!/https?:/i.test(source.replace(/<!--[\s\S]*?-->/g, '')), 'no URL');
@@ -110,6 +113,7 @@ describe('scene templates (static)', () => {
   it('uses textContent and deterministic motion only (templates and _shared)', async () => {
     const sources = [
       ...await Promise.all([...TEMPLATE_KEYS, 'thumbnail'].map(html)),
+      await readFile(path.join(TEMPLATES_ROOT, 'lottie', 'landscape', 'lottie-fit.js'), 'utf8'),
       await readFile(path.join(TEMPLATES_ROOT, SHARED_DIR, 'scene.js'), 'utf8'),
       await readFile(path.join(TEMPLATES_ROOT, SHARED_DIR, 'scene.css'), 'utf8'),
     ];

@@ -21,9 +21,11 @@ import { renderArgs, snapshotArgs, snapshotFileName } from '../lib/args.mjs';
 import { ClipFitter } from '../lib/clip.mjs';
 import { framesForDuration, installVendor, stageWithVariables } from '../lib/composition.mjs';
 import { loadConfig } from '../lib/config.mjs';
+import { LOTTIE_TEMPLATE } from '../lib/lottie.mjs';
 import { MediaProber } from '../lib/probe.mjs';
 import { runProcess } from '../lib/process.mjs';
 import { stageTemplate } from '../lib/templates.mjs';
+import { writeLottieFixtures } from '../tests/support/lottie-fixtures.mjs';
 import { makeSampleMedia } from '../tests/support/sample-media.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
@@ -44,19 +46,25 @@ const work = await mkdtemp(path.join(tmpdir(), 'preview-'));
 
 try {
   const media = await makeSampleMedia(config.commands.ffmpeg, path.join(work, 'sample'));
+  const lottie = await writeLottieFixtures(path.join(work, 'sample-lottie'));
   let dir = path.join(work, 'scene');
   if (flag('fixture')) {
     await cp(path.join(root, 'fixtures', key), dir, { recursive: true });
     await cp(media.photo, path.join(dir, 'media', 'image.jpg'));
     await cp(media.logo, path.join(dir, 'media', 'logo.png'));
   } else {
-    await stageTemplate({ key, targetDir: dir, durationS, media: { 'image.jpg': key === 'labeled_diagram' ? media.diagram : media.photo, 'logo.png': media.logo, 'clip.mp4': media.clip } });
+    await stageTemplate({
+      key, targetDir: dir, durationS,
+      media: { 'image.jpg': key === 'labeled_diagram' ? media.diagram : media.photo, 'logo.png': media.logo, 'clip.mp4': media.clip, 'animation.json': lottie.json, 'animation.lottie': lottie.lottie },
+    });
   }
   const variables = {
     duration_s: durationS,
     image: 'media/image.jpg',
     logo: 'media/logo.png',
     ...(key === 'character_clip' && !flag('fixture') ? { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 } : {}),
+    // The generated test animation: 60 frames at 30 fps, a grey ramp (tests/support/lottie-fixtures.mjs).
+    ...(key === 'lottie' && !flag('fixture') ? { animation: 'media/animation.json', animation_frames: 60, animation_fps: 30, loopable: false, layout: 'full' } : {}),
     ...JSON.parse(option('vars') ?? '{}'),
   };
   if (key === 'character_clip' && !flag('fixture')) {
@@ -66,7 +74,7 @@ try {
       compositionDir: dir, targetDir: path.join(work, 'fitted'), variables, sceneFrames: framesForDuration(durationS, 30), fps: 30, page: 'index.html', timeoutMs: 120_000,
     }));
   }
-  await installVendor(dir, config.gsapFile);
+  await installVendor(dir, config.gsapFile, key === LOTTIE_TEMPLATE ? { dotlottieDir: config.dotlottieDir } : {});
 
   if (flag('render')) {
     const variablesFile = path.join(work, 'variables.json');

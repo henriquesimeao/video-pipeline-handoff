@@ -6,6 +6,7 @@ import { runProcess } from '../lib/process.mjs';
 import { TEMPLATE_KEYS, TEMPLATES_ROOT, framesToSeconds, stageTemplate } from '../lib/templates.mjs';
 import { makeMediaRoot, startService, waitFor } from './support/helpers.mjs';
 import { countFrames, frameChroma, makeNarration } from './support/media-fixtures.mjs';
+import { writeLottieFixtures } from './support/lottie-fixtures.mjs';
 import { makeSampleMedia } from './support/sample-media.mjs';
 
 /**
@@ -29,6 +30,8 @@ const SAMPLES = {
   narrator_card: { channel_name: 'Everyday Engineering', section: 'How it works' },
   // The sample clip (4 s, 25 fps): in a 4 s scene it plays at 1×; the service fits it (lib/clip.mjs).
   character_clip: { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 },
+  // The generated grey-ramp animation (2 s at 30 fps): in a 4 s scene it plays at 0.8× then holds (lib/lottie-fit.mjs).
+  lottie: { animation: 'media/animation.json', animation_frames: 60, animation_fps: 30, loopable: false, layout: 'full' },
 };
 const COMMON = { duration_s: DURATION_S, fade_in_ms: 300, fade_out_ms: 300, color_primary: '#f59e0b', logo: 'media/logo.png' };
 
@@ -46,15 +49,16 @@ describe('real scene templates', { skip: enabled ? false : 'set RENDERER_INTEGRA
   before(async () => {
     media = await makeMediaRoot();
     const sample = await makeSampleMedia(['ffmpeg'], path.join(media.base, 'sample'));
+    const lottie = await writeLottieFixtures(path.join(media.base, 'sample-lottie'));
     for (const key of TEMPLATE_KEYS) {
       await stageTemplate({
         key,
         targetDir: path.join(media.mediaRoot, 'scenes', key),
         durationS: DURATION_S,
-        media: { 'image.jpg': key === 'labeled_diagram' ? sample.diagram : sample.photo, 'logo.png': sample.logo, 'clip.mp4': sample.clip },
+        media: { 'image.jpg': key === 'labeled_diagram' ? sample.diagram : sample.photo, 'logo.png': sample.logo, 'clip.mp4': sample.clip, 'animation.json': lottie.json },
       });
     }
-    api = await startService(media, { commands: realCommands, gsapFile: process.env.GSAP_FILE, renderTimeoutMs: 170_000, snapshotTimeoutMs: 120_000 });
+    api = await startService(media, { commands: realCommands, gsapFile: process.env.GSAP_FILE, dotlottieDir: process.env.DOTLOTTIE_DIR, renderTimeoutMs: 170_000, snapshotTimeoutMs: 120_000 });
   });
 
   after(async () => {

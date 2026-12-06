@@ -17,7 +17,8 @@
 # (`docker compose run --rm --no-deps renderer node bin/print-lockfile.mjs > renderer/package-lock.json`),
 # HYPERFRAMES_VERSION, REMOTION_VERSION (all five Remotion/React packages are pinned in package.json),
 # PLAYWRIGHT_VERSION, PUPPETEER_BROWSERS_VERSION, the headless-shell version, GSAP_VERSION,
-# the FFmpeg URLs/SHA-256 and the base image digest.
+# the FFmpeg URLs/SHA-256 and the base image digest. @lottiefiles/dotlottie-web (decision 107) is bumped in
+# package.json + package-lock.json together with renderer/vendor.lock.json (version and the sha256 of its files).
 #
 # Accepted risk: the chrome-headless-shell archive is downloaded by playwright-core (arm64) or
 # @puppeteer/browsers (amd64) over HTTPS from the vendors' CDNs at a pinned version, but its checksum is not
@@ -135,9 +136,23 @@ RUN cd /opt/renderer-modules \
     && cp "/opt/renderer-modules/node_modules/hyperframes/dist/vendor/npm/gsap@${GSAP_VERSION}/dist/gsap.min.js" /opt/renderer-vendor/gsap.min.js \
     && chmod -R a+rX /opt/renderer-vendor \
     && rm -rf /root/.npm
+# dotLottie for the `lottie` template (decision 107): dist/index.js, dist/dotlottie-player.wasm and LICENSE of the
+# @lottiefiles/dotlottie-web installed above (pinned in package.json + lockfile), checked against the sha256 values of
+# renderer/vendor.lock.json and copied to /opt/renderer-vendor/dotlottie/ with a manifest.json. The service writes them
+# into a lottie composition as `_vendor/dotlottie/` and reports the version in /health (`dotlottie`).
+COPY renderer/vendor.lock.json renderer/bin/install-vendor.mjs /opt/renderer-build/
+COPY renderer/lib/vendor.mjs /opt/renderer-build/lib/vendor.mjs
+RUN mkdir -p /opt/renderer-build/bin \
+    && mv /opt/renderer-build/install-vendor.mjs /opt/renderer-build/bin/install-vendor.mjs \
+    && node /opt/renderer-build/bin/install-vendor.mjs /opt/renderer-build/vendor.lock.json /opt/renderer-modules /opt/renderer-vendor \
+    && test -s /opt/renderer-vendor/dotlottie/index.js \
+    && test -s /opt/renderer-vendor/dotlottie/dotlottie-player.wasm \
+    && chmod -R a+rX /opt/renderer-vendor \
+    && rm -rf /opt/renderer-build
 ENV PATH=/opt/renderer-modules/node_modules/.bin:$PATH \
     REMOTION_MODULES_DIR=/opt/renderer-modules \
-    REMOTION_BUNDLE_DIR=/opt/remotion-bundle
+    REMOTION_BUNDLE_DIR=/opt/remotion-bundle \
+    DOTLOTTIE_DIR=/opt/renderer-vendor/dotlottie
 
 # No telemetry and no update checks: the service has no business calling out (decision 79).
 ENV CONTAINER=true \

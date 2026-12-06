@@ -130,7 +130,9 @@ export function readJson(req) {
  * - `GET /health` (no token) → 200 `{ok: true, hyperframes, ffmpeg, chromium, remotion, remotion_bundle,
  *   remotion_bundle_stale, remotion_ok, remotion_problem, clip_fit}`; 503 with `ok: false` when a HyperFrames tool
  *   is missing (Remotion never changes `ok` or the status code). `clip_fit` is the sha256 of lib/clip.mjs and
- *   remotion/src/clip-fit.js (how a character clip is fitted); null when they cannot be read
+ *   remotion/src/clip-fit.js (how a character clip is fitted); null when they cannot be read. `dotlottie` is the
+ *   version of the dotLottie files in the image (lottie scenes, decision 107); null when they are missing or broken.
+ *   Neither changes `ok`
  * - `POST /renders` → 202 with the new job's status; 200 with the current status when the id is known
  *   (`engine`: `hyperframes` by default, or `remotion`; the same id with the other engine is 409)
  * - `GET /renders/{id}` → status, 404 when unknown
@@ -169,7 +171,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
    * `engine_unavailable` at submit.
    */
   async function health(_req, res) {
-    const [versions, engine, clipFit] = await Promise.all([hyperframes.versions(), remotion.health(), clipFitHash()]);
+    const [versions, engine, clipFit, dotlottie] = await Promise.all([hyperframes.versions(), remotion.health(), clipFitHash(), hyperframes.dotlottieVersion()]);
     const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium);
     const shared = [!versions.chromium && 'chrome-headless-shell not available', !versions.ffmpeg && 'FFmpeg not available'].filter(Boolean);
     const remotionProblem = [engine.problem, ...shared].filter(Boolean).join('; ') || null;
@@ -182,6 +184,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
       remotion_ok: remotionProblem === null,
       remotion_problem: remotionProblem,
       clip_fit: clipFit,
+      dotlottie,
     });
   }
 

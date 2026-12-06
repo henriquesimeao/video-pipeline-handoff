@@ -16,6 +16,26 @@ export const FAKE_BUNDLE_FILES = { 'index.html': '<!doctype html>', 'bundle.js':
  * remotion/bundle-hash.mjs: sha256 over `<path>\0<bytes>\0` per file, sorted by path.
  */
 export const FAKE_BUNDLE_SHA = createHash('sha256').update('bundle.js\0console.log(1)\0index.html\0<!doctype html>\0').digest('hex');
+/** Version in the fake dotLottie vendor folder made by {@link makeMediaRoot} (lib/vendor.mjs manifest). */
+export const FAKE_DOTLOTTIE_VERSION = '0.83.2';
+/** Content of the fake dotLottie files (not runnable: for the fake HyperFrames only). */
+export const FAKE_DOTLOTTIE_FILES = { 'index.js': 'export class DotLottie {}', 'dotlottie-player.wasm': '\0asm fake', LICENSE: 'MIT (fake)' };
+
+/**
+ * A dotLottie vendor folder like the image's `/opt/renderer-vendor/dotlottie/`: the files and a manifest with their
+ * sha256 (lib/vendor.mjs).
+ */
+export async function makeDotlottieDir(dir, files = FAKE_DOTLOTTIE_FILES, version = FAKE_DOTLOTTIE_VERSION) {
+  await mkdir(dir, { recursive: true });
+  const hashes = {};
+  for (const [name, content] of Object.entries(files)) {
+    await writeFile(path.join(dir, name), content);
+    hashes[name] = createHash('sha256').update(content).digest('hex');
+  }
+  await writeFile(path.join(dir, 'manifest.json'), JSON.stringify({ name: '@lottiefiles/dotlottie-web', version, files: hashes }));
+
+  return dir;
+}
 
 export function fakeCommand(tool) {
   return [process.execPath, FAKE_TOOLS, tool];
@@ -38,8 +58,9 @@ export async function makeMediaRoot() {
     await writeFile(path.join(remotionBundleDir, name), content);
   }
   await writeFile(path.join(remotionBundleDir, 'bundle.json'), JSON.stringify({ remotion: '4.0.548' }));
+  const dotlottieDir = await makeDotlottieDir(path.join(base, 'vendor', 'dotlottie'));
 
-  return { base, mediaRoot, gsapFile, remotionBundleDir, cleanup: () => rm(base, { recursive: true, force: true }) };
+  return { base, mediaRoot, gsapFile, remotionBundleDir, dotlottieDir, cleanup: () => rm(base, { recursive: true, force: true }) };
 }
 
 export function testConfig(media, overrides = {}) {
@@ -56,6 +77,7 @@ export function testConfig(media, overrides = {}) {
     snapshotTimeoutMs: 20_000,
     requestTimeoutMs: 60_000,
     gsapFile: media.gsapFile,
+    dotlottieDir: media.dotlottieDir,
     remotionBundleDir: media.remotionBundleDir,
     remotionConcurrency: 1,
     commands: {

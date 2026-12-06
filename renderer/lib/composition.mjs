@@ -1,28 +1,117 @@
 import { randomUUID } from 'node:crypto';
-import { copyFile, link, lstat, mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { HttpError } from './errors.mjs';
+import { DOTLOTTIE_DEST, DOTLOTTIE_FILES } from './vendor.mjs';
 
 export const VENDOR_DIR = '_vendor';
 export const GSAP_NAME = 'gsap.min.js';
 
+async function lstatOrNull(entry) {
+  return lstat(entry).catch((error) => (error.code === 'ENOENT' || error.code === 'ENOTDIR' ? null : Promise.reject(error)));
+}
+
 /**
  * Writes the image's GSAP build to `<composition>/_vendor/gsap.min.js` (overwriting), so compositions load it
- * with `<script src="_vendor/gsap.min.js">` and never reach a CDN. Refuses a `_vendor` folder or file that
- * is a symlink (the copy would be written through it).
+ * with `<script src="_vendor/gsap.min.js">` and never reach a CDN. With `dotlottieDir` (a `lottie` page, T22b) it
+ * also writes the dotLottie files ({@link DOTLOTTIE_FILES}) to `<composition>/_vendor/dotlottie/`.
+ *
+ * Refuses (422) what is not the service's to overwrite: a `_vendor` that is a symlink or not a folder, a symlink at
+ * `_vendor/gsap.min.js`, a `_vendor/dotlottie` that is a symlink or not a folder, or one holding anything other than
+ * the dotLottie files as regular files (a copy would be written through a link, or mix with someone else's files).
+ *
+ * @param {string} compositionDir
+ * @param {string} gsapFile
+ * @param {{dotlottieDir?: string|null}} [options]
  */
-export async function installVendor(compositionDir, gsapFile) {
+export async function installVendor(compositionDir, gsapFile, { dotlottieDir = null } = {}) {
+  await assertOwnVendor(compositionDir, { dotlottie: Boolean(dotlottieDir) });
   const vendorDir = path.join(compositionDir, VENDOR_DIR);
   const target = path.join(vendorDir, GSAP_NAME);
+  const dotlottieTarget = dotlottieDir ? path.join(vendorDir, DOTLOTTIE_DEST) : null;
+  await mkdir(vendorDir, { recursive: true });
+  await copyFile(gsapFile, target);
+  if (dotlottieTarget) {
+    await mkdir(dotlottieTarget, { recursive: true });
+    await removeLeftoverTemps(dotlottieTarget);
+    for (const name of DOTLOTTIE_FILES) {
+      await replaceFile(path.join(dotlottieDir, name), path.join(dotlottieTarget, name));
+    }
+  }
+}
 
+/** Temporary name of a dotLottie file being written (`.index.js.<32 hex>.tmp`); see {@link replaceFile}. */
+const TEMP_NAME = new RegExp(`^\\.(${DOTLOTTIE_FILES.map((name) => name.replace(/\./g, '\\.')).join('|')})\\.[0-9a-f]{32}\\.tmp$`);
+
+/**
+ * Copies `source` over `target` through a temporary name in the same folder and renames it into place: the old
+ * entry is replaced, never written in place, so a mirrored folder whose files are hard links to another copy
+ * (the data shared with the original) is not changed, and a reader never sees a half-written file.
+ */
+async function replaceFile(source, target) {
+  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID().replace(/-/g, '')}.tmp`);
+  try {
+    await copyFile(source, temp);
+    await rename(temp, target);
+  } catch (error) {
+    await rm(temp, { force: true });
+    throw error;
+  }
+}
+
+/** Temporary files that a killed service left behind in a dotLottie folder (they are ours to remove). */
+async function removeLeftoverTemps(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    if (TEMP_NAME.test(entry.name) && entry.isFile()) {
+      await rm(path.join(dir, entry.name), { force: true });
+    }
+  }
+}
+
+/**
+ * The checks of {@link installVendor} without writing anything (also run at submit, so a refused folder is a 422
+ * before the job is queued): `_vendor` and `_vendor/gsap.min.js` are not symlinks, `_vendor` is a folder, and with
+ * `dotlottie` the `_vendor/dotlottie/` folder is ours.
+ */
+export async function assertOwnVendor(compositionDir, { dotlottie = false } = {}) {
+  const vendorDir = path.join(compositionDir, VENDOR_DIR);
+  const target = path.join(vendorDir, GSAP_NAME);
   for (const entry of [vendorDir, target]) {
-    const info = await lstat(entry).catch((error) => (error.code === 'ENOENT' ? null : Promise.reject(error)));
+    const info = await lstatOrNull(entry);
     if (info?.isSymbolicLink()) {
       throw new HttpError(422, 'path_escape', `${VENDOR_DIR}/${entry === target ? GSAP_NAME : ''} must not be a symlink`);
     }
+    if (entry === vendorDir && info && !info.isDirectory()) {
+      throw new HttpError(422, 'invalid_path', `${VENDOR_DIR} exists and is not a folder; remove it (the service writes it)`);
+    }
   }
-  await mkdir(vendorDir, { recursive: true });
-  await copyFile(gsapFile, target);
+  if (dotlottie) {
+    await assertOwnDotlottie(path.join(vendorDir, DOTLOTTIE_DEST));
+  }
+}
+
+/**
+ * `_vendor/dotlottie/` of a composition is absent, or a real folder with nothing but the dotLottie files, each a
+ * regular file (what an earlier render wrote). Anything else is refused with 422.
+ */
+async function assertOwnDotlottie(dir) {
+  const label = `${VENDOR_DIR}/${DOTLOTTIE_DEST}`;
+  const info = await lstatOrNull(dir);
+  if (!info) {
+    return;
+  }
+  if (info.isSymbolicLink()) {
+    throw new HttpError(422, 'path_escape', `${label} must not be a symlink`);
+  }
+  if (!info.isDirectory()) {
+    throw new HttpError(422, 'invalid_path', `${label} exists and is not a folder; remove it (the service writes it)`);
+  }
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const ours = (DOTLOTTIE_FILES.includes(entry.name) || TEMP_NAME.test(entry.name)) && entry.isFile();
+    if (!ours) {
+      throw new HttpError(422, 'invalid_path', `${label} holds ${entry.name}, which the service did not write; remove the folder (the service writes it)`);
+    }
+  }
 }
 
 /**
