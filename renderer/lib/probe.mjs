@@ -15,6 +15,16 @@ export const PROBE_TIMEOUT_MS = 20_000;
 const MAX_FRAMES = 100_000_000;
 
 /**
+ * Containers a clip may come in: MP4/MOV (what Flow and Omni give) and Matroska/WebM. Every ffprobe/FFmpeg run on
+ * a clip opens it with `-format_whitelist`, so a playlist (`#EXTM3U`), a concat script or any other demuxer that
+ * references more files is never read, whatever the file is called (T18g M1). `-protocol_whitelist file` (FILE_ONLY)
+ * stays as the second layer.
+ */
+export const CLIP_FORMATS = ['mov', 'mp4', 'm4a', '3gp', '3g2', 'mj2', 'matroska', 'webm'];
+/** Input options (before `-i` / the file) that restrict the demuxer to {@link CLIP_FORMATS}. */
+export const FORMAT_ONLY = ['-format_whitelist', CLIP_FORMATS.join(',')];
+
+/**
  * `POST /probe` body: `{path}` only (relative to MEDIA_ROOT; checked again against the disk by the handler).
  *
  * @param {Record<string, unknown>} body
@@ -29,18 +39,36 @@ export function parseProbeRequest(body) {
   return { path: normaliseRelative(body.path, 'path') };
 }
 
-/** Streams (video and audio, attached pictures marked) and the container duration, as JSON. */
+/** Streams (video and audio, attached pictures marked), the container duration and its format name, as JSON. */
 export function mediaProbeArgs(file) {
   return [
-    ...FILE_ONLY, '-v', 'error',
-    '-show_entries', 'stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt,nb_frames,duration:stream_disposition=attached_pic:format=duration',
+    ...FILE_ONLY, ...FORMAT_ONLY, '-v', 'error',
+    '-show_entries', 'stream=index,codec_type,codec_name,width,height,avg_frame_rate,r_frame_rate,pix_fmt,nb_frames,duration:stream_disposition=attached_pic:format=duration,format_name',
     '-of', 'json', file,
   ];
 }
 
-/** Decodes the first video stream and counts its frames (`nb_read_frames`), for containers without `nb_frames`. */
-export function countFramesArgs(file) {
-  return [...FILE_ONLY, '-v', 'error', '-select_streams', 'v:0', '-count_frames', '-show_entries', 'stream=nb_read_frames', '-of', 'json', file];
+/**
+ * Counts the packets of one video stream (`nb_read_packets`) without decoding: for the video codecs of a clip one
+ * packet is one frame, and it is much faster than decoding (T18g L2). `stream` is the probed stream index.
+ */
+export function countPacketsArgs(file, stream) {
+  assertStreamIndex(stream);
+
+  return [...FILE_ONLY, ...FORMAT_ONLY, '-v', 'error', '-select_streams', String(stream), '-count_packets', '-show_entries', 'stream=nb_read_packets', '-of', 'json', file];
+}
+
+/** Decodes one video stream and counts its frames (`nb_read_frames`): the fallback when packets give no count. */
+export function countFramesArgs(file, stream) {
+  assertStreamIndex(stream);
+
+  return [...FILE_ONLY, ...FORMAT_ONLY, '-v', 'error', '-select_streams', String(stream), '-count_frames', '-show_entries', 'stream=nb_read_frames', '-of', 'json', file];
+}
+
+function assertStreamIndex(stream) {
+  if (!Number.isInteger(stream) || stream < 0) {
+    throw new RangeError('the video stream index must be a whole number of at least 0');
+  }
 }
 
 /** `25/1` → {num: 25, den: 1}; null for `0/0`, zero or unreadable values. */
@@ -66,7 +94,9 @@ const positiveSeconds = (value) => {
  * `fps` has at most 3 decimals (as `/assemblies` reports it), `fpsExact` is the full ratio. `frames` is the
  * container's `nb_frames`, null when the container does not say (WebM, some MOVs): count them then.
  *
- * @returns {{codec: string|null, width: number, height: number, pixFmt: string|null, fps: number, fpsExact: number, frames: number|null, durationS: number|null, hasAudio: boolean}|null}
+ * @returns {{streamIndex: number, formatName: string|null, codec: string|null, width: number, height: number, pixFmt: string|null, fps: number, fpsExact: number, frames: number|null, durationS: number|null, hasAudio: boolean}|null}
+ *   `streamIndex` is the index of the video stream in the container: every later step maps and counts that stream
+ *   (the first stream may be an attached picture)
  */
 export function parseMediaProbe(stdout) {
   let data;
@@ -80,6 +110,9 @@ export function parseMediaProbe(stdout) {
   if (!video || !Number.isInteger(video.width) || !Number.isInteger(video.height) || video.width < 1 || video.height < 1) {
     return null;
   }
+  if (!Number.isInteger(video.index) || video.index < 0) {
+    return null;
+  }
   const rate = rational(video.avg_frame_rate) ?? rational(video.r_frame_rate);
   if (!rate) {
     return null;
@@ -87,6 +120,8 @@ export function parseMediaProbe(stdout) {
   const frames = Number(video.nb_frames);
 
   return {
+    streamIndex: video.index,
+    formatName: typeof data?.format?.format_name === 'string' ? data.format.format_name : null,
     codec: typeof video.codec_name === 'string' ? video.codec_name : null,
     width: video.width,
     height: video.height,
@@ -99,10 +134,15 @@ export function parseMediaProbe(stdout) {
   };
 }
 
-/** `nb_read_frames` of a {@link countFramesArgs} answer, or null. */
-export function parseCountedFrames(stdout) {
+/** Whether ffprobe's `format_name` (`mov,mp4,m4a,3gp,3g2,mj2`, `matroska,webm`) names a container of {@link CLIP_FORMATS}. */
+export function isClipFormat(formatName) {
+  return typeof formatName === 'string' && formatName.split(',').some((name) => CLIP_FORMATS.includes(name.trim()));
+}
+
+/** `nb_read_frames` (or `nb_read_packets`, with `field`) of a {@link countFramesArgs} answer, or null. */
+export function parseCountedFrames(stdout, field = 'nb_read_frames') {
   try {
-    const frames = Number(JSON.parse(stdout)?.streams?.[0]?.nb_read_frames);
+    const frames = Number(JSON.parse(stdout)?.streams?.[0]?.[field]);
     return Number.isInteger(frames) && frames >= 1 && frames <= MAX_FRAMES ? frames : null;
   } catch {
     return null;
@@ -133,27 +173,51 @@ function timedOut(label, timeoutMs) {
 }
 
 /**
- * Runs ffprobe on one file (already resolved inside MEDIA_ROOT by the caller). One call reads the streams; when
- * the container has no frame count, a second call decodes the video and counts the frames, within what is left of
- * the same time limit.
+ * Runs ffprobe on one file (already resolved inside MEDIA_ROOT by the caller). One call reads the streams (the
+ * container must be one of {@link CLIP_FORMATS}); when the container has no frame count, a second call counts the
+ * video packets (no decoding), and only when that gives nothing a third decodes the video and counts the frames,
+ * all within what is left of the same time limit.
  *
- * Errors: 422 `invalid_media` (no video stream, unreadable file, no decodable frame), 504 `probe_timeout`.
+ * `slots` (optional, `tryAcquire()` / `capacity` like `Slots` of hyperframes.mjs) limits the probes that ask for
+ * it with `limited: true` — `POST /probe` and the submit-time checks of a character clip — to PROBE_CONCURRENCY at
+ * once; a probe without a free slot is 503 `busy` + Retry-After (T18g L5). Probes made by a running job
+ * (`limited` false) wait for no slot: the render concurrency already bounds them.
+ *
+ * Errors: 422 `invalid_media` (no video stream, unreadable file, a container outside the list, no countable
+ * frame), 503 `busy`, 504 `probe_timeout`.
  */
 export class MediaProber {
   /**
-   * @param {{ffprobe: string[], timeoutMs?: number}} options
+   * @param {{ffprobe: string[], timeoutMs?: number, slots?: {capacity: number, tryAcquire: () => (null|(() => void))}|null, retryAfterS?: number}} options
    */
-  constructor({ ffprobe, timeoutMs = PROBE_TIMEOUT_MS }) {
+  constructor({ ffprobe, timeoutMs = PROBE_TIMEOUT_MS, slots = null, retryAfterS = 1 }) {
     this.ffprobe = ffprobe;
     this.timeoutMs = timeoutMs;
+    this.slots = slots;
+    this.retryAfterS = retryAfterS;
   }
 
   /**
    * @param {string} file absolute path
-   * @param {{signal?: AbortSignal, label?: string}} [options] `label` names the file in error messages
+   * @param {{signal?: AbortSignal, label?: string, limited?: boolean}} [options] `label` names the file in error messages
    * @returns {Promise<NonNullable<ReturnType<typeof parseMediaProbe>> & {frames: number}>}
    */
-  async probe(file, { signal, label = 'path' } = {}) {
+  async probe(file, { signal, label = 'path', limited = false } = {}) {
+    const release = limited && this.slots ? this.slots.tryAcquire() : () => {};
+    if (!release) {
+      throw Object.assign(
+        new HttpError(503, 'busy', `${this.slots.capacity} probe(s) already running; retry later`),
+        { headers: { 'retry-after': String(this.retryAfterS) } },
+      );
+    }
+    try {
+      return await this.run(file, { signal, label });
+    } finally {
+      release();
+    }
+  }
+
+  async run(file, { signal, label }) {
     const deadline = Date.now() + this.timeoutMs;
     const first = await runProcess(this.ffprobe, mediaProbeArgs(file), { timeoutMs: this.timeoutMs, signal });
     if (first.timedOut) {
@@ -166,25 +230,34 @@ export class MediaProber {
     if (!parsed) {
       throw invalid('invalid_media', `${label} is not a readable video (ffprobe found no video stream)`);
     }
+    if (!isClipFormat(parsed.formatName)) {
+      throw invalid('invalid_media', `${label} is not an MP4, MOV, Matroska or WebM file (ffprobe says ${parsed.formatName ?? 'unknown'})`);
+    }
     if (parsed.frames !== null) {
       return parsed;
     }
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) {
-      throw timedOut(label, this.timeoutMs);
-    }
-    const counted = await runProcess(this.ffprobe, countFramesArgs(file), { timeoutMs: remaining, signal });
-    if (counted.timedOut) {
-      throw timedOut(`${label} (counting frames)`, this.timeoutMs);
-    }
-    if (counted.aborted) {
-      throw new HttpError(499, 'cancelled', `${label}: probe cancelled`);
-    }
-    const frames = counted.code === 0 ? parseCountedFrames(counted.stdout) : null;
-    if (frames === null) {
-      throw invalid('invalid_media', `${label} has no decodable video frame`);
+    const attempts = [
+      [countPacketsArgs(file, parsed.streamIndex), 'nb_read_packets'],
+      [countFramesArgs(file, parsed.streamIndex), 'nb_read_frames'],
+    ];
+    for (const [args, field] of attempts) {
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) {
+        throw timedOut(`${label} (counting frames)`, this.timeoutMs);
+      }
+      const counted = await runProcess(this.ffprobe, args, { timeoutMs: remaining, signal });
+      if (counted.timedOut) {
+        throw timedOut(`${label} (counting frames)`, this.timeoutMs);
+      }
+      if (counted.aborted) {
+        throw new HttpError(499, 'cancelled', `${label}: probe cancelled`);
+      }
+      const frames = counted.code === 0 ? parseCountedFrames(counted.stdout, field) : null;
+      if (frames !== null) {
+        return { ...parsed, frames };
+      }
     }
 
-    return { ...parsed, frames };
+    throw invalid('invalid_media', `${label} has no decodable video frame`);
   }
 }

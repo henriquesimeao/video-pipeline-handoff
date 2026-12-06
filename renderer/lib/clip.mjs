@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { BT709_ARGS, FILE_ONLY, num } from './assembly.mjs';
 import { mirrorFolder } from './composition.mjs';
 import { HttpError, invalid } from './errors.mjs';
 import { ProcessFailed, describeFailure } from './hyperframes.mjs';
 import { isInside } from './paths.mjs';
+import { FORMAT_ONLY } from './probe.mjs';
 import { runProcess } from './process.mjs';
 import { FITTED_CLIP, MAX_CLIP_FRAMES, clipFit } from '../remotion/src/clip-fit.js';
 
@@ -13,7 +16,9 @@ import { FITTED_CLIP, MAX_CLIP_FRAMES, clipFit } from '../remotion/src/clip-fit.
  * fitting is the service's, frame-exact and identical for HyperFrames and Remotion:
  *
  * 1. the clip (`variables.clip`, a `media/…` file of the scene folder) is probed with ffprobe and must have the
- *    `clip_frames` and `clip_fps` the request says (T18a sends what `POST /probe` answered);
+ *    `clip_frames` and `clip_fps` the request says (T18a sends what `POST /probe` answered); the fit is planned
+ *    from those request values (`clip_frames / clip_fps`), the same numbers the HyperFrames page computes, so
+ *    service and page never disagree at a boundary (T18g L4);
  * 2. the scene folder is copied with hard links into the job's work folder (`<work>/composition/`; nothing of the
  *    original folder changes);
  * 3. FFmpeg writes the fitted clip into that copy at {@link FITTED_CLIP}: slowed, trimmed or held on its last frame
@@ -34,6 +39,45 @@ export const FRAME_HEIGHT = 1080;
 const MEDIA = /^media\/[A-Za-z0-9_][A-Za-z0-9._-]*(\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
 /** `clip_fps` may differ from the probed rate by this much (ffprobe rates are reported with 3 decimals). */
 const FPS_TOLERANCE = 0.0015;
+/**
+ * Disk the work folder of a clip scene needs beyond the fitted clip itself, per scene frame (T18g M2): the frames
+ * HyperFrames extracts from the fitted clip into its cache (`HYPERFRAMES_EXTRACT_CACHE_DIR`, in the work folder),
+ * with the fitted clip and the partial output on top. Measured peak of the work folder (tests/clip-integration.test.mjs,
+ * README "Disk use"): 175–207 KB per scene frame for the smooth test clip, 994 KB (HyperFrames) and 749 KB (Remotion)
+ * for a deliberately noisy one; the estimate is 1.5× the noisy worst case, so it errs on the side of refusing.
+ */
+export const CLIP_WORK_BYTES_PER_FRAME = 1_500_000;
+
+/** Bytes a clip scene of `frames` frames may need in its work folder (see {@link CLIP_WORK_BYTES_PER_FRAME}). */
+export function estimateClipWorkBytes(frames) {
+  return Math.ceil(frames) * CLIP_WORK_BYTES_PER_FRAME;
+}
+
+const SOURCES = [fileURLToPath(import.meta.url), fileURLToPath(new URL('../remotion/src/clip-fit.js', import.meta.url))];
+let clipFitHashPromise = null;
+
+/**
+ * sha256 (hex) of the two files that decide how a clip is fitted: this module (the FFmpeg arguments, the checks) and
+ * `remotion/src/clip-fit.js` (the speed, trim and hold rule). `/health` reports it as `clip_fit`; Laravel puts it in
+ * the input hash of a character clip scene, so a change of the fit invalidates the renders made with the old one
+ * (T18g). Null when a file cannot be read. Computed once per process.
+ */
+export function clipFitHash() {
+  clipFitHashPromise ??= (async () => {
+    try {
+      const hash = createHash('sha256');
+      for (const file of SOURCES) {
+        hash.update(path.basename(file)).update('\0').update(await readFile(file)).update('\0');
+      }
+
+      return hash.digest('hex');
+    } catch {
+      return null;
+    }
+  })();
+
+  return clipFitHashPromise;
+}
 
 /**
  * `clip`, `clip_frames`, `clip_fps` of a character_clip request, checked (422 `invalid_value` otherwise).
@@ -60,23 +104,30 @@ export function clipVariables(variables) {
 }
 
 /**
- * FFmpeg arguments of the fitted clip (argument array; the graph holds only validated numbers). `setpts` slows the
- * clip (speed ≤ 1), `fps` resamples it to the scene rate, scale + crop cover 1920×1080, `tpad` clones the last frame
- * for the hold (and for a rounding frame at the end of a slowed clip), `-frames:v` cuts exactly `frames` frames.
- * Intermediate quality (CRF 12, no B-frames, BT.709 tags like the scenes), no audio, no subtitles, no data.
+ * FFmpeg arguments of the fitted clip (argument array; the graph holds only validated numbers). The clip is opened
+ * through `-format_whitelist` (mp4/mov/matroska/webm only) and `-map 0:<streamIndex>` takes the video stream the
+ * probe found (not "the first video", which may be an attached picture). `scale=iw*sar:ih` makes the pixels square
+ * first, `setpts` slows the clip (speed ≤ 1), `fps` resamples it to the scene rate, the second scale + crop cover
+ * 1920×1080 and convert the colours to BT.709 limited range (whatever the clip says it is), `tpad` clones the last
+ * frame for the hold (and for a rounding frame at the end of a slowed clip), `-frames:v` cuts exactly `frames`
+ * frames. Intermediate quality (CRF 12, no B-frames, BT.709 tags like the scenes), no audio, no subtitles, no data.
  *
  * @param {string} input absolute clip path
  * @param {string} output absolute path of the fitted clip
- * @param {{speed: number, frames: number, fps: number}} plan
+ * @param {{speed: number, frames: number, fps: number, streamIndex: number}} plan
  */
-export function fitClipArgs(input, output, { speed, frames, fps }) {
+export function fitClipArgs(input, output, { speed, frames, fps, streamIndex }) {
   if (!(speed > 0 && speed <= 1) || !Number.isInteger(frames) || frames < 1 || !Number.isInteger(fps) || fps < 1) {
     throw new RangeError('fitClipArgs: speed in (0, 1], frames and fps positive integers');
+  }
+  if (!Number.isInteger(streamIndex) || streamIndex < 0) {
+    throw new RangeError('fitClipArgs: streamIndex is the probed video stream index (a whole number of at least 0)');
   }
   const filters = [
     speed === 1 ? 'setpts=PTS-STARTPTS' : `setpts=(PTS-STARTPTS)/${num(speed)}`,
     `fps=${fps}`,
-    `scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos`,
+    'scale=iw*sar:ih',
+    `scale=${FRAME_WIDTH}:${FRAME_HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos:in_color_matrix=auto:out_color_matrix=bt709:out_range=tv`,
     `crop=${FRAME_WIDTH}:${FRAME_HEIGHT}`,
     'setsar=1',
     `tpad=stop_mode=clone:stop_duration=${num(frames / fps + 1)}`,
@@ -85,8 +136,8 @@ export function fitClipArgs(input, output, { speed, frames, fps }) {
 
   return [
     '-hide_banner', '-nostdin', '-y', '-nostats', '-v', 'error',
-    ...FILE_ONLY, '-i', input,
-    '-map', '0:v:0', '-an', '-sn', '-dn',
+    ...FILE_ONLY, ...FORMAT_ONLY, '-i', input,
+    '-map', `0:${streamIndex}`, '-an', '-sn', '-dn',
     '-vf', filters.join(','),
     '-frames:v', String(frames), '-fps_mode', 'passthrough',
     '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '12', '-profile:v', 'high', '-pix_fmt', 'yuv420p', '-bf', '0', '-g', String(fps),
@@ -121,11 +172,12 @@ export class ClipFitter {
   /**
    * The clip of a request: variables checked, file inside the composition folder (a regular file, not a symlink:
    * the folder was already walked for symlinks), probed, and its frames and rate equal to the request's. Used at
-   * submit (422, nothing queued) and again when the job starts.
+   * submit (422, nothing queued; `limited: true` takes a PROBE_CONCURRENCY slot, 503 when none is free) and again
+   * when the job starts (no slot).
    *
-   * @param {{compositionDir: string, variables: Record<string, unknown>|null, signal?: AbortSignal}} input
+   * @param {{compositionDir: string, variables: Record<string, unknown>|null, signal?: AbortSignal, limited?: boolean}} input
    */
-  async check({ compositionDir, variables, signal }) {
+  async check({ compositionDir, variables, signal, limited = false }) {
     const wanted = clipVariables(variables);
     const source = path.join(compositionDir, ...wanted.clip.split('/'));
     if (!isInside(compositionDir, source)) {
@@ -138,7 +190,7 @@ export class ClipFitter {
     if (info.isSymbolicLink() || !info.isFile()) {
       throw invalid(info.isSymbolicLink() ? 'path_escape' : 'invalid_path', `variables.clip must be a regular file: ${wanted.clip}`);
     }
-    const probe = await this.prober.probe(source, { signal, label: 'variables.clip' });
+    const probe = await this.prober.probe(source, { signal, label: 'variables.clip', limited });
     if (probe.frames !== wanted.clipFrames || Math.abs(probe.fps - wanted.clipFps) > FPS_TOLERANCE) {
       throw invalid(
         'clip_mismatch',
@@ -152,15 +204,19 @@ export class ClipFitter {
   /**
    * Copies the scene folder into `targetDir` and writes the fitted clip there (see the module comment).
    *
-   * @param {{compositionDir: string, targetDir: string, variables: Record<string, unknown>|null, sceneFrames: number, fps: number, page?: string|null, timeoutMs: number, signal?: AbortSignal, log?: (tail: string[]) => void}} input
+   * @param {{compositionDir: string, targetDir: string, variables: Record<string, unknown>|null, sceneFrames: number, fps: number, page?: string|null, timeoutMs: number, signal?: AbortSignal, log?: (tail: string[]) => void, assertSpace?: ((bytes: number) => Promise<void>)|null}} input
    *   `page`: the composition file (relative POSIX path) whose placeholder gets the fitted path (HyperFrames);
-   *   null for Remotion (its template reads {@link FITTED_CLIP} directly)
-   * @returns {Promise<{dir: string, plan: NonNullable<ReturnType<typeof clipFit>>, probe: object}>}
+   *   null for Remotion (its template reads {@link FITTED_CLIP} directly);
+   *   `assertSpace`: called once the clip is fitted with the bytes the rest of the scene may need
+   *   ({@link estimateClipWorkBytes}); it throws (507) when the disk cannot take them
+   * @returns {Promise<{dir: string, plan: NonNullable<ReturnType<typeof clipFit>>, probe: object, fittedBytes: number}>}
    */
-  async stage({ compositionDir, targetDir, variables, sceneFrames, fps, page = null, timeoutMs, signal, log = () => {} }) {
+  async stage({ compositionDir, targetDir, variables, sceneFrames, fps, page = null, timeoutMs, signal, log = () => {}, assertSpace = null }) {
     const started = Date.now();
-    const { source, probe } = await this.check({ compositionDir, variables, signal });
-    const plan = clipFit({ clipFrames: probe.frames, clipFps: probe.fpsExact, sceneS: sceneFrames / fps });
+    const { source, probe, clipFrames, clipFps } = await this.check({ compositionDir, variables, signal });
+    // The request's numbers (already checked against the probe), not the probe's: the HyperFrames page and Laravel
+    // use `clip_frames / clip_fps` too, so the three agree at the 0.8 and 1.0 boundaries.
+    const plan = clipFit({ clipFrames, clipFps, sceneS: sceneFrames / fps });
 
     await rm(targetDir, { recursive: true, force: true });
     // The copy leaves out the service's own files: `_vendor/` (written into the copy afterwards) and an old fitted clip.
@@ -173,7 +229,7 @@ export class ClipFitter {
     if (remaining <= 0) {
       throw new ProcessFailed('fit clip: timed out', []);
     }
-    const result = await runProcess(this.ffmpeg, fitClipArgs(source, partial, { speed: plan.speed, frames: sceneFrames, fps }), { timeoutMs: remaining, signal });
+    const result = await runProcess(this.ffmpeg, fitClipArgs(source, partial, { speed: plan.speed, frames: sceneFrames, fps, streamIndex: probe.streamIndex }), { timeoutMs: remaining, signal });
     const tail = result.tail.map((line) => `[fit] ${line}`);
     log(tail);
     if (result.code !== 0) {
@@ -190,6 +246,9 @@ export class ClipFitter {
       );
     }
     await rename(partial, target);
+    const fittedBytes = (await lstat(target)).size;
+    // The fit has already used disk: check again that the frames the engine will extract still fit (T18g M2).
+    await assertSpace?.(estimateClipWorkBytes(sceneFrames));
 
     if (page) {
       const file = path.join(targetDir, ...page.split('/'));
@@ -199,6 +258,6 @@ export class ClipFitter {
       await writeFile(file, html);
     }
 
-    return { dir: targetDir, plan, probe };
+    return { dir: targetDir, plan, probe, fittedBytes };
   }
 }

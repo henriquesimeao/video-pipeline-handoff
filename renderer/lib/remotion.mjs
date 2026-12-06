@@ -174,7 +174,7 @@ export class Remotion {
     await this.paths.writable(request.output, 'output');
     await this.assertAvailable();
     if (request.template === CLIP_TEMPLATE) {
-      await this.clips.check({ compositionDir: dir, variables: request.variables });
+      await this.clips.check({ compositionDir: dir, variables: request.variables, limited: true });
     }
   }
 
@@ -217,6 +217,7 @@ export class Remotion {
           timeoutMs: deadline - Date.now(),
           signal: hooks.signal,
           log: hooks.log,
+          assertSpace: this.assertFreeSpace,
         })).dir
         : compositionDir;
       const timeoutMs = Math.max(1, deadline - Date.now());

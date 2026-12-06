@@ -171,19 +171,23 @@ export class HyperFrames {
 
   /**
    * Refuses to start when MEDIA_ROOT or the temp dir has less than RENDER_MIN_FREE_GB free (HTTP 507).
+   * `extraBytes` (a character clip scene, after the clip is fitted) is added to the MEDIA_ROOT requirement: the
+   * work folder is there and the engine is about to fill it with the clip's frames (T18g M2).
    */
-  async assertFreeSpace() {
+  async assertFreeSpace(extraBytes = 0) {
     const required = this.config.minFreeGb * GB;
     if (!(required > 0)) {
       return;
     }
     for (const [label, dir] of [['MEDIA_ROOT', this.paths.root], ['the temp dir', this.config.tempDir]]) {
+      const extra = label === 'MEDIA_ROOT' ? extraBytes : 0;
       const free = await this.measureFree(dir);
-      if (free < required) {
+      if (free < required + extra) {
         throw new HttpError(
           507,
           'insufficient_storage',
-          `not enough free disk space on ${label}: ${(free / GB).toFixed(1)} GB free, at least ${this.config.minFreeGb} GB required (RENDER_MIN_FREE_GB)`,
+          `not enough free disk space on ${label}: ${(free / GB).toFixed(1)} GB free, at least ${this.config.minFreeGb} GB required (RENDER_MIN_FREE_GB)`
+            + (extra > 0 ? ` plus ~${(extra / GB).toFixed(1)} GB for the frames of the character clip` : ''),
         );
       }
     }
@@ -200,7 +204,7 @@ export class HyperFrames {
     const html = await readFile(file, 'utf8');
     if (compositionIdOf(html) === CLIP_TEMPLATE) {
       this.clipSceneFrames(html, request.fps);
-      await this.clips.check({ compositionDir: dir, variables: request.variables });
+      await this.clips.check({ compositionDir: dir, variables: request.variables, limited: true });
     }
     await this.paths.writable(request.output, 'output');
   }
@@ -257,6 +261,7 @@ export class HyperFrames {
           timeoutMs: deadline - Date.now(),
           signal: hooks.signal,
           log: hooks.log,
+          assertSpace: (bytes) => this.assertFreeSpace(bytes),
         });
         renderDir = staged.dir;
         await installVendor(renderDir, this.config.gsapFile);
@@ -328,6 +333,7 @@ export class HyperFrames {
         page: 'index.html',
         timeoutMs: deadline - Date.now(),
         signal,
+        assertSpace: (bytes) => this.assertFreeSpace(bytes),
       });
       const index = path.join(dir, 'index.html');
       const page = await readFile(index, 'utf8');

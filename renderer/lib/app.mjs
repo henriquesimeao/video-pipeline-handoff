@@ -2,6 +2,7 @@ import { createHash, timingSafeEqual } from 'node:crypto';
 import { parseRenderRequest, parseSnapshotRequest, validId } from './args.mjs';
 import { parseAssemblyRequest } from './assembly.mjs';
 import { HttpError } from './errors.mjs';
+import { clipFitHash } from './clip.mjs';
 import { Slots } from './hyperframes.mjs';
 import { parseProbeRequest, publicProbe } from './probe.mjs';
 
@@ -127,8 +128,9 @@ export function readJson(req) {
  * Request handler of the render service.
  *
  * - `GET /health` (no token) → 200 `{ok: true, hyperframes, ffmpeg, chromium, remotion, remotion_bundle,
- *   remotion_bundle_stale, remotion_ok, remotion_problem}`; 503 with `ok: false` when a HyperFrames tool is missing
- *   (Remotion never changes `ok` or the status code)
+ *   remotion_bundle_stale, remotion_ok, remotion_problem, clip_fit}`; 503 with `ok: false` when a HyperFrames tool
+ *   is missing (Remotion never changes `ok` or the status code). `clip_fit` is the sha256 of lib/clip.mjs and
+ *   remotion/src/clip-fit.js (how a character clip is fitted); null when they cannot be read
  * - `POST /renders` → 202 with the new job's status; 200 with the current status when the id is known
  *   (`engine`: `hyperframes` by default, or `remotion`; the same id with the other engine is 409)
  * - `GET /renders/{id}` → status, 404 when unknown
@@ -146,9 +148,8 @@ export function readJson(req) {
  *
  * @param {{token: string, queue: import('./queue.mjs').RenderQueue, hyperframes: import('./hyperframes.mjs').HyperFrames, remotion: import('./remotion.mjs').Remotion, assembler: import('./assembler.mjs').Assembler, defaults: {workers: number}, snapshotConcurrency?: number}} deps
  */
-export function createHandler({ token, queue, hyperframes, remotion, assembler, defaults, snapshotConcurrency = 1, probe = null, probeConcurrency = 2 }) {
+export function createHandler({ token, queue, hyperframes, remotion, assembler, defaults, snapshotConcurrency = 1, probe = null }) {
   const snapshotSlots = new Slots(snapshotConcurrency);
-  const probeSlots = new Slots(probeConcurrency);
   /** @type {Set<AbortController>} running snapshots and probes (cancelled on shutdown) */
   const activeSnapshots = new Set();
 
@@ -168,7 +169,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
    * `engine_unavailable` at submit.
    */
   async function health(_req, res) {
-    const [versions, engine] = await Promise.all([hyperframes.versions(), remotion.health()]);
+    const [versions, engine, clipFit] = await Promise.all([hyperframes.versions(), remotion.health(), clipFitHash()]);
     const ok = Boolean(versions.hyperframes && versions.ffmpeg && versions.chromium);
     const shared = [!versions.chromium && 'chrome-headless-shell not available', !versions.ffmpeg && 'FFmpeg not available'].filter(Boolean);
     const remotionProblem = [engine.problem, ...shared].filter(Boolean).join('; ') || null;
@@ -180,6 +181,7 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
       remotion_bundle_stale: engine.stale,
       remotion_ok: remotionProblem === null,
       remotion_problem: remotionProblem,
+      clip_fit: clipFit,
     });
   }
 
@@ -242,7 +244,12 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
 
   /**
    * `POST /probe {path}` (T18b §1): ffprobe facts of one media file. The file is reached without symlinks; at most
-   * `probeConcurrency` probes run at once (503 + Retry-After above); closing the connection kills the ffprobe.
+   * PROBE_CONCURRENCY probes run at once (the prober's slots, shared with the submit-time checks of a character
+   * clip; 503 + Retry-After above); closing the connection kills the ffprobe.
+   *
+   * Accepted race (T18g L6): the file is checked for symlinks first and opened by ffprobe afterwards, so a writer
+   * that can swap it in between could make the probe read another file inside the container. The endpoint needs
+   * the token and only returns metadata (duration, size, codec), so this stays as it is.
    */
   async function probeMedia(req, res) {
     if (!probe) {
@@ -250,13 +257,6 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
     }
     const request = parseProbeRequest(await readJson(req));
     const file = await probe.paths.fileWithoutSymlinks(request.path, 'path');
-    const release = probeSlots.tryAcquire();
-    if (!release) {
-      throw Object.assign(
-        new HttpError(503, 'busy', `${probeSlots.capacity} probe(s) already running; retry later`),
-        { headers: { 'retry-after': String(PROBE_RETRY_AFTER_S) } },
-      );
-    }
     const controller = new AbortController();
     activeSnapshots.add(controller);
     const onClose = () => {
@@ -266,11 +266,10 @@ export function createHandler({ token, queue, hyperframes, remotion, assembler, 
     };
     res.on('close', onClose);
     try {
-      send(res, 200, publicProbe(await probe.prober.probe(file, { signal: controller.signal })));
+      send(res, 200, publicProbe(await probe.prober.probe(file, { signal: controller.signal, limited: true })));
     } finally {
       res.off('close', onClose);
       activeSnapshots.delete(controller);
-      release();
     }
   }
 

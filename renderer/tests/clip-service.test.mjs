@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
-import { CLIP_PLACEHOLDER } from '../lib/clip.mjs';
+import { CLIP_PLACEHOLDER, ClipFitter, estimateClipWorkBytes } from '../lib/clip.mjs';
+import { MediaProber } from '../lib/probe.mjs';
 import { stageTemplate } from '../lib/templates.mjs';
-import { argValue, makeMediaRoot, readCalls, startService, waitFor } from './support/helpers.mjs';
+import { RENDERER_ROOT, argValue, fakeCommand, isAlive, makeMediaRoot, readCalls, startService, statusFile, waitFor } from './support/helpers.mjs';
 
 /**
  * `POST /probe` and the character_clip scenes through the HTTP API, with the fake tools (tests/support/fake-tools.mjs):
@@ -12,7 +14,7 @@ import { argValue, makeMediaRoot, readCalls, startService, waitFor } from './sup
  * with the frames it was asked for, the fake engines write into their output what the folder they rendered held.
  */
 
-const ENV = ['FAKE_CALLS_FILE', 'FAKE_HF_MODE', 'FAKE_HF_SLEEP_MS', 'FAKE_PROBE_SLEEP_MS', 'FAKE_COUNT_SLEEP_MS', 'FAKE_FIT_FRAME_DELTA', 'FAKE_FIT_SIZE', 'FAKE_FF_FAIL_ON'];
+const ENV = ['FAKE_CALLS_FILE', 'FAKE_HF_MODE', 'FAKE_HF_SLEEP_MS', 'FAKE_PROBE_SLEEP_MS', 'FAKE_COUNT_SLEEP_MS', 'FAKE_NO_PACKET_COUNT', 'FAKE_FIT_FRAME_DELTA', 'FAKE_FIT_SIZE', 'FAKE_FF_FAIL_ON', 'FAKE_PID_FILE'];
 /** The clip the tests use: 4 s at 25 fps, 1280×720, with sound (like a Flow clip). */
 const CLIP = 'fake clip frames=100 fps=25 width=1280 height=720 audio';
 const CLIP_VARS = { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 };
@@ -67,14 +69,42 @@ describe('POST /probe', () => {
     assert.equal(calls[0].args.at(-1), path.join(await realRoot(media), 'characters', 'c1', 'clips', 'c03.mp4'));
   });
 
-  it('counts the frames when the container has no frame count (WebM)', async () => {
+  it('counts the frames when the container has no frame count (WebM): packets first, no decoding', async () => {
     const response = await probe({ path: 'characters/c1/clips/flow.webm' });
     assert.equal(response.status, 200, JSON.stringify(response.body));
     assert.equal(response.body.frames, 101);
     assert.equal(response.body.has_audio, false);
     const calls = (await readCalls(callsFile)).filter((call) => call.tool === 'ffprobe');
     assert.equal(calls.length, 2);
-    assert.ok(calls[1].args.includes('-count_frames'));
+    assert.ok(calls[1].args.includes('-count_packets') && !calls[1].args.includes('-count_frames'));
+    assert.equal(calls[1].args[calls[1].args.indexOf('-select_streams') + 1], '0');
+  });
+
+  it('decodes and counts the frames only when the packet count is missing (T18g L2)', async () => {
+    process.env.FAKE_NO_PACKET_COUNT = '1';
+    const response = await probe({ path: 'characters/c1/clips/flow.webm' });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(response.body.frames, 101);
+    const calls = (await readCalls(callsFile)).filter((call) => call.tool === 'ffprobe');
+    assert.deepEqual(calls.slice(1).map((call) => (call.args.includes('-count_packets') ? 'packets' : 'frames')), ['packets', 'frames']);
+  });
+
+  it('maps and counts the video stream the probe found, not "the first video" (an attached picture comes first) (T18g L1)', async () => {
+    await put(media, 'characters/c1/clips/cover.mp4', 'fake clip frames=100 fps=25 cover audio nonb');
+    const response = await probe({ path: 'characters/c1/clips/cover.mp4' });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.deepEqual([response.body.width, response.body.height, response.body.frames], [1920, 1080, 100]);
+    const calls = (await readCalls(callsFile)).filter((call) => call.tool === 'ffprobe');
+    assert.equal(calls[1].args[calls[1].args.indexOf('-select_streams') + 1], '1', 'stream 1, behind the picture');
+  });
+
+  it('refuses a playlist named .mp4: the demuxer is not in the whitelist (T18g M1)', async () => {
+    await put(media, 'characters/c1/clips/playlist.mp4', '#EXTM3U\n#EXTINF:4,\n/etc/passwd\n#EXT-X-ENDLIST\n');
+    const response = await probe({ path: 'characters/c1/clips/playlist.mp4' });
+    assert.deepEqual([response.status, response.body.error.code], [422, 'invalid_media']);
+    const calls = (await readCalls(callsFile)).filter((call) => call.tool === 'ffprobe');
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0].args.slice(0, 4), ['-protocol_whitelist', 'file', '-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm']);
   });
 
   it('refuses a file without a video stream (422 invalid_media)', async () => {
@@ -222,6 +252,7 @@ describe('character_clip scenes (fitted clip, both engines)', () => {
     assert.equal(argValue(render.args, '--composition'), 'index.html');
 
     assert.deepEqual(await readdir(path.join(media.mediaRoot, dir), { recursive: true }), before, 'nothing added to the scene folder (no _vendor, no fitted clip)');
+    assert.equal((await stat(path.join(media.mediaRoot, dir, 'media', 'clip.mp4'))).nlink, 1, 'the hard links of the work copy went with it');
     assert.ok((await readFile(path.join(media.mediaRoot, dir, 'index.html'), 'utf8')).includes(`src="${CLIP_PLACEHOLDER}"`), 'the original page keeps its placeholder');
     await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'cc-hold', 'work')), 'work folder removed');
   });
@@ -303,6 +334,7 @@ describe('character_clip scenes (fitted clip, both engines)', () => {
     assert.equal(job.composition_dir, path.join(root, 'renders', '.service', 'rm-cc', 'work', 'composition'));
     assert.equal(job.composition, 'character-clip');
     assert.deepEqual(await readdir(path.join(media.mediaRoot, 'rscenes', 'cc', 'media')), ['clip.mp4'], 'original media folder untouched');
+    assert.equal((await stat(path.join(media.mediaRoot, 'rscenes', 'cc', 'media', 'clip.mp4'))).nlink, 1, 'link count back to 1 once the work folder is gone');
 
     const mismatch = await api.request('POST', '/renders', { body: { ...body, id: 'rm-cc-bad', variables: { ...body.variables, clip_frames: 120 } } });
     assert.deepEqual([mismatch.status, mismatch.body.error.code], [422, 'clip_mismatch']);
@@ -327,4 +359,178 @@ describe('character_clip scenes (fitted clip, both engines)', () => {
     assert.deepEqual(await readdir(path.join(media.mediaRoot, 'renders', '.staging')), []);
     await rm(path.join(media.mediaRoot, 'stills'), { recursive: true, force: true });
   });
+
+  it('a snapshot whose FFmpeg fit fails answers 500 snapshot_failed with the tail and leaves no staging (T18g)', async () => {
+    const dir = await hyperframesScene('still-fail', 6);
+    process.env.FAKE_FF_FAIL_ON = 'setpts';
+    const failed = await api.request('POST', '/snapshots', { body: { composition_dir: dir, at: [1], output_dir: 'stills/cc4', variables: CLIP_VARS } });
+    assert.deepEqual([failed.status, failed.body.error.code], [500, 'snapshot_failed']);
+    assert.match(failed.body.error.message, /^fit clip: exit 1/);
+    assert.ok(failed.body.error.log_tail.some((line) => line.startsWith('[fit] ')));
+    assert.deepEqual(await readdir(path.join(media.mediaRoot, 'renders', '.staging')), []);
+    assert.equal((await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes').length, 0);
+  });
+
+  it('refuses a playlist named .mp4 at submit (the whitelist leaves no demuxer for it), for both engines (T18g M1)', async () => {
+    const dir = await hyperframesScene('playlist', 6, '#EXTM3U\n#EXTINF:4,\n/etc/passwd\n#EXT-X-ENDLIST\n');
+    const hf = await api.request('POST', '/renders', { body: hfBody('cc-playlist', dir) });
+    assert.deepEqual([hf.status, hf.body.error.code], [422, 'invalid_media']);
+    await put(media, 'rscenes/playlist/media/clip.mp4', '#EXTM3U\n#EXTINF:4,\n/etc/passwd\n#EXT-X-ENDLIST\n');
+    const rm = await api.request('POST', '/renders', {
+      body: { id: 'rm-playlist', engine: 'remotion', template: 'character_clip', composition_dir: 'rscenes/playlist', output: 'renders/rm-playlist/scene.mp4', fps: 30, frames: 180, variables: { ...CLIP_VARS, duration_s: 6 } },
+    });
+    assert.deepEqual([rm.status, rm.body.error.code], [422, 'invalid_media']);
+    const calls = await readCalls(callsFile);
+    assert.equal(calls.filter((call) => call.tool === 'ffmpeg' || call.tool === 'hyperframes' || call.tool === 'remotion-job').length, 0);
+    assert.ok(calls.filter((call) => call.tool === 'ffprobe').every((call) => call.args.includes('-format_whitelist')));
+  });
+
+  it('fits the video stream the probe found when an attached picture comes first (-map 0:1) (T18g L1)', async () => {
+    const dir = await hyperframesScene('covered', 6, `${CLIP} cover`);
+    await api.request('POST', '/renders', { body: hfBody('cc-cover', dir) });
+    const done = await finished('cc-cover');
+    assert.equal(done.status, 'done', JSON.stringify(done));
+    const fit = (await readCalls(callsFile)).find((call) => call.tool === 'ffmpeg' && call.args.includes('-frames:v'));
+    assert.deepEqual(fit.args.slice(fit.args.indexOf('-map'), fit.args.indexOf('-map') + 2), ['-map', '0:1']);
+    assert.deepEqual(fit.args.slice(fit.args.indexOf('-format_whitelist'), fit.args.indexOf('-i') + 1), ['-format_whitelist', 'mov,mp4,m4a,3gp,3g2,mj2,matroska,webm', '-i']);
+  });
+
+  it('refuses a clip_fps sent as text at submit, for both engines (T18g)', async () => {
+    const dir = await hyperframesScene('textfps', 6);
+    const hf = await api.request('POST', '/renders', { body: hfBody('cc-textfps', dir, { clip_fps: '25' }) });
+    assert.deepEqual([hf.status, hf.body.error.code], [422, 'invalid_value']);
+    const rm = await api.request('POST', '/renders', {
+      body: { id: 'rm-textfps', engine: 'remotion', template: 'character_clip', composition_dir: 'rscenes/cc', output: 'renders/rm-textfps/scene.mp4', fps: 30, frames: 180, variables: { ...CLIP_VARS, clip_fps: '25', duration_s: 6 } },
+    });
+    assert.deepEqual([rm.status, rm.body.error.code], [422, 'invalid_value']);
+  });
+
+  it('a shutdown while FFmpeg fits the clip: interrupted, FFmpeg killed, no work folder (T18g)', async () => {
+    const dir = await hyperframesScene('stop-fit', 6);
+    const pidFile = path.join(media.base, 'fit-shutdown.pid');
+    Object.assign(process.env, { FAKE_HF_SLEEP_MS: '30000', FAKE_PID_FILE: pidFile });
+    assert.equal((await api.request('POST', '/renders', { body: hfBody('cc-stop-fit', dir) })).status, 202);
+    await waitFor(async () => (await readFile(pidFile, 'utf8').catch(() => '')) !== '');
+    await api.close();
+    const stopped = JSON.parse(await readFile(statusFile(media, 'cc-stop-fit'), 'utf8'));
+    assert.deepEqual([stopped.status, stopped.error_code], ['failed', 'interrupted']);
+    const pid = Number(await readFile(pidFile, 'utf8'));
+    await waitFor(async () => !(await isAlive(pid)), 3000);
+    await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'cc-stop-fit', 'work')));
+    assert.equal((await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === 'render').length, 0, 'never rendered');
+    api = await startService(media);
+  });
+
+  it('a fit that eats the render timeout fails the job as a timeout, FFmpeg killed (T18g)', async () => {
+    await api.close();
+    api = await startService(media, { renderTimeoutMs: 1500 });
+    const dir = await hyperframesScene('slow-fit', 6);
+    const pidFile = path.join(media.base, 'fit-timeout.pid');
+    Object.assign(process.env, { FAKE_HF_SLEEP_MS: '20000', FAKE_PID_FILE: pidFile });
+    assert.equal((await api.request('POST', '/renders', { body: hfBody('cc-slow-fit', dir) })).status, 202);
+    const failed = await finished('cc-slow-fit');
+    assert.equal(failed.status, 'failed');
+    assert.equal(failed.error, 'fit clip: timed out');
+    await waitFor(async () => !(await isAlive(Number(await readFile(pidFile, 'utf8')))), 3000);
+    await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'cc-slow-fit', 'work')));
+    assert.equal((await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === 'render').length, 0, 'never rendered');
+  });
+
+  it('checks the free space again after the fit, with the clip frames added (507 for the job and the snapshot) (T18g M2)', async () => {
+    await api.close();
+    api = await startService(media, { minFreeGb: 10 });
+    const GB = 1024 ** 3;
+    const extra = estimateClipWorkBytes(180);
+    // Plenty before the fit; right after it only the plain 10 GB, which leaves nothing for the frames.
+    api.service.hyperframes.measureFree = async () => ((await readCalls(callsFile)).some((call) => call.tool === 'ffmpeg') ? 10 * GB + extra - 1 : 50 * GB);
+    const dir = await hyperframesScene('space', 6);
+
+    await api.request('POST', '/renders', { body: hfBody('cc-space', dir) });
+    const failed = await finished('cc-space');
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.error, /^not enough free disk space on MEDIA_ROOT: .* at least 10 GB required \(RENDER_MIN_FREE_GB\) plus ~[\d.]+ GB for the frames of the character clip$/);
+    assert.equal((await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === 'render').length, 0, 'not rendered');
+    await assert.rejects(stat(path.join(media.mediaRoot, 'renders', '.service', 'cc-space', 'work')));
+
+    const snapshot = await api.request('POST', '/snapshots', { body: { composition_dir: dir, at: [1], output_dir: 'stills/space', variables: CLIP_VARS } });
+    assert.deepEqual([snapshot.status, snapshot.body.error.code], [507, 'insufficient_storage']);
+    assert.deepEqual(await readdir(path.join(media.mediaRoot, 'renders', '.staging')), []);
+
+    const remotionBody = { id: 'rm-space', engine: 'remotion', template: 'character_clip', composition_dir: 'rscenes/cc', output: 'renders/rm-space/scene.mp4', fps: 30, frames: 180, variables: { ...CLIP_VARS, duration_s: 6 } };
+    await api.request('POST', '/renders', { body: remotionBody });
+    const remotionFailed = await finished('rm-space');
+    assert.equal(remotionFailed.status, 'failed');
+    assert.match(remotionFailed.error, /plus ~[\d.]+ GB for the frames of the character clip$/);
+
+    // With the room, the same scene renders.
+    api.service.hyperframes.measureFree = async () => 50 * GB;
+    await api.request('POST', '/renders', { body: hfBody('cc-space-ok', dir) });
+    assert.equal((await finished('cc-space-ok')).status, 'done');
+  });
+
+  it('submit-time checks of a clip take a PROBE_CONCURRENCY slot: 503 busy + Retry-After while it is taken (T18g L5)', async () => {
+    await api.close();
+    api = await startService(media, { probeConcurrency: 1 });
+    await put(media, 'characters/c1/clips/c03.mp4', CLIP);
+    const dir = await hyperframesScene('slot', 6);
+    process.env.FAKE_PROBE_SLEEP_MS = '1500';
+    const holding = api.request('POST', '/probe', { body: { path: 'characters/c1/clips/c03.mp4' } });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const refused = await api.request('POST', '/renders', { body: hfBody('cc-slot', dir) });
+    assert.deepEqual([refused.status, refused.body.error.code, refused.headers.get('retry-after')], [503, 'busy', '1']);
+    assert.equal((await api.request('GET', '/renders/cc-slot')).status, 404, 'nothing queued');
+    const remotion = await api.request('POST', '/renders', {
+      body: { id: 'rm-slot', engine: 'remotion', template: 'character_clip', composition_dir: 'rscenes/cc', output: 'renders/rm-slot/scene.mp4', fps: 30, frames: 180, variables: { ...CLIP_VARS, duration_s: 6 } },
+    });
+    assert.deepEqual([remotion.status, remotion.body.error.code], [503, 'busy']);
+
+    assert.equal((await holding).status, 200);
+    delete process.env.FAKE_PROBE_SLEEP_MS;
+    assert.equal((await api.request('POST', '/renders', { body: hfBody('cc-slot', dir) })).status, 202, 'free again');
+    assert.equal((await finished('cc-slot')).status, 'done', 'the job itself never waits for a slot');
+  });
+
+  it('reports clip_fit on /health: sha256 of lib/clip.mjs and remotion/src/clip-fit.js (T18g)', async () => {
+    const hash = createHash('sha256');
+    for (const [name, file] of [['clip.mjs', 'lib/clip.mjs'], ['clip-fit.js', 'remotion/src/clip-fit.js']]) {
+      hash.update(name).update('\0').update(await readFile(path.join(RENDERER_ROOT, file))).update('\0');
+    }
+    const health = await api.request('GET', '/health', { token: null });
+    assert.match(health.body.clip_fit, /^[0-9a-f]{64}$/);
+    assert.equal(health.body.clip_fit, hash.digest('hex'));
+  });
+});
+
+describe('the fit is planned from the request numbers (T18g L4)', () => {
+  let media;
+  let fitter;
+
+  before(async () => {
+    media = await makeMediaRoot();
+    fitter = new ClipFitter({ ffmpeg: fakeCommand('ffmpeg'), prober: new MediaProber({ ffprobe: fakeCommand('ffprobe') }) });
+  });
+
+  after(() => media.cleanup());
+
+  /** [label, clip text, clip_frames, clip_fps, scene frames at 30 fps, mode, speed] — the rate sits on, or just beside, a boundary. */
+  const cases = [
+    ['29.97 fps, rate 1.0 (999 frames into 1000 scene frames) → trim', 'frames=999 fps=29.97', 999, 29.97, 1000, 'trim', 1],
+    ['29.97 fps, just under 1.0 (998 into 1000) → slow', 'frames=998 fps=29.97', 998, 29.97, 1000, 'slow', 998 / 29.97 / (1000 / 30)],
+    ['23.976 fps, rate 1.0 (4995 into 6250) → trim', 'frames=4995 fps=23.976', 4995, 23.976, 6250, 'trim', 1],
+    ['23.976 fps, rate 0.8 (1998 into 3125) → slow at 0.8, no hold', 'frames=1998 fps=23.976', 1998, 23.976, 3125, 'slow', 0.8],
+    ['23.976 fps, just under 0.8 (1997 into 3125) → hold', 'frames=1997 fps=23.976', 1997, 23.976, 3125, 'hold', 0.8],
+  ];
+  for (const [label, text, clipFrames, clipFps, sceneFrames, mode, speed] of cases) {
+    it(label, async () => {
+      const compositionDir = path.join(media.mediaRoot, 'plan', label.replace(/\W+/g, '-'), 'scene');
+      await mkdir(path.join(compositionDir, 'media'), { recursive: true });
+      await writeFile(path.join(compositionDir, 'media', 'clip.mp4'), `fake clip ${text}`);
+      const { plan } = await fitter.stage({
+        compositionDir, targetDir: `${compositionDir}-work`, variables: { clip: 'media/clip.mp4', clip_frames: clipFrames, clip_fps: clipFps }, sceneFrames, fps: 30, timeoutMs: 20_000,
+      });
+      assert.equal(plan.mode, mode);
+      assert.ok(Math.abs(plan.speed - speed) < 1e-9, `speed ${plan.speed} vs ${speed}`);
+    });
+  }
 });

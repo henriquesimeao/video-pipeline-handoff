@@ -11,6 +11,10 @@
  * FAKE_LOUDNORM_TYPE: normalization type of every loudnorm block (default: linear when `linear=true`, else dynamic).
  * FAKE_EBUR128_I, FAKE_EBUR128_PEAK: integrated loudness and true peak of the ebur128 summary (default -14.1, -1.4).
  * FAKE_FFPROBE_FAIL_ON: an ffprobe call whose file path contains this text exits 1.
+ * FAKE_NO_PACKET_COUNT=1: the `-count_packets` ffprobe answers without a count (the frame count is decoded instead).
+ * A media-probe ffprobe (clips) reads the file text: `#EXTM3U` at the start is format `hls` (refused, as the real
+ * ffprobe does, when `-format_whitelist` leaves it out); the word `cover` puts an attached picture as stream 0;
+ * 24000/1001 and 30000/1001 fps are reported as the exact ratio.
  * FAKE_REMOTION_FRAME_DELTA: frames added to what the fake Remotion render writes (e.g. -1).
  * remotion (`--version`, `render --job=<file>`) stands in for bin/remotion-render.mjs; FAKE_HF_MODE and
  * FAKE_HF_SLEEP_MS / FAKE_PID_FILE apply to it too.
@@ -67,12 +71,18 @@ function fakeMediaSpec(file) {
   const framesGiven = json.frames ?? token('frames');
   const duration = Number(json.duration ?? token('duration') ?? (framesGiven === undefined ? 2 : Number(framesGiven) / fps));
   const frames = Number(framesGiven ?? Math.round(duration * fps));
-  const rate = Number.isInteger(fps) ? `${fps}/1` : `${Math.round(fps * 1000)}/1000`;
+  // NTSC rates are reported as the exact ratio (30000/1001), the way real files carry them.
+  const ntsc = [[24000, 1001], [30000, 1001], [60000, 1001]].find(([num, den]) => Math.abs(num / den - fps) < 0.0015);
+  const rate = ntsc ? `${ntsc[0]}/${ntsc[1]}` : Number.isInteger(fps) ? `${fps}/1` : `${Math.round(fps * 1000)}/1000`;
 
   return {
     video: json.video !== false && !/\bnovideo\b/.test(content),
     audio: json.audio === true || /\baudio\b/.test(content),
     nb: json.nb_frames !== false && !/\bnonb\b/.test(content),
+    // `cover`: an attached picture is stream 0 and the video stream 1 (an MP3-style cover in an MP4).
+    cover: /\bcover\b/.test(content),
+    // A playlist is what ffprobe would call `hls`; anything else is an MP4.
+    format: content.startsWith('#EXTM3U') ? 'hls,applehttp' : (json.format_name ?? 'mov,mp4,m4a,3gp,3g2,mj2'),
     codec: json.codec ?? 'h264',
     width: Number(json.width ?? token('width') ?? 1920),
     height: Number(json.height ?? token('height') ?? 1080),
@@ -106,10 +116,22 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('avg_frame_rate'))) {
     await sleep(Number(process.env.FAKE_PROBE_SLEEP_MS));
   }
   const spec = fakeMediaSpec(args.at(-1));
+  // The real ffprobe fails on a file whose demuxer is not in `-format_whitelist`.
+  const whitelist = args.includes('-format_whitelist') ? args[args.indexOf('-format_whitelist') + 1].split(',') : null;
+  if (whitelist && !spec.format.split(',').some((name) => whitelist.includes(name))) {
+    console.error(`${args.at(-1)}: Invalid data found when processing input`);
+    process.exit(1);
+  }
   const streams = [];
+  if (spec.video && spec.cover) {
+    streams.push({
+      index: 0, codec_type: 'video', codec_name: 'mjpeg', width: 600, height: 600, pix_fmt: 'yuvj420p',
+      avg_frame_rate: '0/0', r_frame_rate: '90000/1', disposition: { attached_pic: 1 },
+    });
+  }
   if (spec.video) {
     streams.push({
-      index: 0, codec_type: 'video', codec_name: spec.codec, width: spec.width, height: spec.height, pix_fmt: spec.pix_fmt,
+      index: streams.length, codec_type: 'video', codec_name: spec.codec, width: spec.width, height: spec.height, pix_fmt: spec.pix_fmt,
       avg_frame_rate: spec.rate, r_frame_rate: spec.rate, ...(spec.nb ? { nb_frames: String(spec.frames) } : {}),
       duration: String(spec.duration), disposition: { attached_pic: 0 },
     });
@@ -117,13 +139,17 @@ if (tool === 'ffprobe' && args.some((arg) => arg.includes('avg_frame_rate'))) {
   if (spec.audio) {
     streams.push({ index: streams.length, codec_type: 'audio', codec_name: 'aac', disposition: { attached_pic: 0 } });
   }
-  console.log(JSON.stringify({ streams, format: { duration: String(spec.duration) } }));
-} else if (tool === 'ffprobe' && args.some((arg) => arg.includes('nb_read_frames'))) {
-  // Frame count of lib/probe.mjs countFramesArgs: the spec's frames (FAKE_COUNT_SLEEP_MS sleeps first).
+  console.log(JSON.stringify({ streams, format: { duration: String(spec.duration), format_name: spec.format } }));
+} else if (tool === 'ffprobe' && args.some((arg) => arg.includes('nb_read_packets') || arg.includes('nb_read_frames'))) {
+  // Frame count of lib/probe.mjs countPacketsArgs / countFramesArgs: the spec's frames (FAKE_COUNT_SLEEP_MS sleeps
+  // first; FAKE_NO_PACKET_COUNT makes the packet count come back empty, so the decoding count is used). The call
+  // is recorded with the stream it was asked to select (`-select_streams`).
   if (Number(process.env.FAKE_COUNT_SLEEP_MS ?? 0) > 0) {
     await sleep(Number(process.env.FAKE_COUNT_SLEEP_MS));
   }
-  console.log(JSON.stringify({ streams: [{ nb_read_frames: String(fakeMediaSpec(args.at(-1)).frames) }] }));
+  const field = args.some((arg) => arg.includes('nb_read_packets')) ? 'nb_read_packets' : 'nb_read_frames';
+  const empty = field === 'nb_read_packets' && process.env.FAKE_NO_PACKET_COUNT === '1';
+  console.log(JSON.stringify({ streams: [empty ? {} : { [field]: String(fakeMediaSpec(args.at(-1)).frames) }] }));
 } else if (tool === 'ffprobe' && args.some((arg) => arg.includes('codec_type,codec_name'))) {
   // Output check of a Remotion render (lib/remotion.mjs probeOutputArgs): a 1920x1080 30 fps yuv420p H.264 stream
   // with the `duration=`/`frames=` the fake child wrote, no audio; FAKE_REMOTION_PROBE (JSON) overrides fields
