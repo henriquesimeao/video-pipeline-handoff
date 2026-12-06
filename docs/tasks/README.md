@@ -77,7 +77,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T14c | concluída, revisada e integrada (com T14f); 1859 testes na main; «Renderizar» e worker `supervisor-render` no ar |
 | T14f | concluída e integrada: cauda de 1 s após a última palavra, ids de render por etapa, prazo contado do início no serviço, final desatualizado bloqueia upload, planejamento O(N) |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
-| T15 | a especificar |
+| T15 | thumbnail: 1 arte × 3 layouts (decisão 99) — em execução no worktree t15 |
 | T16 | a especificar |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)
