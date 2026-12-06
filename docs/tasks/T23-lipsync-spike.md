@@ -16,12 +16,12 @@ the panel**. Two parts:
 ## Prerequisites (owner)
 1. **Host install for Part B**: Homebrew `ffmpeg` — **approved and installed** (06/12/2026, ffmpeg 9.1). Also **approved** (06/12/2026): a Python 3.12
    venv made with `uv` (the host has Python 3.15, too new for the ML wheels) with MuseTalk and its weights, all under
-   `~/video-pipeline-spikes/musetalk/` (outside the repository, nothing committed).
+   `~/video-pipeline-spikes/musetalk/` (outside the repository, nothing committed); OpenCV (`opencv-python`) goes in the same venv for the grid alignment.
 2. **No Flow clips** (owner, 06/12/2026): the example clips are created by the system. (a) **Still clip**: the A2 `base.jpg` (the approved portrait) turned into
    a video on the host with FFmpeg (slow zoom/drift, no cost). (b) **One Omni clip**: Claude runs the existing `pipeline:clip-spike`
    (T18c) with Cogwick, refs `sheet,set`, `--duration=8 --resolution=720p --aspect=16:9`, ~US$ 0.56, prompt: medium close-up, front-facing,
    centred, calm small head movements and blinking, **mouth closed, not speaking**, workshop set (+ the character's prompt suffix). Any
-   sound Omni adds is discarded. Output `spikes/clips/<timestamp>/clip.mp4` on the `local` disk. Spike total ~US$ 0.89 (9 images + this clip).
+   sound Omni adds is discarded. Output `spikes/clips/<timestamp>/clip.mp4` on the `local` disk. Spike total ~US$ 0.68 (grid + this clip), ~US$ 1.01 if the edits fallback is needed.
 3. **Test audio**: two scenes of the elevator demo (Demo Channel, voice of the channel, en-US, test mode 24 kHz): one short (5–8 s) and
    one long (20–30 s). Claude picks them and tells the owner which.
 
@@ -37,23 +37,30 @@ Nothing in `server.mjs` uses it. Check: `docker compose run --rm --no-deps rende
 - `pipeline:lipsync-input {video} {scene_id}`: copies the scene's narration WAV and its narration text (without audio tags) to
   `spikes/lipsync/input/<scene_id>/{audio.wav,dialog.txt}` on the `local` disk (the renderer reads it under `MEDIA_ROOT`). Prints
   duration and sample rate.
-- `pipeline:mouth-spike {--character=} {--base=} {--force}`: builds one mouth set in `spikes/lipsync/mouths/<timestamp>/`:
+- `pipeline:mouth-spike {--character=} {--base=} {--generate-base} {--mode=grid|edits} {--boxes-only=} {--force}`: builds one mouth set in `spikes/lipsync/mouths/<timestamp>/`:
   1. **Base** (`base.jpg`, 16:9): by default the character's **approved `portrait_wide`** (owner, 06/12/2026: Cogwick's is front-facing,
      centred, mouth closed, plain teal background, 1376×768), copied with no call, so the face is exactly the approved one. With
      `--base=<path on the local disk>` another image is used; with `--generate-base`, Gemini makes one (approved sheet and set as input
      images: medium close-up, front-facing, head still, relaxed closed mouth, in the set, no text). No approved `portrait_wide` and no
      option → clear error. The moustache covers the upper lip: the mouth prompts must keep it and show the mouth below it.
-  2. **Mouths A–H** (`mouth-A.jpg` … `mouth-H.jpg`): one Gemini edit per shape with **only the base as input image**: "Return the same
-     image unchanged in every pixel except the mouth, which now shows: {shape}". Shapes (Rhubarb): A closed, lips pressed (P B M); B
-     slightly open, teeth together (K S T EE); C open (EH AE); D wide open (AA); E slightly rounded (AO ER); F puckered (UW OW W); G upper
-     teeth on lower lip (F V); H tongue behind upper teeth, open (L). X = the base itself.
-  3. **Eyes closed** (`blink.jpg`): one more edit, same rule, eyes closed.
+  2. **Mouths A–H + eyes closed, `--mode=grid` (default; owner, 06/12/2026: one paid call)**: **one** Gemini call, size **4K**, with
+     **only the base as input image**, asking for a 3×3 grid of the same image (equal cells, no gutters, no borders, no labels), identical
+     except: row 1 mouths A, B, C; row 2 D, E, F; row 3 G, H, eyes closed (mouth X). Saves `grid.jpg` and cuts it into 9 equal cells with
+     GD, scaled to the base size: `cell-A.jpg` … `cell-H.jpg`, `cell-blink.jpg`. The cells are **not** used directly: the faces in a grid
+     shift a little, so Claude aligns them to the base on the host (Part B tooling, OpenCV) and writes `mouth-*.jpg`/`blink.jpg`, then
+     runs `--boxes-only=<folder>` (no call) for steps 4–5. ~US$ 0.12.
+  3. **`--mode=edits`** (fallback, used only if the grid cells do not align): one 1K edit per shape and one for the eyes, base only as
+     input image: "Return the same image unchanged in every pixel except the mouth, which now shows: {shape}" → `mouth-A.jpg` …
+     `mouth-H.jpg`, `blink.jpg`. ~US$ 0.33.
+     Shapes (Rhubarb), for both modes: A closed, lips pressed (P B M); B slightly open, teeth together (K S T EE); C open (EH AE); D wide
+     open (AA); E slightly rounded (AO ER); F puckered (UW OW W); G upper teeth on lower lip (F V); H tongue behind upper teeth, open (L).
+     X = the base itself. The moustache stays unchanged; the mouth shows below it.
   4. **Boxes**: for each variant, the bounding box of the pixel difference to the base (threshold configurable, padded 15%). Union for
      the mouths → `mouth_box`; blink → `eye_box`. **Drift**: mean absolute difference outside the box per variant. If it is above the
      threshold, Gemini moved the whole image and the patch approach fails for that variant: print it.
   5. `manifest.json`: files, boxes, drift per variant, prompts, tokens and real cost per call (from `usage`, else estimated and labelled
      so), elapsed time.
-  Shows the estimate (9 images, ~US$ 0.33; 10 with `--generate-base`) and asks for confirmation unless `--force`. Missing key, unknown character, no approved
+  Shows the estimate per mode (grid ~US$ 0.12; edits ~US$ 0.33; +~US$ 0.04 with `--generate-base`) and asks for confirmation unless `--force`. Missing key, unknown character, no approved
   sheet/set → clear error, nothing sent. Records **no** `cost_ledger` row (like `pipeline:clip-spike`).
 
 ### A3. Composition `renderer/spikes/lipsync/talking_rhubarb/` (HyperFrames, 1920×1080, 30 fps, duration = audio + 1 s)
@@ -71,7 +78,8 @@ Nothing in `server.mjs` uses it. Check: `docker compose run --rm --no-deps rende
 - Run both recognizers: `pocketSphinx` (English only, uses the dialog) and `phonetic` (any language, needed for pt-BR channels).
 
 ### Tests (Part A)
-Commands: approved `portrait_wide` used as base with no call (default), `--generate-base` request (sheet then set), mouths with the base only, prompts per shape, estimate and confirmation, decline → nothing sent,
+Commands: approved `portrait_wide` used as base with no call (default), `--generate-base` request (sheet then set), grid request (4K, base
+only, one call) and the 9-cell cut on a fixture grid, edits mode (base only, 9 calls), `--boxes-only` makes no call, prompts per shape, estimate and confirmation, decline → nothing sent,
 `--base` and the default skip the base call, missing portrait → error, box and drift maths on fixture images (known diff rectangle, whole-image shift flagged), no ledger row, files
 written, input command copies WAV and strips audio tags. Renderer: `node --test` still green; the composition lints clean.
 
@@ -80,12 +88,16 @@ written, input command copies WAV and strips audio tags. Renderer: `node --test`
    follow its model card). If it has no runnable inference, use the official repository (`TMElyralab/MuseTalk`, v1.5) with PyTorch on
    `mps`. Weights only from the official Hugging Face repos. Record the commit, versions, sha256 of the weights and the license of every
    component (MuseTalk, whisper, DWPose, face parsing, VAE).
-2. Inputs (copied out of the media volume with `docker compose cp`): the same two scene WAVs; base videos = (a) the still clip of
+2. **Grid alignment** (before Part A's render): `renderer/spikes/lipsync/align_cells.py` (OpenCV in the same venv), run by Claude. Per
+   cell: feature match (ORB/SIFT) on the face **outside the mouth** (eyes, glasses, nose, moustache, ears) against `base.jpg`, similarity
+   transform (scale, rotation, shift; refined with ECC), warp to the base, write `mouth-<shape>.jpg`/`blink.jpg`, and report per cell the
+   residual error and inliers. A cell above the residual limit fails; if any mouth cell fails, run `--mode=edits` for the whole set.
+3. Inputs (copied out of the media volume with `docker compose cp`): the same two scene WAVs; base videos = (a) the still clip of
    `base.jpg` (same frame as Part A, fair comparison) and (b) the Omni clip, ping-pong looped with FFmpeg to the audio length (head
    movement); the 720p result is scaled to 1080p for the side-by-side, and the report says so.
-3. Measure: wall time per video second, peak memory, frames where the face was not detected, output resolution and sharpness of the mouth
+4. Measure: wall time per video second, peak memory, frames where the face was not detected, output resolution and sharpness of the mouth
    area in 1080p, artifacts (glasses, moustache, teeth), sync by eye. Mux the WAV in the same way.
-4. Nothing leaves the machine except the weight downloads.
+5. Nothing leaves the machine except the weight downloads.
 
 ## Report and comparison
 - `renderer/spikes/lipsync/README.md` (Part A by the agent; Claude appends Part B): a table per scene and method with s per video second,
