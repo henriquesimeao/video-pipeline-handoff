@@ -4,11 +4,15 @@ Phase 4 (decisions 87, 95, 100, 104, 108, 109). A spike: **nothing enters the te
 the panel**. Two parts:
 - **Part A (Kiro)** — Rhubarb in the renderer image, a spike command that builds Cogwick's mouth set with Gemini, and a HyperFrames
   composition that swaps mouths on Rhubarb's cues. **Kiro: `claude-opus-5.5`, effort `high`** (decision 103: native library built into
-  the image, frame-exact timing, paid API cost). Worktree `t23` (agent `laravel-dev-worktree`, test DB `video_pipeline_testing_t23`),
-  from `main`. Touch only: `docker/renderer/Dockerfile` (new build stage + copy), `renderer/spikes/lipsync/**`,
+  the image, frame-exact timing, paid API cost). Worktree **`t23ls`** (agent `laravel-dev-worktree`, test DB `video_pipeline_testing_t23ls`;
+  `t23a`/`t23b` are other tasks' worktrees, T24a/T24b), from `main`. Touch only: `docker/renderer/Dockerfile` (new build stage + copy), `renderer/spikes/lipsync/**`,
   `app/Console/Commands/MouthSpikeCommand.php`, `app/Console/Commands/LipsyncInputCommand.php`, their tests, `.gitignore`. Allowed:
   `docker compose build renderer`, `docker compose run --rm --no-deps renderer …`, `docker compose run --rm --no-deps app …`; every command
-  under ~8 minutes. **T22b also changes the renderer image** (dotlottie-web): start T23 after T22b is merged, or branch from `t22b`.
+  under ~8 minutes. **T24b also changes the renderer image and `compose.yaml`** (T22 is merged): start T23 after T24b is merged.
+  **Decision 111**: the renderer has no internet and reaches no other service at runtime. Rhubarb is fetched and built at image build time; `run.mjs`
+  only reads and writes the media volume. Do not change the renderer's networks or limits. **Shared image tag**: the compose project
+  name is fixed, so `docker compose build renderer` in the worktree overwrites `video-pipeline-renderer:dev`, which main uses. After the
+  spike, run `docker compose build renderer` from main before main's renderer is recreated.
   The agent **never calls Gemini for real** (tests fake it); the paid run is done by Claude after the owner approves.
 - **Part B (Claude, on the Mac host, outside Docker)** — MuseTalk 1.5 on the example clips (a still clip of the A2 base frame and one Omni clip). The Kiro agents only run `docker compose`, so they
   cannot do this part. Starts only after the owner approves the host install (see Prerequisites).
@@ -106,6 +110,6 @@ written, input command copies WAV and strips audio tags. Renderer: `node --test`
 - `spikes/lipsync/out/compare-<scene>.mp4` (gitignored): Rhubarb pocketSphinx | Rhubarb phonetic | MuseTalk on the still | MuseTalk on the Omni clip, side by side, with the audio.
   The owner watches and decides (next decision).
 
-Acceptance (Part A): `rhubarb --version` in the image; pest green (`-e DB_DATABASE=video_pipeline_testing_t23`); `pint --test`; Larastan;
+Acceptance (Part A): `rhubarb --version` in the image; pest green (`-e DB_DATABASE=video_pipeline_testing_t23ls`); `pint --test`; Larastan;
 never `pest --parallel`; composition lints clean; with the fixture mouth set in `renderer/spikes/lipsync/fixtures/` (flat coloured patches,
 no Gemini), a render exists, has audio, and two renders are frame-identical. Do not commit. Report real output and deviations.
