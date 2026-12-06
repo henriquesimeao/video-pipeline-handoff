@@ -83,7 +83,7 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
 1. Import e validação do roteiro + cadastro de canais, vozes e personagens (Filament).
 2. Áudio por cena (ElevenLabs com timestamps) + legendas.
 3. Visuais com templates + montagem, com teste lado a lado HyperFrames × Remotion.
-4. Personagem: por referências em níveis — banco de clipes → imagem Gemini com as referências → clipe Omni (decisão 104), com lip-sync local (decisões 108–109, spike antes); sprites + Rhubarb depois, se algum canal usar.
+4. Personagem: por referências em níveis — banco de clipes (gerados à mão no Flow, decisão 113) → imagem Gemini com as referências (decisão 104), com lip-sync local (decisões 108–109, spike antes); sprites + Rhubarb depois, se algum canal usar.
 5. Shorts, revisão final e upload.
 
 ## Fluxo de trabalho (Claude → Kiro)

@@ -168,7 +168,7 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 ### Fase 4 — personagem
 - [ ] **Lip-sync (decisões 108–109):** spike local com o Cogwick → Rhubarb + bocas (Docker) × MuseTalk nativo no Mac. Escolher o padrão; API paga (fal.ai/Kling/Sync) só se nenhum local servir.
 - [ ] Se o MuseTalk vencer: como roda em produção (serviço nativo no Mac fora do compose, chamado pelo Laravel; na nuvem, container com GPU) — os agentes Kiro não executam nada fora do `docker compose`.
-- [ ] Cena de personagem mais longa que o clipe base: loop/ping-pong do clipe, dividir em tomadas ou gerar clipe base mais longo (Omni ~US$ 0,07/s).
+- [ ] Cena de personagem mais longa que o clipe base: loop/ping-pong do clipe, dividir em tomadas ou gerar clipe base mais longo (no Flow, à mão — decisão 113).
 - [ ] Nível 2 da decisão 104 (imagem Gemini com referências, sem boca): continua como reserva sem fala, vira clipe base (imagem → vídeo) ou sai.
 - [ ] Shorts 9:16 com personagem falando: recortar o clipe 16:9 (personagem centralizado) ou clipe base 9:16 próprio.
 - [ ] Rhubarb Lip Sync sem build arm64 oficial. **Recomendação:** compilar a v1.14.0 do código num estágio Docker `debian:trixie-slim` (testado em 05/12/2026: binário aarch64 nativo, 4,4 s de fala em ~2,3 s). Decidir na Fase 4. **T23:** compilar em `debian:bookworm-slim`, porque o renderer roda em bookworm (glibc mais antiga que a do trixie).
