@@ -100,10 +100,10 @@ erDiagram
 | channel_id | uuid FK, nullable | null = animação global; a do canal substitui a global de mesma `key` (como templates, decisão 34) |
 | key | string | `^[a-z0-9_]+$`, máx. 64; única por canal e entre as globais (coluna gerada `global_key`, como em templates) |
 | name | string | |
-| disk, path | string | `animations/<id>.json` ou `.lottie` |
-| format | enum | `json` (Lottie) ou `lottie` (dotLottie) |
+| disk, path | string | `animations/<id>-<ulid8>.<json|lottie>` (caminho novo a cada troca de arquivo, T22c) |
+| format | enum | `json` (Lottie) ou `lottie` (dotLottie v1 ou v2, uma animação só) |
 | frames | int | `op − ip` da animação |
-| fps | decimal(6,3) | `fr` |
+| fps | decimal(6,3) | `fr` (máx. 240) |
 | width, height | int | `w`, `h` |
 | sha256 | char(64) | |
 | size_bytes | int | máx. 5 MB |
