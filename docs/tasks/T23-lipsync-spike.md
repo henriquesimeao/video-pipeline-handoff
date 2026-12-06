@@ -17,11 +17,11 @@ the panel**. Two parts:
 1. **Host install for Part B**: Homebrew `ffmpeg` — **approved and installed** (06/12/2026, ffmpeg 9.1). Also **approved** (06/12/2026): a Python 3.12
    venv made with `uv` (the host has Python 3.15, too new for the ML wheels) with MuseTalk and its weights, all under
    `~/video-pipeline-spikes/musetalk/` (outside the repository, nothing committed).
-2. **No Flow clips** (owner, 06/12/2026): the example clips are created by the system. (a) **Still clip**: the A2 `base.jpg` turned into
+2. **No Flow clips** (owner, 06/12/2026): the example clips are created by the system. (a) **Still clip**: the A2 `base.jpg` (the approved portrait) turned into
    a video on the host with FFmpeg (slow zoom/drift, no cost). (b) **One Omni clip**: Claude runs the existing `pipeline:clip-spike`
    (T18c) with Cogwick, refs `sheet,set`, `--duration=8 --resolution=720p --aspect=16:9`, ~US$ 0.56, prompt: medium close-up, front-facing,
    centred, calm small head movements and blinking, **mouth closed, not speaking**, workshop set (+ the character's prompt suffix). Any
-   sound Omni adds is discarded. Output `spikes/clips/<timestamp>/clip.mp4` on the `local` disk. Spike total ~US$ 1 (A2 + this clip).
+   sound Omni adds is discarded. Output `spikes/clips/<timestamp>/clip.mp4` on the `local` disk. Spike total ~US$ 0.89 (9 images + this clip).
 3. **Test audio**: two scenes of the elevator demo (Demo Channel, voice of the channel, en-US, test mode 24 kHz): one short (5–8 s) and
    one long (20–30 s). Claude picks them and tells the owner which.
 
@@ -38,10 +38,11 @@ Nothing in `server.mjs` uses it. Check: `docker compose run --rm --no-deps rende
   `spikes/lipsync/input/<scene_id>/{audio.wav,dialog.txt}` on the `local` disk (the renderer reads it under `MEDIA_ROOT`). Prints
   duration and sample rate.
 - `pipeline:mouth-spike {--character=} {--base=} {--force}`: builds one mouth set in `spikes/lipsync/mouths/<timestamp>/`:
-  1. **Base** (`base.jpg`, 16:9): Gemini image (same model, size and `minimal` thinking as scenes) with the approved **sheet and set** as
-     input images, in that order: medium close-up of the character from the bible, front-facing, head still, centred, relaxed closed mouth
-     (Rhubarb X), in the set, no text. With `--base=<path on the local disk>` (e.g. a frame of a bank clip), that image is used instead,
-     with no call.
+  1. **Base** (`base.jpg`, 16:9): by default the character's **approved `portrait_wide`** (owner, 06/12/2026: Cogwick's is front-facing,
+     centred, mouth closed, plain teal background, 1376×768), copied with no call, so the face is exactly the approved one. With
+     `--base=<path on the local disk>` another image is used; with `--generate-base`, Gemini makes one (approved sheet and set as input
+     images: medium close-up, front-facing, head still, relaxed closed mouth, in the set, no text). No approved `portrait_wide` and no
+     option → clear error. The moustache covers the upper lip: the mouth prompts must keep it and show the mouth below it.
   2. **Mouths A–H** (`mouth-A.jpg` … `mouth-H.jpg`): one Gemini edit per shape with **only the base as input image**: "Return the same
      image unchanged in every pixel except the mouth, which now shows: {shape}". Shapes (Rhubarb): A closed, lips pressed (P B M); B
      slightly open, teeth together (K S T EE); C open (EH AE); D wide open (AA); E slightly rounded (AO ER); F puckered (UW OW W); G upper
@@ -52,7 +53,7 @@ Nothing in `server.mjs` uses it. Check: `docker compose run --rm --no-deps rende
      threshold, Gemini moved the whole image and the patch approach fails for that variant: print it.
   5. `manifest.json`: files, boxes, drift per variant, prompts, tokens and real cost per call (from `usage`, else estimated and labelled
      so), elapsed time.
-  Shows the estimate (10 images, ~US$ 0.40) and asks for confirmation unless `--force`. Missing key, unknown character, no approved
+  Shows the estimate (9 images, ~US$ 0.33; 10 with `--generate-base`) and asks for confirmation unless `--force`. Missing key, unknown character, no approved
   sheet/set → clear error, nothing sent. Records **no** `cost_ledger` row (like `pipeline:clip-spike`).
 
 ### A3. Composition `renderer/spikes/lipsync/talking_rhubarb/` (HyperFrames, 1920×1080, 30 fps, duration = audio + 1 s)
@@ -70,8 +71,8 @@ Nothing in `server.mjs` uses it. Check: `docker compose run --rm --no-deps rende
 - Run both recognizers: `pocketSphinx` (English only, uses the dialog) and `phonetic` (any language, needed for pt-BR channels).
 
 ### Tests (Part A)
-Commands: request bodies (base: sheet then set; mouths: base only), prompts per shape, estimate and confirmation, decline → nothing sent,
-`--base` skips the call, box and drift maths on fixture images (known diff rectangle, whole-image shift flagged), no ledger row, files
+Commands: approved `portrait_wide` used as base with no call (default), `--generate-base` request (sheet then set), mouths with the base only, prompts per shape, estimate and confirmation, decline → nothing sent,
+`--base` and the default skip the base call, missing portrait → error, box and drift maths on fixture images (known diff rectangle, whole-image shift flagged), no ledger row, files
 written, input command copies WAV and strips audio tags. Renderer: `node --test` still green; the composition lints clean.
 
 ## Part B (Claude, host)
