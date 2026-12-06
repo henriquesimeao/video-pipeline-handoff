@@ -25,7 +25,7 @@ export class ProcessFailed extends Error {
   }
 }
 
-function describeFailure(label, result) {
+export function describeFailure(label, result) {
   if (result.error) {
     return `${label}: could not start (${result.error.code ?? result.error.message})`;
   }
