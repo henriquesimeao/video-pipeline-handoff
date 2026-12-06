@@ -84,7 +84,7 @@ describe('remotion requests', () => {
   }
 
   it('maps template keys to Remotion composition ids', () => {
-    assert.deepEqual(['image_motion', 'timeline', 'labeled_diagram', 'narrator_card'].map(remotionCompositionId), ['image-motion', 'timeline', 'labeled-diagram', 'narrator-card']);
+    assert.deepEqual(['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'].map(remotionCompositionId), ['image-motion', 'timeline', 'labeled-diagram', 'narrator-card', 'character-clip']);
   });
 
   it('builds the job file and an argument array without a shell; variables only in the file', () => {

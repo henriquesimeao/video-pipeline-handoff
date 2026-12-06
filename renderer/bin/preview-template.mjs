@@ -18,8 +18,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { renderArgs, snapshotArgs, snapshotFileName } from '../lib/args.mjs';
-import { installVendor, stageWithVariables } from '../lib/composition.mjs';
+import { ClipFitter } from '../lib/clip.mjs';
+import { framesForDuration, installVendor, stageWithVariables } from '../lib/composition.mjs';
 import { loadConfig } from '../lib/config.mjs';
+import { MediaProber } from '../lib/probe.mjs';
 import { runProcess } from '../lib/process.mjs';
 import { stageTemplate } from '../lib/templates.mjs';
 import { makeSampleMedia } from '../tests/support/sample-media.mjs';
@@ -42,21 +44,29 @@ const work = await mkdtemp(path.join(tmpdir(), 'preview-'));
 
 try {
   const media = await makeSampleMedia(config.commands.ffmpeg, path.join(work, 'sample'));
-  const dir = path.join(work, 'scene');
+  let dir = path.join(work, 'scene');
   if (flag('fixture')) {
     await cp(path.join(root, 'fixtures', key), dir, { recursive: true });
     await cp(media.photo, path.join(dir, 'media', 'image.jpg'));
     await cp(media.logo, path.join(dir, 'media', 'logo.png'));
   } else {
-    await stageTemplate({ key, targetDir: dir, durationS, media: { 'image.jpg': key === 'labeled_diagram' ? media.diagram : media.photo, 'logo.png': media.logo } });
+    await stageTemplate({ key, targetDir: dir, durationS, media: { 'image.jpg': key === 'labeled_diagram' ? media.diagram : media.photo, 'logo.png': media.logo, 'clip.mp4': media.clip } });
   }
-  await installVendor(dir, config.gsapFile);
   const variables = {
     duration_s: durationS,
     image: 'media/image.jpg',
     logo: 'media/logo.png',
+    ...(key === 'character_clip' && !flag('fixture') ? { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 } : {}),
     ...JSON.parse(option('vars') ?? '{}'),
   };
+  if (key === 'character_clip' && !flag('fixture')) {
+    // What the service does before rendering a clip scene: a copy of the folder with the fitted clip (lib/clip.mjs).
+    const clips = new ClipFitter({ ffmpeg: config.commands.ffmpeg, prober: new MediaProber({ ffprobe: config.commands.ffprobe }) });
+    ({ dir } = await clips.stage({
+      compositionDir: dir, targetDir: path.join(work, 'fitted'), variables, sceneFrames: framesForDuration(durationS, 30), fps: 30, page: 'index.html', timeoutMs: 120_000,
+    }));
+  }
+  await installVendor(dir, config.gsapFile);
 
   if (flag('render')) {
     const variablesFile = path.join(work, 'variables.json');
@@ -64,7 +74,7 @@ try {
     const output = path.join(work, 'scene.mp4');
     const args = renderArgs({ composition: 'index.html', fps: 30, workers: 1, quality: 'high', videoBitrate: '20M' }, { compositionDir: dir, output, variablesFile });
     const started = Date.now();
-    const result = await runProcess(config.commands.hyperframes, args, { timeoutMs: 600_000, env: { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off' } });
+    const result = await runProcess(config.commands.hyperframes, args, { timeoutMs: 600_000, env: { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off', HYPERFRAMES_EXTRACT_CACHE_DIR: path.join(work, 'extract-cache') } });
     const seconds = ((Date.now() - started) / 1000).toFixed(1);
     if (result.code !== 0) {
       log(result.tail.join('\n'));

@@ -84,6 +84,8 @@ const VARIABLES = {
   timeline: [{ year: '1854', label: 'Elisha Otis demonstrates the safety brake', section: 'History', on_screen_text: 'x' }, { year: 'Long year label', fade_out_ms: 0 }],
   labeled_diagram: [{ image: 'media/image.jpg', title: 'Safety brake', highlight_label: 'Spring pawl', section: 'How it works', on_screen_text: 'y' }],
   narrator_card: [{ channel_name: 'Everyday Engineering', section: 'How it works', logo: 'media/logo.png', fade_in_ms: 150, fade_out_ms: 350 }],
+  // A 1 s clip: held (with the zoom) at 47, 120 and 900 frames.
+  character_clip: [{ clip: 'media/clip.mp4', clip_frames: 25, clip_fps: 25, on_screen_text: 'Cogwick points at the counterweight', logo: 'media/logo.png' }],
 };
 
 describe('Remotion timelines = GSAP (same tweens, every frame)', { skip: hasGsap ? false : `no GSAP at ${GSAP_FILE} (renderer image only)` }, () => {
@@ -189,7 +191,7 @@ describe('Remotion variable cleaning = _shared/scene.js', () => {
 
   it('Remotion sources stay deterministic and text-only (no random, timers, network, raw HTML)', async () => {
     const dir = path.join(RENDERER_ROOT, 'remotion', 'src');
-    for (const file of ['components.jsx', 'kit.js', 'motion.js', 'scenes.js', 'metadata.js', 'Root.jsx', 'index.jsx', 'templates/ImageMotion.jsx', 'templates/TimelineScene.jsx', 'templates/LabeledDiagram.jsx', 'templates/NarratorCard.jsx']) {
+    for (const file of ['components.jsx', 'kit.js', 'motion.js', 'scenes.js', 'clip-fit.js', 'metadata.js', 'Root.jsx', 'index.jsx', 'templates/ImageMotion.jsx', 'templates/TimelineScene.jsx', 'templates/LabeledDiagram.jsx', 'templates/NarratorCard.jsx', 'templates/CharacterClip.jsx']) {
       const source = await readFile(path.join(dir, file), 'utf8');
       for (const forbidden of [/Math\.random/, /setTimeout|setInterval|requestAnimationFrame/, /Date\.now|new Date/, /dangerouslySetInnerHTML|innerHTML/, /fetch\(|XMLHttpRequest|https?:\/\/(?!127\.0\.0\.1)/]) {
         assert.ok(!forbidden.test(source), `${file} matches ${forbidden}`);

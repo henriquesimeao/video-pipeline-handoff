@@ -16,8 +16,10 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { remotionArgs, remotionJob, renderArgs, REMOTION_TEMPLATES } from '../lib/args.mjs';
+import { ClipFitter } from '../lib/clip.mjs';
 import { installVendor } from '../lib/composition.mjs';
 import { loadConfig, REMOTION_CHILD } from '../lib/config.mjs';
+import { MediaProber } from '../lib/probe.mjs';
 import { runProcess } from '../lib/process.mjs';
 import { framesToSeconds, stageTemplate } from '../lib/templates.mjs';
 import { makeSampleMedia } from '../tests/support/sample-media.mjs';
@@ -39,10 +41,23 @@ const SAMPLES = {
   timeline: { year: '1854', label: 'Elisha Otis demonstrates the safety brake', section: 'History' },
   labeled_diagram: { image: 'media/image.jpg', title: 'Safety brake', highlight_label: 'Spring pawl', section: 'How it works' },
   narrator_card: { channel_name: 'Everyday Engineering', section: 'How it works' },
+  // The sample clip (4 s, 25 fps); the service would fit it, here ClipFitter does it before each engine renders.
+  character_clip: { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 },
 };
 
 const config = loadConfig({ ...process.env, RENDERER_TOKEN: process.env.RENDERER_TOKEN || 'x'.repeat(16) });
 const work = await mkdtemp(path.join(tmpdir(), 'compare-'));
+const clips = new ClipFitter({ ffmpeg: config.commands.ffmpeg, prober: new MediaProber({ ffprobe: config.commands.ffprobe }) });
+
+/** character_clip: the fitted copy of a scene folder (what the service renders); other keys: the folder itself. */
+async function fitted(dir, variables, page) {
+  if (key !== 'character_clip') {
+    return dir;
+  }
+  const { dir: copy } = await clips.stage({ compositionDir: dir, targetDir: `${dir}-fitted`, variables, sceneFrames: frames, fps, page, timeoutMs: 120_000 });
+
+  return copy;
+}
 
 async function timed(label, command, args, env) {
   const started = Date.now();
@@ -64,20 +79,23 @@ try {
     ...JSON.parse(option('vars') ?? '{}'), duration_s: Number(framesToSeconds(frames, fps)),
   };
 
-  const hfDir = path.join(work, 'hf');
-  await stageTemplate({ key, targetDir: hfDir, durationS: Number(framesToSeconds(frames, fps)), media: { 'image.jpg': image, 'logo.png': sample.logo } });
+  const hfSource = path.join(work, 'hf');
+  await stageTemplate({ key, targetDir: hfSource, durationS: Number(framesToSeconds(frames, fps)), media: { 'image.jpg': image, 'logo.png': sample.logo, 'clip.mp4': sample.clip } });
+  const hfDir = await fitted(hfSource, variables, 'index.html');
   await installVendor(hfDir, config.gsapFile);
   const variablesFile = path.join(work, 'variables.json');
   await writeFile(variablesFile, JSON.stringify(variables));
   const hfVideo = path.join(work, 'hyperframes.mp4');
   await timed('hyperframes render', config.commands.hyperframes,
     renderArgs({ composition: 'index.html', fps, workers: 1, quality: 'high', videoBitrate: '20M' }, { compositionDir: hfDir, output: hfVideo, variablesFile }),
-    { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off' });
+    { ...process.env, HYPERFRAMES_RENDER_LOCK: 'off', HYPERFRAMES_EXTRACT_CACHE_DIR: path.join(work, 'extract-cache') });
 
-  const rmDir = path.join(work, 'rm');
-  await mkdir(path.join(rmDir, 'media'), { recursive: true });
-  await copyFile(image, path.join(rmDir, 'media', 'image.jpg'));
-  await copyFile(sample.logo, path.join(rmDir, 'media', 'logo.png'));
+  const rmSource = path.join(work, 'rm');
+  await mkdir(path.join(rmSource, 'media'), { recursive: true });
+  await copyFile(image, path.join(rmSource, 'media', 'image.jpg'));
+  await copyFile(sample.logo, path.join(rmSource, 'media', 'logo.png'));
+  await copyFile(sample.clip, path.join(rmSource, 'media', 'clip.mp4'));
+  const rmDir = await fitted(rmSource, variables, null);
   const rmVideo = path.join(work, 'remotion.mp4');
   const jobFile = path.join(work, 'remotion-job.json');
   await writeFile(jobFile, JSON.stringify(remotionJob(

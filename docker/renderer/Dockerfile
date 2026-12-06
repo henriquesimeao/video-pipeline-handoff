@@ -101,6 +101,7 @@ COPY renderer/templates/hyperframes/image_motion/landscape/index.html /srv/rende
 COPY renderer/templates/hyperframes/timeline/landscape/index.html /srv/renderer/templates/hyperframes/timeline/landscape/index.html
 COPY renderer/templates/hyperframes/labeled_diagram/landscape/index.html /srv/renderer/templates/hyperframes/labeled_diagram/landscape/index.html
 COPY renderer/templates/hyperframes/narrator_card/landscape/index.html /srv/renderer/templates/hyperframes/narrator_card/landscape/index.html
+COPY renderer/templates/hyperframes/character_clip/landscape/index.html /srv/renderer/templates/hyperframes/character_clip/landscape/index.html
 RUN REMOTION_MODULES_DIR=/opt/renderer-modules node /srv/renderer/remotion/build.mjs /opt/remotion-bundle \
     && REMOTION_MODULES_DIR=/opt/renderer-modules node /srv/renderer/remotion/build.mjs /tmp/remotion-bundle-again \
     && node -e 'const read = (dir) => require(dir + "/bundle.json"); const a = read("/opt/remotion-bundle"), b = read("/tmp/remotion-bundle-again"); if (a.bundle_sha256 !== b.bundle_sha256 || a.source_sha256 !== b.source_sha256) { console.error("remotion bundle is not reproducible:", a.bundle_sha256, b.bundle_sha256); process.exit(1); } console.log("remotion bundle reproducible:", a.bundle_sha256);' \

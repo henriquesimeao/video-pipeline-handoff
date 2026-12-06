@@ -73,7 +73,7 @@ async function main(outDir) {
     remotion: version,
     bundle_sha256: await bundleContentHash(outDir),
     source_sha256: await sourceHash(),
-    compositions: ['image-motion', 'timeline', 'labeled-diagram', 'narrator-card'],
+    compositions: ['image-motion', 'timeline', 'labeled-diagram', 'narrator-card', 'character-clip'],
   };
   await writeFile(path.join(outDir, BUNDLE_MANIFEST), JSON.stringify(manifest, null, 2) + '\n');
   process.stderr.write(`remotion bundle: ${outDir} in ${((Date.now() - started) / 1000).toFixed(1)} s, bundle ${manifest.bundle_sha256}\n`);

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Composition } from 'remotion';
 import { calculateMetadata } from './metadata.js';
+import { CharacterClip } from './templates/CharacterClip.jsx';
 import { ImageMotion } from './templates/ImageMotion.jsx';
 import { LabeledDiagram } from './templates/LabeledDiagram.jsx';
 import { NarratorCard } from './templates/NarratorCard.jsx';
@@ -16,6 +17,7 @@ export const TEMPLATES = {
   timeline: TimelineScene,
   labeled_diagram: LabeledDiagram,
   narrator_card: NarratorCard,
+  character_clip: CharacterClip,
 };
 
 const DEFAULT_PROPS = { frames: 150, fps: 30, mediaBaseUrl: '', variables: {} };

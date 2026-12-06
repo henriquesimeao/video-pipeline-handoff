@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 
 export const TEMPLATES_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'hyperframes');
 export const SHARED_DIR = '_shared';
-export const TEMPLATE_KEYS = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card'];
+export const TEMPLATE_KEYS = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'];
 export const VARIANTS = ['landscape'];
 
 const DURATION_ATTRIBUTE = /\bdata-duration="[^"]*"/g;

@@ -1,6 +1,7 @@
 /**
  * Lints every scene template the way T14c will use it (staged scene folder: index.html with the scene length,
- * _shared/, media/), plus the template folder itself:
+ * _shared/, media/), plus the template folder itself; for character_clip also the copy the service renders (fitted
+ * clip, real <video> source):
  *
  *   docker compose run --rm --no-deps renderer node bin/lint-templates.mjs [key…]
  *
@@ -9,8 +10,10 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { ClipFitter } from '../lib/clip.mjs';
 import { installVendor } from '../lib/composition.mjs';
 import { loadConfig } from '../lib/config.mjs';
+import { MediaProber } from '../lib/probe.mjs';
 import { runProcess } from '../lib/process.mjs';
 import { TEMPLATE_KEYS, TEMPLATES_ROOT, stageTemplate } from '../lib/templates.mjs';
 import { makeSampleMedia } from '../tests/support/sample-media.mjs';
@@ -22,15 +25,27 @@ let failed = false;
 
 try {
   const media = await makeSampleMedia(config.commands.ffmpeg, path.join(work, 'sample'));
+  const clips = new ClipFitter({ ffmpeg: config.commands.ffmpeg, prober: new MediaProber({ ffprobe: config.commands.ffprobe }) });
   for (const key of keys) {
     const staged = await stageTemplate({
       key,
       targetDir: path.join(work, key),
       durationS: 4,
-      media: { 'image.jpg': media.photo, 'logo.png': media.logo },
+      media: key === 'character_clip' ? { 'clip.mp4': media.clip, 'logo.png': media.logo } : { 'image.jpg': media.photo, 'logo.png': media.logo },
     });
-    await installVendor(staged, config.gsapFile);
-    for (const dir of [staged, path.join(TEMPLATES_ROOT, key, 'landscape')]) {
+    const dirs = [[staged, 'staged scene'], [path.join(TEMPLATES_ROOT, key, 'landscape'), 'template folder']];
+    if (key === 'character_clip') {
+      // What the service renders: the copy with the fitted clip and its path written over the placeholder.
+      const { dir } = await clips.stage({
+        compositionDir: staged, targetDir: path.join(work, `${key}-fitted`), variables: { clip: 'media/clip.mp4', clip_frames: 100, clip_fps: 25 },
+        sceneFrames: 120, fps: 30, page: 'index.html', timeoutMs: 120_000,
+      });
+      await installVendor(dir, config.gsapFile);
+      dirs.push([dir, 'service copy with the fitted clip']);
+    } else {
+      await installVendor(staged, config.gsapFile);
+    }
+    for (const [dir, label] of dirs) {
       const result = await runProcess(config.commands.hyperframes, ['lint', '--json', dir], { timeoutMs: 60_000 });
       let findings;
       try {
@@ -42,7 +57,7 @@ try {
       }
       const errors = findings.errorCount ?? 0;
       const warnings = findings.warningCount ?? 0;
-      console.log(`${key} (${dir === staged ? 'staged scene' : 'template folder'}): ${errors} errors, ${warnings} warnings`);
+      console.log(`${key} (${label}): ${errors} errors, ${warnings} warnings`);
       for (const finding of findings.findings ?? []) {
         console.log(`  ${finding.severity} ${finding.code}: ${finding.message}`);
       }

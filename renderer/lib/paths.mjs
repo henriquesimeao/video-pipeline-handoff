@@ -239,6 +239,36 @@ export class MediaPaths {
   }
 
   /**
+   * Absolute path of an existing regular file reached without any symlink: every segment from MEDIA_ROOT down is
+   * checked with `lstat` (nothing is followed), so the answer is the file itself, inside MEDIA_ROOT and outside the
+   * reserved folders (T18b `POST /probe`).
+   *
+   * @throws {HttpError} 404 `not_found` when it does not exist; 422 `path_escape` for a symlink anywhere along the
+   *   path; 422 `invalid_path` when it is not a regular file
+   */
+  async fileWithoutSymlinks(relative, field) {
+    const normalised = normaliseRelative(relative, field);
+    const segments = normalised.split('/');
+    let current = this.root;
+    for (const [index, segment] of segments.entries()) {
+      current = path.join(current, segment);
+      const info = await lstat(current).catch((error) => (['ENOENT', 'ENOTDIR'].includes(error.code) ? null : Promise.reject(error)));
+      if (info === null || (index < segments.length - 1 && !info.isDirectory() && !info.isSymbolicLink())) {
+        throw new HttpError(404, 'not_found', `${field} does not exist: ${normalised}`);
+      }
+      if (info.isSymbolicLink()) {
+        throw invalid('path_escape', `${field} must not be or go through a symlink`);
+      }
+      if (index === segments.length - 1 && !info.isFile()) {
+        throw invalid('invalid_path', `${field} is not a file: ${normalised}`);
+      }
+    }
+    this.assertAllowed(await realpath(current), field);
+
+    return current;
+  }
+
+  /**
    * Path relative to the root, as answered to clients (never the absolute path).
    */
   relative(absolute) {

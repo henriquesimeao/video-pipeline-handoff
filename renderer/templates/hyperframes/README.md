@@ -10,6 +10,7 @@ renderer/templates/hyperframes/
   timeline/landscape/index.html         template scene `timeline` (params year, label)
   labeled_diagram/landscape/index.html  template scene `labeled_diagram` (decision 89)
   narrator_card/landscape/index.html    character scenes until Phase 4 (decision 78)
+  character_clip/landscape/index.html   character scenes with a clip of the character bank (Phase 4, decision 104; see below)
   thumbnail/landscape/index.html        YouTube thumbnail 1280×720, snapshots only (T15, decision 99; see below)
 ```
 
@@ -126,6 +127,104 @@ When both fades do not fit in the scene length, they are scaled down to fit.
 | | `title` | string ≤ 80 | `""` | humanised `visual.params.diagram` (`safety_brake` → `Safety brake`) |
 | | `highlight_label` | string ≤ 40 | `""` | humanised `visual.params.highlight` |
 | `narrator_card` | `channel_name` | string ≤ 60 | `""` | `channels.name` |
+| `character_clip` | `clip` | `media/…` | `""` | the bank clip, copied as `media/clip.<ext>` (T18a); mp4, mov, mkv or webm |
+| | `clip_frames` | JSON integer | `0` | `frames` of `POST /probe` for that file (a string such as `"100"` is 422 `invalid_value`) |
+| | `clip_fps` | JSON number | `0` | `fps` of `POST /probe` for that file (`25`, `29.97`; not a string) |
+
+Paths in a request (`composition_dir`, `output`, `POST /probe` `path`) are relative to `MEDIA_ROOT`, the root of the
+Laravel `local` disk: Laravel sends the `path` column of its own tables unchanged.
+
+## `character_clip` (T18b, decisions 102, 104)
+
+A clip of the character bank (`character_clips`), shown **muted**, cover-fit, with the common fades (to `fade_color`),
+the corner logo and the `on_screen_text` lower third; `section` is not shown. Same variables, layout and motion in
+both engines (`remotion/src/templates/CharacterClip.jsx`). T18a writes the scene folder like any other (HyperFrames:
+this `index.html` + `_shared/` + `media/clip.<ext>`; Remotion: `media/` only) and sends `clip`, `clip_frames`,
+`clip_fps` with the common variables.
+
+**Fitting** (`remotion/src/clip-fit.js` `clipFit()`; the HTML page has the same function inline and
+`tests/remotion-parity.test.mjs` keeps them equal). `rate = clip length / scene length`, clip length =
+`clip_frames / clip_fps`, scene length = the scene's frames / fps:
+
+| Case | Playback | Example (4 s clip at 25 fps) |
+|---|---|---|
+| `rate ≥ 1` (`trim`) | 1×, cut at the end of the scene; never sped up | 3 s scene: the first 3 s |
+| `0.8 ≤ rate < 1` (`slow`) | slowed to `rate`× so it lasts exactly the scene (at most 1.25× slower) | 4.5 s scene: 0.889× |
+| `rate < 0.8` (`hold`) | 0.8×, then the last frame is held with a slow zoom 1.00 → 1.04 until the end | 6 s scene: 5 s at 0.8×, 1 s held; 9 s: 4 s held |
+
+T18a picks clips that cover the slot at ≤ 1.25× (`duration ≥ slot / 1.25`), so `hold` only happens with a clip chosen
+by hand («Trocar clipe»). Apply that rule with the same numbers the service uses: `clip_frames / clip_fps` against
+the slot (`slot_ms`), not a duration read from somewhere else. The service plans the fit from the request's
+`clip_frames` and `clip_fps` (already checked against the probe), never from the probe's exact ratio, so it agrees
+with the page and with Laravel at the 0.8 and 1.0 boundaries (a 999-frame clip at `29.97` into 1000 scene frames is
+`trim`, not a 0.9999× slowdown).
+
+**How it is rendered (both engines): the service pre-renders the fitted clip, the page plays it 1:1.** For a
+`character_clip` render (HyperFrames: the root `data-composition-id` of the page; Remotion: `template`), the job:
+
+1. checks `clip` (a `media/…` regular file of the scene folder), probes it with the same code as `POST /probe` and
+   requires `clip_frames` and `clip_fps` (±0.0015) to match — at submit (422) and again when the job starts;
+2. copies the scene folder with hard links into the job's work folder (`renders/.service/<id>/work/composition/`;
+   the original folder is never written, not even `_vendor/`);
+3. runs FFmpeg once (`lib/clip.mjs` `fitClipArgs`), opening the clip with `-protocol_whitelist file -format_whitelist
+   <clip containers>` and taking the probed video stream (`-map 0:<index>`): `setpts` (speed), `fps=30`,
+   `scale=iw*sar:ih` (square pixels), scale to cover 1920×1080 with the colours converted to BT.709 limited range
+   (`in_color_matrix=auto:out_color_matrix=bt709:out_range=tv`), crop, `tpad=stop_mode=clone` (the held frame),
+   exactly the scene's frames, no audio, H.264 CRF 12 without B-frames, BT.709 tags; writes it at
+   **`media/_fitted_clip.mp4`** of the copy and checks its frame count and size;
+4. HyperFrames only: replaces the page's `<video src="__CHARACTER_CLIP__">` with `src="media/_fitted_clip.mp4"` in
+   the copy, and points `HYPERFRAMES_EXTRACT_CACHE_DIR` at the work folder;
+5. renders the copy (HyperFrames `<video data-start="0" muted>`, Remotion `<OffthreadVideo muted>`); the page zooms
+   the wrapper `#clip-frame` during a hold. Fitting and rendering share `RENDER_TIMEOUT_S` (a fit that eats it fails
+   the job as `fit clip: timed out`, FFmpeg killed); the work folder goes with the job (also after a crash,
+   `recover()`).
+
+`/snapshots` of a `character_clip` page does the same in `renders/.staging/<uuid>/` (at 30 fps), so a still shows the
+fitted clip too.
+
+**Disk use** (T18g M2). The work folder holds the hard-linked copy (no extra bytes), the fitted clip, the partial
+output and, for HyperFrames, the frames it extracts from the fitted clip (`extract-cache/`, JPEG). Peak of the work
+folder measured while rendering (`tests/clip-integration.test.mjs`, files shared with the original not counted):
+
+| Scene | Footage | HyperFrames | Remotion |
+|---|---|---|---|
+| 9 s (270 frames) | smooth test clip | 54.5 MB (fitted 6.6 + frames 26.8 + output/other 21.1), 207 KB per frame | 32.7 MB, 124 KB per frame |
+| 30 s (900 frames) | smooth test clip | 153.7 MB (fitted 9.0 + frames 90.4 + other 54.2), 175 KB per frame | 82.0 MB, 93 KB per frame |
+| 9 s (270 frames) | deliberately noisy (worst case) | 262.1 MB (fitted 79.4 + frames 164.0 + other 18.7), 994 KB per frame | 197.6 MB, 749 KB per frame |
+
+So a clip scene needs well under 1 MB per scene frame, 30 s ≈ 150 MB for ordinary footage. The service estimates
+`1.5 MB × scene frames` (`CLIP_WORK_BYTES_PER_FRAME`, 1.5× the noisy worst case) and, **right after the fit**, checks
+again that `MEDIA_ROOT` has `RENDER_MIN_FREE_GB` **plus** that estimate free (the first check, before the fit, only
+knew the minimum); otherwise the job fails with 507-style `not enough free disk space on MEDIA_ROOT: … plus ~N GB for
+the frames of the character clip` (a snapshot answers 507). The check is skipped when `RENDER_MIN_FREE_GB` is 0.
+
+Why a pre-render instead of `data-playback-rate` / `playbackRate` in each engine: the slowdown, the cut and the
+held frame then have **one** implementation, frame-exact and identical in both engines, and each engine only has
+to play a file 1:1 at the composition rate, which both do exactly. HyperFrames reads `<video>` sources from the
+**static** HTML and extracts their frames with FFmpeg (a `src` set by a script would not be extracted), hence the
+placeholder: lint skips `__…__` sources, so the template folder and T18a's scene folder lint clean, and the copy the
+service renders (with the real file) lints clean too. Measured (tests/clip-integration.test.mjs, 06/12/2026): frame
+*k* of every render equals frame *k* of the fitted clip (SSIM ≥ 0.997 HyperFrames, ≥ 0.998 Remotion, against
+≈ 0.93–0.94 one frame off); the held frame zooms steadily (SSIM to the unzoomed frame 0.998 → 0.79 in both engines).
+
+Errors (422 at submit; the same `error_code` on a job that fails when it starts):
+
+| Code | When |
+|---|---|
+| `invalid_value` | `clip` is not a `media/…` path (or is `media/_fitted_clip.mp4`), `clip_frames` not an integer ≥ 1, `clip_fps` not in (0, 240] |
+| `not_found` / `path_escape` / `invalid_path` | the clip is missing, a symlink or not a regular file |
+| `invalid_media` | the clip has no video stream, or its container is not MP4/MOV/Matroska/WebM (a playlist or concat script named `.mp4`) |
+| `clip_mismatch` | the clip's frames or fps differ from `clip_frames` / `clip_fps` (probe it again) |
+| `busy` (503 at submit, `Retry-After: 1`) | the submit-time probe found every `PROBE_CONCURRENCY` slot taken; nothing is queued, retry |
+| `insufficient_storage` (507 on a snapshot; the message of a failed job) | not enough free disk after the fit (see "Disk use") |
+| `invalid_template` | a HyperFrames page without a root `data-duration` or without exactly one `src="__CHARACTER_CLIP__"` |
+| `frame_mismatch` (job) | the fitted clip does not have the scene's frames at 1920×1080 without audio |
+| null (job) | FFmpeg failed (`fit clip: exit …`, tail in `log_tail` with `[fit]` lines) |
+
+Render time (arm64 Mac, 20M, 1 worker / 1 tab; the 960×720 test clip): HyperFrames 2.1–2.5 s per video second for
+3–9 s scenes, 1.96 s for 30 s; Remotion 3.5–3.7 s per video second (30 s: 3.74 s), slower than its image templates
+(2.1–2.2 s) because `<OffthreadVideo>` extracts every frame of the clip. The fit itself (one FFmpeg run) took
+0.23–0.42 s for 3–9 s scenes (0.49 s for 9 s and 1.09 s for 30 s after T18g added the BT.709 conversion).
 
 ## `thumbnail` (T15, decisions 73, 99)
 
@@ -188,6 +287,41 @@ All paths are relative to `MEDIA_ROOT` (`storage/app/private` on the `media` vol
   `index.html`. At most `SNAPSHOT_CONCURRENCY` (default 1) run at once; more get 503 with `Retry-After`. Closing the
   connection cancels the snapshot.
 - `POST /assemblies` → see below.
+- `POST /probe {path}` (T18b; T18a probes a staged clip before adding it to the bank) → 200
+  `{duration_ms, frames, fps, width, height, codec, pix_fmt, has_audio}`. Synchronous ffprobe (argument array, local
+  file only), **20 s** at most including the frame count. `path` is relative to `MEDIA_ROOT` — which is the root of
+  Laravel's `local` disk (`storage/app/private`), so the path Laravel has in `character_clips.path` (and the
+  `composition_dir` of a scene) is sent as it is — under the same lexical rules as every path, and is reached
+  **without any symlink** (each segment is `lstat`ed; none is followed).
+  - **Containers:** the file is opened with `-format_whitelist mov,mp4,m4a,3gp,3g2,mj2,matroska,webm` and its
+    `format_name` must be one of them, whatever the file is called: a playlist (`#EXTM3U`) or a concat script
+    (`ffconcat version 1.0`, which ffprobe reads as format `concat` and follows to other files) named `.mp4` is
+    `invalid_media` (T18g M1). The same whitelist is on every ffprobe/FFmpeg run on a clip (the frame counts and the
+    fit), next to `-protocol_whitelist file`.
+  - `frames`: the container's `nb_frames`; when absent (WebM, Matroska, some MOV) the video **packets** are counted
+    (`-count_packets`, no decoding; one packet is one frame for these codecs, checked against the decoded count) and
+    only when that gives nothing the frames are decoded and counted (`-count_frames`), all within what is left of
+    the 20 s. `fps`: the stream's average rate (`avg_frame_rate`, else `r_frame_rate`), at most 3 decimals
+    (`29.97`). `duration_ms`: the stream's duration, else the container's, else `frames / fps`. `has_audio`: any
+    audio stream. Attached pictures (a cover) are not video: the video stream is found by its own index, and every
+    later step (counting, the fit) takes that stream (`-select_streams <index>`, `-map 0:<index>`).
+  - Errors: 404 `not_found` (missing file or folder); 422 `path_escape` (a symlink anywhere along the path, `..`,
+    absolute, reserved folder), `invalid_path` (a folder, a segment starting with `-`), `unknown_field`,
+    `invalid_media` (no video stream, unreadable, a container outside the list, no countable frame); 504
+    `probe_timeout`; 503 `busy` + `Retry-After: 1` when `PROBE_CONCURRENCY` (default 2) probes already run — the
+    submit-time check of a `character_clip` render (`POST /renders`) takes a slot of the same pool, so it can answer
+    503 `busy` too (retry; nothing is queued), while the probe a running job makes when it starts waits for none
+    (T18g L5); 401 without the token.
+  - Closing the connection kills the ffprobe. The answer is what the service itself uses for `character_clip`, so
+    T18a's `clip_frames`/`clip_fps` always match.
+  - Accepted race (T18g L6): the symlink walk and ffprobe's `open` are two steps, so a writer that can swap the file
+    in between could make the probe read another file of the container. The endpoint needs the token and returns only
+    metadata (duration, size, codec, frame count), and the fit reads the copy in the job's work folder, so this is
+    left as it is.
+
+  ```json
+  {"duration_ms": 4000, "frames": 100, "fps": 25, "width": 960, "height": 720, "codec": "h264", "pix_fmt": "yuv420p", "has_audio": true}
+  ```
 
 Renders and assemblies share one id space, one FIFO and `RENDER_CONCURRENCY`. Submitting an id that belongs to the
 other kind is 409 `id_conflict`; `GET` of the other kind's endpoint is 404. Statuses carry `kind`
@@ -201,7 +335,7 @@ temp dir have at least `RENDER_MIN_FREE_GB` (default 10) free: a job fails with 
 
 ## `POST /renders` with `engine: "remotion"` (T16a, decisions 7, 70, 102)
 
-The same four scene templates exist as React compositions (`renderer/remotion/src/`), with the **same variables,
+The same five scene templates exist as React compositions (`renderer/remotion/src/`), with the **same variables,
 names, defaults and cleaning rules** as the HTML templates above (a port of `_shared/scene.js`), the same layout and
 CSS (`_shared/scene.css` is imported as is), and the same motion: each template's tweens are in
 `remotion/src/scenes.js`, evaluated as a pure function of `useCurrentFrame()`; `tests/remotion-templates.test.mjs`
@@ -221,7 +355,7 @@ Request (`X-Renderer-Token`; unknown fields → 422 `unknown_field`; `compositio
 |---|---|---|---|
 | `id` | string | — | as for HyperFrames; **one id space for both engines** |
 | `engine` | `"remotion"` | `"hyperframes"` | anything else → 422 `invalid_value` |
-| `template` | string | — | `image_motion`, `timeline`, `labeled_diagram`, `narrator_card`; else 422 `unknown_template` |
+| `template` | string | — | `image_motion`, `timeline`, `labeled_diagram`, `narrator_card`, `character_clip`; else 422 `unknown_template` |
 | `composition_dir` | path | — | relative, confined, no symlink inside; holds only `media/…` (no `index.html`, no `_shared/`) |
 | `output` | path | — | `.mp4`, as for HyperFrames |
 | `fps` | int | `30` | 1–240 |
@@ -291,12 +425,13 @@ HyperFrames tools (`hyperframes`, `ffmpeg`, `chromium`), so a broken Remotion ne
 | `remotion_bundle` | **SHA-256 of the bundle content** (every regular file below `/opt/remotion-bundle` except `bundle.json`, sorted by path, hashed as `<path>\0<bytes>\0`; `remotion/bundle-hash.mjs`), computed from the files on the **first** `/health` and then cached; null when there is no bundle |
 | `remotion_ok` | Remotion renders can run: version, bundle, the headless shell and FFmpeg are there |
 | `remotion_problem` | why not (null when `remotion_ok`), e.g. `no Remotion bundle (index.html) in /opt/remotion-bundle` |
-| `remotion_bundle_stale` | true when the bundle's `bundle.json` `source_sha256` differs from the sources mounted at runtime (`remotion/src/**`, `_shared/scene.css`, the four `index.html`): the image was not rebuilt after a change (also logged once); null when unknown. A warning only: renders keep running |
+| `remotion_bundle_stale` | true when the bundle's `bundle.json` `source_sha256` differs from the sources mounted at runtime (`remotion/src/**`, `_shared/scene.css`, the five scene `index.html`): the image was not rebuilt after a change (also logged once); null when unknown. A warning only: renders keep running |
+| `clip_fit` | **SHA-256 of how a character clip is fitted**: `lib/clip.mjs` (FFmpeg arguments, checks) and `remotion/src/clip-fit.js` (the speed/trim/hold rule), hashed as `<file name>\0<bytes>\0` in that order, computed once per process (T18g). Laravel puts it in the input hash of a `character_clip` scene, so a change of the fit invalidates the renders made with the old one; null when a file cannot be read. Not part of `ok` |
 
 Any change of what the browser loads changes `remotion_bundle`; rebuilding the image from the same sources gives the
 same value: the bundle stage builds the bundle **twice** and fails unless both hashes are equal.
 
-`remotion/src/templates.css` is **generated** from the `<style>` blocks of the four HTML templates
+`remotion/src/templates.css` is **generated** from the `<style>` blocks of the five scene HTML templates
 (`remotion/templates-css.mjs`; each rule scoped to `#root[data-composition-id="<key>"]`); the build regenerates it and
 `tests/remotion-parity.test.mjs` fails when the committed copy differs. After changing a template's CSS:
 `docker compose run --rm --no-deps -T renderer node remotion/build.mjs --print-css > renderer/remotion/src/templates.css`.
@@ -440,6 +575,7 @@ Pipeline, one FFmpeg/ffprobe process per step (argument arrays, no shell, every 
 
 ## Dev tools (renderer image)
 
-- `node bin/lint-templates.mjs [key…]` — lint every template folder and a staged scene of each.
+- `node bin/lint-templates.mjs [key…]` — lint every template folder and a staged scene of each (for `character_clip`
+  also the service's copy with the fitted clip).
 - `node bin/preview-template.mjs <key> [--at=1.5] [--duration=4] [--vars=<json>] > still.png` — a still on stdout
   (sample media generated with FFmpeg); `--render [--frame=<s>]` renders the scene and prints time and ffprobe.

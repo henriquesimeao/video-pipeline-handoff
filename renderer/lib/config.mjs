@@ -21,6 +21,8 @@ export const REMOTION_CHILD = path.resolve(path.dirname(fileURLToPath(import.met
  *                       RENDER_CONCURRENCY × workers + SNAPSHOT_CONCURRENCY Chrome processes.
  * RENDER_TIMEOUT_S      hard limit of one render (default 14 400 = 4 h)
  * SNAPSHOT_TIMEOUT_S    hard limit of one snapshot request (default 180)
+ * PROBE_CONCURRENCY     `POST /probe` calls running at once (default 2); more answer 503 with Retry-After. Each
+ *                       probe is one ffprobe (two when the container has no frame count), at most 20 s.
  * GSAP_FILE             GSAP build copied into each composition as `_vendor/gsap.min.js`
  * HYPERFRAMES_BIN, FFPROBE_BIN, FFMPEG_BIN  commands (tests point them at fakes)
  * PRODUCER_HEADLESS_SHELL_PATH  pinned chrome-headless-shell (set by the image entrypoint); Remotion uses it too
@@ -86,6 +88,8 @@ export function loadConfig(env = process.env) {
     workers: positiveInt(env, 'RENDER_WORKERS', 1, 24),
     minFreeGb: nonNegativeNumber(env, 'RENDER_MIN_FREE_GB', 10),
     snapshotConcurrency: positiveInt(env, 'SNAPSHOT_CONCURRENCY', 1, 8),
+    probeConcurrency: positiveInt(env, 'PROBE_CONCURRENCY', 2, 16),
+    probeTimeoutMs: 20_000,
     tempDir: tmpdir(),
     renderTimeoutMs: positiveInt(env, 'RENDER_TIMEOUT_S', 14_400) * 1000,
     snapshotTimeoutMs: positiveInt(env, 'SNAPSHOT_TIMEOUT_S', 180) * 1000,

@@ -16,7 +16,7 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { RENDERER_ROOT } from './bundle-hash.mjs';
 
-export const CSS_TEMPLATE_KEYS = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card'];
+export const CSS_TEMPLATE_KEYS = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'];
 const SHARED_SELECTORS = new Set(['html', 'body', '#root']);
 
 const HEADER = `/*

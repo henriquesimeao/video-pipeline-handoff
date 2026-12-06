@@ -4,6 +4,7 @@ import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { after, afterEach, before, beforeEach, describe, it } from 'node:test';
+import { clipFitHash } from '../lib/clip.mjs';
 import { FAKE_BUNDLE_SHA, argValue, isAlive, makeMediaRoot, readCalls, startService, statusFile, testConfig, waitFor } from './support/helpers.mjs';
 
 const renderBody = (id, extra = {}) => ({
@@ -71,7 +72,9 @@ describe('HTTP API', () => {
       remotion_bundle_stale: null,
       remotion_ok: true,
       remotion_problem: null,
+      clip_fit: await clipFitHash(),
     });
+    assert.match(response.body.clip_fit, /^[0-9a-f]{64}$/);
   });
 
   it('refuses requests without the right token', async () => {
@@ -475,6 +478,7 @@ describe('/health with a missing tool', () => {
         remotion_bundle_stale: null,
         remotion_ok: false,
         remotion_problem: 'chrome-headless-shell not available',
+        clip_fit: await clipFitHash(),
       });
       assert.equal((await api.request('GET', '/health', { token: null })).status, 503);
       const versionCalls = (await readCalls(callsFile)).filter((call) => call.tool === 'hyperframes' && call.args[0] === '--version');

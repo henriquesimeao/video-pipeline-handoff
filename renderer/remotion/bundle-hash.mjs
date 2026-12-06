@@ -16,7 +16,7 @@ export const RENDERER_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta
 export const BUNDLE_SOURCES = [
   'remotion/src',
   'templates/hyperframes/_shared/scene.css',
-  ...['image_motion', 'timeline', 'labeled_diagram', 'narrator_card'].map((key) => `templates/hyperframes/${key}/landscape/index.html`),
+  ...['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'].map((key) => `templates/hyperframes/${key}/landscape/index.html`),
 ];
 
 async function filesBelow(entry) {

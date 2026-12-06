@@ -20,7 +20,7 @@ const SNAPSHOT_FIELDS = ['composition_dir', 'composition', 'at', 'output_dir', '
 /** Render engines of `POST /renders` (decision 102); a request without `engine` is HyperFrames. */
 export const ENGINES = ['hyperframes', 'remotion'];
 /** Scene templates the Remotion bundle has (same keys and variables as the HyperFrames templates). */
-export const REMOTION_TEMPLATES = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card'];
+export const REMOTION_TEMPLATES = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'];
 /** Default `video_bitrate` of a Remotion scene: the same intermediate bitrate T14c sends for HyperFrames scenes. */
 export const REMOTION_DEFAULT_BITRATE = '20M';
 /** `variables.duration_s` may differ from `frames / fps` by at most this (1 µs; T14c writes 6 decimals). */
