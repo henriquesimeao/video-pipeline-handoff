@@ -58,6 +58,17 @@ final class CharacterClipException extends RuntimeException
         return new self('Não foi possível ler o clipe no renderer (o serviço está no ar?): '.$detail);
     }
 
+    /**
+     * The renderer kept answering «ocupado» (503 `busy`, every probe slot taken) after the retries.
+     */
+    public static function probeBusy(): self
+    {
+        return new self(sprintf(
+            'O renderer está ocupado lendo outros vídeos e não atendeu a leitura do clipe depois de %d tentativas extras: tente de novo em instantes.',
+            CharacterClips::PROBE_BUSY_RETRIES,
+        ));
+    }
+
     public static function notWritten(): self
     {
         return new self('Não foi possível gravar o clipe no disco.');

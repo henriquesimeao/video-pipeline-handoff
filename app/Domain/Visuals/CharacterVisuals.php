@@ -418,19 +418,35 @@ final readonly class CharacterVisuals
 
         $meta = SceneImageAssets::meta($asset);
         $slot = $meta['slot_ms'] ?? null;
+        $frames = $meta['frames'] ?? null;
+        $fps = $meta['fps'] ?? null;
         $duration = $meta['duration_ms'] ?? null;
 
-        if (($meta['kind'] ?? null) !== CharacterChoice::KIND_CLIP || ($meta['manual'] ?? false) !== true || ! is_int($slot) || ! is_int($duration)) {
+        if (($meta['kind'] ?? null) !== CharacterChoice::KIND_CLIP || ($meta['manual'] ?? false) !== true || ! is_int($slot)) {
             return null;
         }
 
-        if ($duration * 5 >= $slot * 4) {
+        // The rule runs on the playing length the render uses (frames / fps, T18h); assets written before that only
+        // have the container duration.
+        if (is_int($frames) && $frames >= 1 && (is_int($fps) || is_float($fps)) && $fps > 0) {
+            if (CharacterClipChooser::coversSlot($frames, (float) $fps, $slot)) {
+                return null;
+            }
+
+            $lengthMs = $frames * 1000 / $fps;
+        } elseif (is_int($duration)) {
+            if ($duration * 5 >= $slot * 4) {
+                return null;
+            }
+
+            $lengthMs = (float) $duration;
+        } else {
             return null;
         }
 
         return sprintf(
             'O clipe escolhido (%s s) é mais curto que a cena (%s s): no vídeo ele toca em câmera lenta (0,8×) e a última imagem fica parada até o fim da cena.',
-            number_format($duration / 1000, 1, ',', '.'),
+            number_format($lengthMs / 1000, 1, ',', '.'),
             number_format($slot / 1000, 1, ',', '.'),
         );
     }

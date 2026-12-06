@@ -55,12 +55,17 @@ final class RenderFakes
 
     private static ?string $remotionBundle = self::REMOTION_BUNDLE;
 
+    private static ?string $clipFit = self::CLIP_FIT;
+
     public const string HYPERFRAMES = '0.10.15';
 
     public const string REMOTION = '4.0.400';
 
     /** sha256 of the fake Remotion bundle answered by `/health` (`remotion_bundle`). */
     public const string REMOTION_BUNDLE = 'b1d2c3e4f5a60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90';
+
+    /** sha256 answered by `/health` as `clip_fit` (how the service fits a character clip, T18g). */
+    public const string CLIP_FIT = 'c1f2a3b4d5e60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f01';
 
     /** The Remotion version as it enters the scene hash ({@see RendererHealthCheck::engineVersion()}). */
     public const string REMOTION_BUILD = self::REMOTION.'+'.self::REMOTION_BUNDLE;
@@ -208,6 +213,7 @@ final class RenderFakes
      * @param  string|null  $hyperframes  version answered by `/health` (null: none)
      * @param  string|null  $remotion  Remotion version answered by `/health` (null: an image without it)
      * @param  string|null  $remotionBundle  `remotion_bundle` answered by `/health` (null: the bundle is missing)
+     * @param  string|null  $clipFit  `clip_fit` answered by `/health` (null: an image without it; not part of `ok`)
      */
     public static function fakeService(
         ?Closure $renders = null,
@@ -216,6 +222,7 @@ final class RenderFakes
         ?string $hyperframes = self::HYPERFRAMES,
         ?string $remotion = self::REMOTION,
         ?string $remotionBundle = self::REMOTION_BUNDLE,
+        ?string $clipFit = self::CLIP_FIT,
     ): void {
         self::$renders = $renders ?? static fn (Request $request): mixed => $request->method() === 'POST'
             ? Http::response(self::status((string) $request['id'], 'queued'), 202)
@@ -227,6 +234,7 @@ final class RenderFakes
         self::$hyperframes = $hyperframes;
         self::$remotion = $remotion;
         self::$remotionBundle = $remotionBundle;
+        self::$clipFit = $clipFit;
 
         $factory = Http::getFacadeRoot();
         if (self::$faked?->get() === $factory) {
@@ -247,6 +255,7 @@ final class RenderFakes
                     'chromium' => '140',
                     'remotion' => self::$remotion,
                     'remotion_bundle' => self::$remotionBundle,
+                    'clip_fit' => self::$clipFit,
                 ], $ok ? 200 : 503);
             },
             self::URL.'/renders*' => static fn (Request $request): mixed => (self::$renders)($request),

@@ -38,6 +38,16 @@ abstract class RendererException extends RuntimeException
     abstract public function isRetryable(): bool;
 
     /**
+     * The service refused the call because every slot of a limited pool is taken (HTTP 503, code `busy`, with
+     * `Retry-After`: probes and the submit-time probe of a `character_clip` render, T18g). Nothing was queued or
+     * started: the same call is made again after {@see $retryAfterSeconds}.
+     */
+    final public function isBusy(): bool
+    {
+        return $this->status === 503 && $this->errorCode === 'busy';
+    }
+
+    /**
      * Exception for an unsuccessful response: 401/403 → auth failed; 404 → not found; 5xx → server error
      * (retryable); anything else (400, 405, 413, 422) → invalid request. Reads `{"error": {code, message, log_tail?}}`.
      *

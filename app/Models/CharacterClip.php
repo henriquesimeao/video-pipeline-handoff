@@ -90,6 +90,19 @@ final class CharacterClip extends Model
     }
 
     /**
+     * How long the clip plays, in ms, from its video frames and frame rate (`frames / fps`), 0 when either is not
+     * positive. This is the length the render service fits to a scene (the 1.25× rule of decision 104 is applied to
+     * it, with the same `frames` and `fps` the render request carries); `duration_ms` is the container's duration
+     * (a Matroska/WebM file counts the audio tail there) and is only for display.
+     */
+    public function playbackMs(): float
+    {
+        $fps = $this->fpsValue();
+
+        return $this->frames < 1 || $fps <= 0 ? 0.0 : $this->frames * 1000 / $fps;
+    }
+
+    /**
      * @return Attribute<string, never>
      */
     protected function url(): Attribute

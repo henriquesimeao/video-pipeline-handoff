@@ -170,7 +170,7 @@ final readonly class RenderProduction
     /**
      * The renderer's `/health`, cached ({@see RendererHealthCheck}).
      *
-     * @return array{ok: bool, reachable: bool, problem: string|null, hyperframes: string|null, ffmpeg: string|null, chromium: string|null, remotion: string|null, remotion_bundle: string|null}
+     * @return array{ok: bool, reachable: bool, problem: string|null, hyperframes: string|null, ffmpeg: string|null, chromium: string|null, remotion: string|null, remotion_bundle: string|null, clip_fit: string|null}
      */
     public function health(): array
     {

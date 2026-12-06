@@ -73,4 +73,19 @@ final class ScenePlanException extends RuntimeException
 
         return $exception;
     }
+
+    /**
+     * The renderer did not send `clip_fit` (an image older than T18g, or the service is down): a `character_clip` scene
+     * cannot be hashed. Other templates are not affected.
+     */
+    public static function clipFitUnavailable(string $sceneId): self
+    {
+        $exception = new self(sprintf(
+            'O renderer não informou como ajusta os clipes de personagem (clip_fit no /health): a cena %s não pode ser planejada. Reconstrua e suba o serviço com «docker compose up -d --build renderer».',
+            $sceneId,
+        ));
+        $exception->retryable = true;
+
+        return $exception;
+    }
 }

@@ -494,7 +494,7 @@ describe('clip chooser', function (): void {
 
     function t18aClipRow(string $id, int $durationMs, array $codes = [], bool $reusable = true): CharacterClip
     {
-        $clip = CharacterClip::factory()->make(['duration_ms' => $durationMs, 'codes' => $codes, 'reusable' => $reusable, 'sha256' => hash('sha256', $id)]);
+        $clip = CharacterClip::factory()->make(['duration_ms' => $durationMs, 'frames' => intdiv($durationMs * 24, 1000), 'codes' => $codes, 'reusable' => $reusable, 'sha256' => hash('sha256', $id)]);
         $clip->forceFill(['id' => $id]);
 
         return $clip;

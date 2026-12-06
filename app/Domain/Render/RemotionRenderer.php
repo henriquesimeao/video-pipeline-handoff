@@ -19,7 +19,7 @@ use InvalidArgumentException;
 final readonly class RemotionRenderer implements Renderer
 {
     /** Scene compositions bundled in the renderer image (T16a §2). */
-    public const array TEMPLATES = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card'];
+    public const array TEMPLATES = ['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip'];
 
     public function __construct(private RendererClient $client) {}
 
