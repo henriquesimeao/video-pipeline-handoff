@@ -29,3 +29,4 @@ Homestead.json
 Homestead.yaml
 Thumbs.db
 /spikes/
+/renderer/spikes/animation/**/lib/

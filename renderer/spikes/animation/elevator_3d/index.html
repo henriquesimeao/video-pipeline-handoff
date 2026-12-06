@@ -1,0 +1,152 @@
+<!doctype html>
+<!--
+  T21 spike: elevator_3d (three.js). Not a catalog template.
+  A procedural elevator shaft (car, hoist cables, counterweight, guide rails, safety-brake wedges) seen from a slow
+  camera orbit; at 5 s a cable snaps, the car drops ~0.4 m and the wedges clamp the rails. Every 3D pose is a
+  function of the seek time alone (elevator.mjs, `hf-seek` protocol, setup behind window.__hf.buildReady).
+  The HTML labels follow the projected 3D points (position written on each seek) and are revealed by the GSAP
+  timeline (opacity/offset of an inner element, so the two never animate the same property).
+  Staged folder (run.mjs): this file, elevator.mjs, lib/three/ (fetch-libs.sh), _shared/, _vendor/gsap.min.js.
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"duration_s","type":"number","label":"Scene length (s)","default":10},
+  {"id":"fade_in_ms","type":"number","label":"Fade in (ms)","default":300},
+  {"id":"fade_out_ms","type":"number","label":"Fade out (ms)","default":300},
+  {"id":"fade_color","type":"string","label":"Fade colour (#rrggbb; empty = background colour)","default":""},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"font_body","type":"string","label":"Body font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""},
+  {"id":"section","type":"string","label":"Section","default":"How elevator safety brakes work"},
+  {"id":"on_screen_text","type":"string","label":"On-screen text","default":"If a hoist cable snaps, the safety brake wedges clamp the guide rails."},
+  {"id":"variant","type":"string","label":"Render variant (full = antialias + shadows, lite = neither)","default":"full"}
+]'>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="_shared/scene.css">
+  <style>
+    html, body, #root { width: 1920px; height: 1080px; }
+    #gl { left: 0; top: 0; width: 1920px; height: 1080px; display: block; }
+    #kicker { left: var(--safe-x); top: var(--safe-y); max-width: 1100px; }
+    /* The 3D picture is shifted right: keep the lower third in the free left column, clear of the wedges. */
+    #lower-third { max-width: 800px; -webkit-line-clamp: 3; }
+    .anchor { left: 0; top: 0; width: 0; height: 0; will-change: transform; }
+    .dot {
+      position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%;
+      background: var(--color-text); border: 4px solid var(--color-primary); opacity: 0;
+    }
+    .tag {
+      position: absolute; top: -26px; height: 52px; display: flex; align-items: center; gap: 0;
+      white-space: nowrap; opacity: 0;
+    }
+    .tag .line { display: block; width: 56px; height: 3px; background: var(--color-text); opacity: 0.85; }
+    .tag .text {
+      display: block; padding: 8px 18px 10px; border-radius: 6px;
+      background: rgba(var(--color-background-rgb), 0.82); border: 2px solid rgba(248, 250, 252, 0.18);
+      font-size: 34px; line-height: 34px; font-weight: 700; color: var(--color-text);
+    }
+    .tag.right { left: 14px; }
+    .tag.left { right: 14px; flex-direction: row-reverse; }
+    #alert {
+      left: 50%; top: 170px; width: 520px; margin-left: -260px; padding: 14px 0 16px; border-radius: 8px;
+      background: #b91c1c; color: #fff; text-align: center; font-size: 40px; line-height: 44px; font-weight: 800;
+      letter-spacing: 0.06em; text-transform: uppercase; opacity: 0;
+    }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="elevator_3d" data-width="1920" data-height="1080" data-duration="10">
+    <canvas id="gl" class="layer" width="1920" height="1080"></canvas>
+    <div id="labels" class="layer full"></div>
+    <div id="kicker" class="layer kicker"></div>
+    <div id="alert" class="layer"></div>
+    <div id="lower-third" class="layer lower-third"></div>
+    <div id="fade" class="layer fade"></div>
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      kit.brand(kit.byId('root'), scene);
+
+      /**
+       * Labels: id, English text, side of the tag, reveal time (s). elevator.mjs positions `.anchor` elements by id
+       * on every seek; the timeline below only touches `.dot` and `.tag` inside them.
+       */
+      var LABELS = [
+        { id: 'car', text: 'Car', side: 'right', at: 0.9 },
+        { id: 'cable', text: 'Hoist cable', side: 'right', at: 1.4 },
+        { id: 'counterweight', text: 'Counterweight', side: 'left', at: 1.9 },
+        { id: 'rail', text: 'Guide rail', side: 'left', at: 2.4 },
+        { id: 'brake', text: 'Safety brake', side: 'right', at: 2.9 }
+      ];
+      var layer = kit.byId('labels');
+      LABELS.forEach(function (label) {
+        var anchor = document.createElement('div');
+        anchor.id = 'anchor-' + label.id;
+        anchor.className = 'layer anchor';
+        var dot = document.createElement('div');
+        dot.id = 'dot-' + label.id;
+        dot.className = 'dot';
+        var tag = document.createElement('div');
+        tag.id = 'tag-' + label.id;
+        tag.className = 'tag ' + label.side;
+        var line = document.createElement('span');
+        line.className = 'line';
+        var text = document.createElement('span');
+        text.className = 'text';
+        text.textContent = label.text;
+        tag.appendChild(line);
+        tag.appendChild(text);
+        anchor.appendChild(dot);
+        anchor.appendChild(tag);
+        layer.appendChild(anchor);
+      });
+      kit.setText(kit.byId('alert'), 'Cable snapped');
+
+      var tl = kit.timeline(scene);
+      kit.kicker(tl, scene, 0.1);
+      LABELS.forEach(function (label) {
+        var dx = label.side === 'right' ? -24 : 24;
+        tl.fromTo('#dot-' + label.id, { opacity: 0, scale: 0.2 }, { opacity: 1, scale: 1, duration: 0.3, ease: 'back.out(2)' }, label.at);
+        tl.fromTo('#tag-' + label.id, { opacity: 0, x: dx }, { opacity: 1, x: 0, duration: 0.4, ease: 'power2.out' }, label.at + 0.1);
+      });
+      // The snap (5 s): alert banner, then the safety-brake label turns amber and pulses while the wedges clamp.
+      tl.fromTo('#alert', { opacity: 0, y: -20 }, { opacity: 1, y: 0, duration: 0.2, ease: 'power2.out' }, 5.0);
+      tl.to('#alert', { opacity: 0, duration: 0.3, ease: 'power1.in' }, 6.6);
+      tl.fromTo('#tag-brake', { scale: 1 }, { scale: 1.18, duration: 0.18, ease: 'power2.out', yoyo: true, repeat: 3, immediateRender: false }, 5.25);
+      tl.fromTo('#tag-brake .text',
+        { backgroundColor: 'rgba(15, 23, 42, 0.82)', color: '#f8fafc' },
+        { backgroundColor: 'rgba(245, 158, 11, 1)', color: '#0f172a', duration: 0.15, ease: 'none', immediateRender: false }, 5.25);
+      kit.lowerThird(tl, scene);
+      kit.finish(tl, scene);
+
+      // Setup and seek hooks, registered synchronously: the first seek waits for buildReady; seeks that arrive
+      // before elevator.mjs has loaded are kept and replayed by it.
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = window.__hf.buildReady || {};
+      window.__elevator = { pendingTime: 0, renderAt: null };
+      window.__hf.buildReady['elevator_3d'] = new Promise(function (resolve, reject) {
+        window.__elevator.resolve = resolve;
+        window.__elevator.reject = reject;
+      });
+      window.addEventListener('hf-seek', function (event) {
+        var state = window.__elevator;
+        state.pendingTime = event.detail.time;
+        if (state.renderAt) {
+          state.renderAt(event.detail.time);
+        }
+      });
+
+      window.__timelines = window.__timelines || {};
+      window.__timelines['elevator_3d'] = tl;
+    })();
+  </script>
+  <script type="module" src="elevator.mjs"></script>
+</body>
+</html>

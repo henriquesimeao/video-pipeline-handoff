@@ -1,0 +1,116 @@
+<!doctype html>
+<!--
+  T21 spike: lottie_explainer (dotLottie). Not a catalog template.
+  A hand-written Lottie (assets/gear-pulley.json, Bodymovin 5.7 format, 10 s at 30 fps): a big gear drives a small
+  gear, whose pulley winds a rope and lifts a weight. Played by @lottiefiles/dotlottie-web from lib/ (fetch-libs.sh),
+  driven frame by frame by HyperFrames through window.__hfLottie (runtimes.md); the load is a buildReady promise.
+  Background, kicker, title and lower third come from _shared/ and the GSAP timeline.
+  Staged folder (run.mjs): this file, assets/, lib/dotlottie-web/, _shared/, _vendor/gsap.min.js.
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"duration_s","type":"number","label":"Scene length (s)","default":10},
+  {"id":"fade_in_ms","type":"number","label":"Fade in (ms)","default":300},
+  {"id":"fade_out_ms","type":"number","label":"Fade out (ms)","default":300},
+  {"id":"fade_color","type":"string","label":"Fade colour (#rrggbb; empty = background colour)","default":""},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"font_body","type":"string","label":"Body font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""},
+  {"id":"section","type":"string","label":"Section","default":"Machine room"},
+  {"id":"on_screen_text","type":"string","label":"On-screen text","default":"A small gear turns faster: the pulley on its axle winds the rope."},
+  {"id":"title","type":"string","label":"Title","default":"Gears trade speed for force"}
+]'>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="_shared/scene.css">
+  <style>
+    html, body, #root { width: 1920px; height: 1080px; }
+    #glow { left: 700px; top: -200px; width: 1400px; height: 1400px; border-radius: 50%; opacity: 0;
+      background: radial-gradient(circle, var(--color-primary) 0%, rgba(0, 0, 0, 0) 62%); }
+    #kicker { left: var(--safe-x); top: 250px; max-width: 700px; }
+    #title {
+      left: var(--safe-x); top: 300px; width: 680px; font-size: 76px; line-height: 88px; font-weight: 800;
+      letter-spacing: -0.015em; opacity: 0;
+    }
+    #rule { left: var(--safe-x); top: 500px; width: 140px; height: 10px; border-radius: 5px; background: var(--color-primary);
+      transform-origin: left center; transform: scaleX(0); }
+    #anim { left: 680px; top: 150px; width: 1200px; height: 800px; }
+    #lower-third { max-width: 1400px; }
+  </style>
+</head>
+<body>
+  <div id="root" data-composition-id="lottie_explainer" data-width="1920" data-height="1080" data-duration="10">
+    <div id="glow" class="layer"></div>
+    <canvas id="anim" class="layer" width="1200" height="800"></canvas>
+    <div id="kicker" class="layer kicker"></div>
+    <div id="title" class="layer heading"></div>
+    <div id="rule" class="layer"></div>
+    <div id="lower-third" class="layer lower-third"></div>
+    <div id="fade" class="layer fade"></div>
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      kit.brand(kit.byId('root'), scene);
+      kit.setText(kit.byId('title'), kit.text(vars.title, 60));
+
+      var tl = kit.timeline(scene);
+      tl.fromTo('#glow', { opacity: 0.25, x: 0 }, { opacity: 0.4, x: -160, duration: scene.duration, ease: 'sine.inOut' }, 0);
+      kit.kicker(tl, scene, 0.1);
+      tl.fromTo('#title', { opacity: 0, y: 30 }, { opacity: 1, y: 0, duration: 0.6, ease: 'power3.out' }, 0.5);
+      tl.fromTo('#rule', { scaleX: 0 }, { scaleX: 1, duration: 0.5, ease: 'power2.out' }, 0.8);
+      kit.lowerThird(tl, scene);
+      kit.finish(tl, scene);
+
+      // The dotLottie load (fetch of the JSON + WASM compile) is a setup promise: the first seek waits for it.
+      window.__hf = window.__hf || {};
+      window.__hf.buildReady = window.__hf.buildReady || {};
+      window.__lottieSpike = {};
+      window.__hf.buildReady['lottie_explainer'] = new Promise(function (resolve, reject) {
+        window.__lottieSpike.resolve = resolve;
+        window.__lottieSpike.reject = reject;
+      });
+
+      window.__timelines = window.__timelines || {};
+      window.__timelines['lottie_explainer'] = tl;
+    })();
+  </script>
+  <script type="module">
+    import { DotLottie } from './lib/dotlottie-web/index.js';
+
+    const spike = window.__lottieSpike;
+    try {
+      DotLottie.setWasmUrl(new URL('./lib/dotlottie-web/dotlottie-player.wasm', import.meta.url).href);
+      const player = new DotLottie({
+        canvas: document.getElementById('anim'),
+        src: new URL('./assets/gear-pulley.json', import.meta.url).href,
+        autoplay: false,
+        loop: false,
+        useFrameInterpolation: true,
+        renderConfig: { autoResize: false, freezeOnOffscreen: false, devicePixelRatio: 1 },
+      });
+      player.addEventListener('load', () => {
+        console.log('[spike] lottie ' + JSON.stringify({ totalFrames: player.totalFrames, duration: player.duration }));
+        player.setFrame(0);
+        spike.resolve();
+      });
+      player.addEventListener('loadError', (event) => {
+        const message = '[spike] lottie load failed: ' + (event && event.error ? event.error.message || event.error : 'unknown');
+        console.error(message);
+        spike.reject(new Error(message));
+      });
+      window.__hfLottie = window.__hfLottie || [];
+      window.__hfLottie.push(player);
+    } catch (error) {
+      console.error('[spike] lottie setup failed: ' + (error && error.stack ? error.stack : error));
+      spike.reject(error);
+    }
+  </script>
+</body>
+</html>
