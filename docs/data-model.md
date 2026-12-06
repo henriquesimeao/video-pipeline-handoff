@@ -60,7 +60,7 @@ erDiagram
 | expressions | json, null | só `reference`: `[{code, description}]` (ex.: E1, G1); `pose`/`emotion` do roteiro referenciam `code` |
 | prompt_suffix | text, null | só `reference`: final padrão dos prompts de geração (inglês) |
 
-`bible` guarda markdown. `sprite_disk`/`sprite_path` só no tipo `sprites`.
+`bible` guarda markdown. `sprite_disk`, `sprite_path` e `poses` são nulos no tipo `reference`.
 
 ### character_images
 | Coluna | Tipo | Nota |
@@ -70,7 +70,7 @@ erDiagram
 | role | enum | `sheet` (folha), `set` (cenário), `portrait_square`, `portrait_wide` |
 | disk, path | string | `characters/<character_id>/<role>-<ulid>.<ext>` |
 | width, height | int | |
-| mime | string | png, jpeg, webp |
+| mime | string | `image/png`, `image/jpeg` ou `image/webp` |
 | sha256 | char(64) | único por personagem (mesma imagem não entra duas vezes) |
 | approved | bool | no máximo uma aprovada por papel; não aprovadas = histórico, nunca usadas |
 | label | string, null | ex.: «folha 2» |
