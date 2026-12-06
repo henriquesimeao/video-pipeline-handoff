@@ -39,7 +39,7 @@ final readonly class RendererHealthCheck
     public function __construct(private RendererClient $client) {}
 
     /**
-     * @return array{ok: bool, reachable: bool, problem: string|null, hyperframes: string|null, ffmpeg: string|null, chromium: string|null, remotion: string|null, remotion_bundle: string|null, clip_fit: string|null}
+     * @return array{ok: bool, reachable: bool, problem: string|null, hyperframes: string|null, ffmpeg: string|null, chromium: string|null, remotion: string|null, remotion_bundle: string|null, clip_fit: string|null, dotlottie: string|null}
      */
     public function current(): array
     {
@@ -57,6 +57,7 @@ final readonly class RendererHealthCheck
                 'remotion' => self::version($cached['remotion']),
                 'remotion_bundle' => self::version($cached['remotion_bundle']),
                 'clip_fit' => self::version($cached['clip_fit'] ?? null),
+                'dotlottie' => self::version($cached['dotlottie'] ?? null),
             ];
         }
 
@@ -79,15 +80,16 @@ final readonly class RendererHealthCheck
                     default => null,
                 },
                 ...$versions,
-                // Not a tool: it never makes the service «missing» something.
+                // Not tools: they never make the service «missing» something.
                 'clip_fit' => $health->clipFit,
+                'dotlottie' => $health->dotlottie,
             ];
         } catch (Throwable $exception) {
             $result = [
                 'ok' => false,
                 'reachable' => false,
                 'problem' => mb_strimwidth($exception->getMessage(), 0, 200, '…'),
-                ...array_fill_keys([...self::FIELDS, 'clip_fit'], null),
+                ...array_fill_keys([...self::FIELDS, 'clip_fit', 'dotlottie'], null),
             ];
         }
 
@@ -113,6 +115,16 @@ final readonly class RendererHealthCheck
     public function clipFit(): ?string
     {
         return $this->current()['clip_fit'];
+    }
+
+    /**
+     * The version of the dotLottie player the service writes into `lottie` compositions (`/health` `dotlottie`, T22b,
+     * decision 107): part of the input hash of a `lottie` scene, so a player upgrade renders those scenes again. Null
+     * when the service did not answer or is an image without it; planning `lottie` scenes is blocked then.
+     */
+    public function dotlottie(): ?string
+    {
+        return $this->current()['dotlottie'];
     }
 
     /**

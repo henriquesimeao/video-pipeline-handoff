@@ -6,6 +6,7 @@ namespace App\Domain\Render;
 
 use App\Domain\Audio\ScriptScene;
 use App\Enums\Renderer as RendererName;
+use App\Models\Animation;
 use App\Models\Channel;
 use App\Models\Video;
 
@@ -25,6 +26,9 @@ final class ScenePlanContext
 {
     /** @var array<string, string> template key → folder hash */
     private array $folderHashes = [];
+
+    /** @var array<string, Animation|null> animation key → the animation that resolves for the channel */
+    private array $animations = [];
 
     /**
      * @param  list<ScriptScene>  $scenes
@@ -54,5 +58,18 @@ final class ScenePlanContext
         }
 
         return $this->folderHashes[$template] ??= $this->templates->folderHash($template);
+    }
+
+    /**
+     * The library animation with that key for the video's channel (its own, else a global one), looked up once per
+     * plan; null when there is none.
+     */
+    public function animation(string $key): ?Animation
+    {
+        if (! array_key_exists($key, $this->animations)) {
+            $this->animations[$key] = Animation::resolveFor($this->channel, $key);
+        }
+
+        return $this->animations[$key];
     }
 }

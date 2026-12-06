@@ -2,6 +2,7 @@
 
 declare(strict_types=1);
 
+use App\Filament\Resources\Animations\AnimationResource;
 use App\Filament\Resources\Channels\ChannelResource;
 use App\Filament\Resources\Characters\CharacterResource;
 use App\Filament\Resources\ProviderPrices\ProviderPriceResource;
@@ -15,6 +16,7 @@ dataset('catalog resources', [
     'Vozes' => [VoiceResource::class, 'Vozes'],
     'Personagens' => [CharacterResource::class, 'Personagens'],
     'Templates' => [TemplateResource::class, 'Templates'],
+    'Animações' => [AnimationResource::class, 'Animações'],
     'Preços' => [ProviderPriceResource::class, 'Preços'],
 ]);
 

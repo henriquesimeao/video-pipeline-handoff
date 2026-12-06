@@ -57,7 +57,12 @@ final class RenderFakes
 
     private static ?string $clipFit = self::CLIP_FIT;
 
+    private static ?string $dotlottie = self::DOTLOTTIE;
+
     public const string HYPERFRAMES = '0.10.15';
+
+    /** Version of the dotLottie player answered by `/health` (`dotlottie`, decision 107). */
+    public const string DOTLOTTIE = '0.50.0';
 
     public const string REMOTION = '4.0.400';
 
@@ -214,6 +219,7 @@ final class RenderFakes
      * @param  string|null  $remotion  Remotion version answered by `/health` (null: an image without it)
      * @param  string|null  $remotionBundle  `remotion_bundle` answered by `/health` (null: the bundle is missing)
      * @param  string|null  $clipFit  `clip_fit` answered by `/health` (null: an image without it; not part of `ok`)
+     * @param  string|null  $dotlottie  `dotlottie` answered by `/health` (null: an image without the player; not part of `ok`)
      */
     public static function fakeService(
         ?Closure $renders = null,
@@ -223,6 +229,7 @@ final class RenderFakes
         ?string $remotion = self::REMOTION,
         ?string $remotionBundle = self::REMOTION_BUNDLE,
         ?string $clipFit = self::CLIP_FIT,
+        ?string $dotlottie = self::DOTLOTTIE,
     ): void {
         self::$renders = $renders ?? static fn (Request $request): mixed => $request->method() === 'POST'
             ? Http::response(self::status((string) $request['id'], 'queued'), 202)
@@ -235,6 +242,7 @@ final class RenderFakes
         self::$remotion = $remotion;
         self::$remotionBundle = $remotionBundle;
         self::$clipFit = $clipFit;
+        self::$dotlottie = $dotlottie;
 
         $factory = Http::getFacadeRoot();
         if (self::$faked?->get() === $factory) {
@@ -256,6 +264,7 @@ final class RenderFakes
                     'remotion' => self::$remotion,
                     'remotion_bundle' => self::$remotionBundle,
                     'clip_fit' => self::$clipFit,
+                    'dotlottie' => self::$dotlottie,
                 ], $ok ? 200 : 503);
             },
             self::URL.'/renders*' => static fn (Request $request): mixed => (self::$renders)($request),
