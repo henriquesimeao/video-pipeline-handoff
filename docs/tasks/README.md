@@ -87,8 +87,8 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T21 | concluída e integrada (spike, sem código de produção): 3D completo 2,28 s/s, 3D leve 1,93 s/s, Lottie 1,73 s/s; quadros idênticos entre renders; relatório em `renderer/spikes/animation/README.md` |
 | T22a | concluída, revisada e integrada (com T22c); biblioteca de animações, painel «Animações», import `unknown_animation`, planejamento e hash; 2594 testes na main |
 | T22b | concluída, revisada e integrada (com T22d); template `lottie` no HyperFrames, dotlottie-web 0.83.2, página sem rede, 566 testes node; ~1,6–2 s por segundo de vídeo |
-| T24a | piloto da animação sob medida no Laravel: cliente Anthropic, prompt, validação, comando (decisão 110; Opus 5.5 high) — em execução no worktree t23a |
-| T24b | template `generated_animation` no renderer: trava de rede, CSP, three.js, `/lint` (decisão 110; Opus 5.5 high) — em execução no worktree t23b |
+| T24a | concluída, revisada e integrada (com T24d, T24f); comando `pipeline:animation-pilot`, SDK `anthropic-ai/sdk` 1.17.0, prompt `animation-pilot.3`; 2770 testes na main |
+| T24b | concluída, revisada 3× e integrada (com T24c, T24e, T24g); template `generated_animation`, three.js 0.187.0, `/lint`, trava na página como defesa em profundidade (risco aceito no README); 646 testes node |
 | T23 | spike de lip-sync local: Rhubarb + bocas (Kiro, Opus 5.5 high) × MuseTalk nativo no Mac (Claude) (decisões 108–109) — especificada; ffmpeg instalado e venv/MuseTalk aprovados no Mac; worktree `t23ls`; aguarda o merge da T24b (também mexe no renderer); clipe de exemplo via Omni (sem clipes do Flow) |
 | T16a | concluída, revisada e integrada (com T16d): Remotion 4.0.548 no renderer, `/health` por motor, 433 testes node; HyperFrames ~1,6 s e Remotion ~2,2 s por segundo de vídeo |
 | T16b | concluída, revisada e integrada (com T16c); 2112 testes na main; Remotion bloqueado no painel até integrar a T16a (renderer) |
