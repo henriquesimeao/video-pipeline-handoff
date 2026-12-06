@@ -10,15 +10,18 @@ the panel**. Two parts:
   `docker compose build renderer`, `docker compose run --rm --no-deps renderer …`, `docker compose run --rm --no-deps app …`; every command
   under ~8 minutes. **T22b also changes the renderer image** (dotlottie-web): start T23 after T22b is merged, or branch from `t22b`.
   The agent **never calls Gemini for real** (tests fake it); the paid run is done by Claude after the owner approves.
-- **Part B (Claude, on the Mac host, outside Docker)** — MuseTalk 1.5 on a bank clip. The Kiro agents only run `docker compose`, so they
+- **Part B (Claude, on the Mac host, outside Docker)** — MuseTalk 1.5 on the example clips (a still clip of the A2 base frame and one Omni clip). The Kiro agents only run `docker compose`, so they
   cannot do this part. Starts only after the owner approves the host install (see Prerequisites).
 
 ## Prerequisites (owner)
-1. **Approve the host install for Part B**: Homebrew `ffmpeg`; a Python 3.12 venv made with `uv` (the host has Python 3.15, too new for
-   the ML wheels); MuseTalk and its weights, all under `~/video-pipeline-spikes/musetalk/` (outside the repository, nothing committed).
-2. **Cogwick clips**: the bank has **0 clips** today. Give the folder of the 21 Flow clips to import with
-   `pipeline:character-clips-import <folder> --character=<cogwick> --codes-from-name` (T18a), or point at one file for Part B: face
-   visible and front-facing, head mostly still, ≥ 5 s.
+1. **Host install for Part B**: Homebrew `ffmpeg` — **approved and installed** (06/12/2026, ffmpeg 9.1). Still to approve: a Python 3.12
+   venv made with `uv` (the host has Python 3.15, too new for the ML wheels) with MuseTalk and its weights, all under
+   `~/video-pipeline-spikes/musetalk/` (outside the repository, nothing committed).
+2. **No Flow clips** (owner, 06/12/2026): the example clips are created by the system. (a) **Still clip**: the A2 `base.jpg` turned into
+   a video on the host with FFmpeg (slow zoom/drift, no cost). (b) **One Omni clip**: Claude runs the existing `pipeline:clip-spike`
+   (T18c) with Cogwick, refs `sheet,set`, `--duration=8 --resolution=720p --aspect=16:9`, ~US$ 0.56, prompt: medium close-up, front-facing,
+   centred, calm small head movements and blinking, **mouth closed, not speaking**, workshop set (+ the character's prompt suffix). Any
+   sound Omni adds is discarded. Output `spikes/clips/<timestamp>/clip.mp4` on the `local` disk. Spike total ~US$ 1 (A2 + this clip).
 3. **Test audio**: two scenes of the elevator demo (Demo Channel, voice of the channel, en-US, test mode 24 kHz): one short (5–8 s) and
    one long (20–30 s). Claude picks them and tells the owner which.
 
@@ -76,8 +79,9 @@ written, input command copies WAV and strips audio tags. Renderer: `node --test`
    follow its model card). If it has no runnable inference, use the official repository (`TMElyralab/MuseTalk`, v1.5) with PyTorch on
    `mps`. Weights only from the official Hugging Face repos. Record the commit, versions, sha256 of the weights and the license of every
    component (MuseTalk, whisper, DWPose, face parsing, VAE).
-2. Inputs (copied out of the media volume with `docker compose cp`): the same two scene WAVs; base video = a Cogwick bank clip trimmed or
-   looped (ping-pong) to the audio length; also the A2 `base.jpg` turned into a still video, for a same-frame comparison with Part A.
+2. Inputs (copied out of the media volume with `docker compose cp`): the same two scene WAVs; base videos = (a) the still clip of
+   `base.jpg` (same frame as Part A, fair comparison) and (b) the Omni clip, ping-pong looped with FFmpeg to the audio length (head
+   movement); the 720p result is scaled to 1080p for the side-by-side, and the report says so.
 3. Measure: wall time per video second, peak memory, frames where the face was not detected, output resolution and sharpness of the mouth
    area in 1080p, artifacts (glasses, moustache, teeth), sync by eye. Mux the WAV in the same way.
 4. Nothing leaves the machine except the weight downloads.
@@ -86,7 +90,7 @@ written, input command copies WAV and strips audio tags. Renderer: `node --test`
 - `renderer/spikes/lipsync/README.md` (Part A by the agent; Claude appends Part B): a table per scene and method with s per video second,
   cost (one-time / per video), frame-identical yes/no, failures, plus what a production version would need (mouth set per character
   stored where; 9:16 for Shorts; scenes longer than a clip).
-- `spikes/lipsync/out/compare-<scene>.mp4` (gitignored): Rhubarb pocketSphinx | Rhubarb phonetic | MuseTalk side by side, with the audio.
+- `spikes/lipsync/out/compare-<scene>.mp4` (gitignored): Rhubarb pocketSphinx | Rhubarb phonetic | MuseTalk on the still | MuseTalk on the Omni clip, side by side, with the audio.
   The owner watches and decides (next decision).
 
 Acceptance (Part A): `rhubarb --version` in the image; pest green (`-e DB_DATABASE=video_pipeline_testing_t23`); `pint --test`; Larastan;
