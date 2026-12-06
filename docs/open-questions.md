@@ -166,6 +166,10 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [x] SEO → usar o do roteiro + capítulos automáticos (decisão 69).
 
 ### Fase 4 — personagem
+- [ ] **Lip-sync (decisão 108):** spike com o Cogwick → escolher provedor (fal.ai com uma chave para Kling e Sync, ou contas diretas) e modelo.
+- [ ] Cena de personagem mais longa que o clipe base: loop/ping-pong do clipe, dividir em tomadas ou gerar clipe base mais longo (Omni ~US$ 0,07/s).
+- [ ] Nível 2 da decisão 104 (imagem Gemini com referências, sem boca): continua como reserva sem fala, vira clipe base (imagem → vídeo) ou sai.
+- [ ] Shorts 9:16 com personagem falando: recortar o clipe 16:9 (personagem centralizado) ou clipe base 9:16 próprio.
 - [ ] Rhubarb Lip Sync sem build arm64 oficial. **Recomendação:** compilar a v1.14.0 do código num estágio Docker `debian:trixie-slim` (testado em 05/12/2026: binário aarch64 nativo, 4,4 s de fala em ~2,3 s). Decidir na Fase 4.
 
 ### Fase 5 — Shorts e upload
