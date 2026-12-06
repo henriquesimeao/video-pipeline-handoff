@@ -211,7 +211,7 @@ describe('Remotion adapter (T16a contract)', function (): void {
     ]);
 
     it('implements exactly the four scene compositions of T16a', function (): void {
-        expect(RemotionRenderer::TEMPLATES)->toBe(['image_motion', 'timeline', 'labeled_diagram', 'narrator_card']);
+        expect(RemotionRenderer::TEMPLATES)->toBe(['image_motion', 'timeline', 'labeled_diagram', 'narrator_card', 'character_clip']);
     });
 
     it('refuses a template key Remotion does not implement, which HyperFrames may have', function (): void {

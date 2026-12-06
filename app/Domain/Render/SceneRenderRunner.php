@@ -43,7 +43,9 @@ use RuntimeException;
  *   log. Still queued → polls again, up to {@see RenderSteps::maxQueueWaitSeconds()} after the submit; running → up to
  *   {@see RenderSteps::maxWaitSeconds()} after the service's `started_at`;
  * - a retryable service error (5xx, connection) or an unknown engine version polls again later; a refused request
- *   (4xx) fails the step. A step that never got a status for longer than both deadlines fails.
+ *   (4xx) fails the step. A 503 `busy` at submit (every probe slot of a clip scene taken) polls again after its
+ *   `Retry-After` ({@see RenderSteps::busySeconds()}), still inside the deadlines. A step that never got a status for
+ *   longer than both deadlines fails.
  *
  * Render steps cost nothing: no ledger rows, no estimate.
  */
@@ -139,6 +141,14 @@ final readonly class SceneRenderRunner
 
             return null;
         } catch (RendererException $exception) {
+            // 503 `busy` at submit (the submit-time probe of a `character_clip` render found every probe slot taken,
+            // T18g): nothing was queued, so the step stays as it is and the job comes back after the service's
+            // `Retry-After`, within the same deadlines (`pastHardDeadline()` is checked on every run). A 503 without
+            // that header is a service that is restarting: the generic wait below.
+            if ($exception->isBusy() && $exception->retryAfterSeconds !== null) {
+                return RenderSteps::busySeconds($exception->retryAfterSeconds);
+            }
+
             if ($exception->isRetryable()) {
                 return RenderSteps::ERROR_POLL_SECONDS;
             }

@@ -18,6 +18,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Sleep;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
 use Throwable;
@@ -42,6 +43,12 @@ final readonly class CharacterClips
     public const string DISK = 'local';
 
     public const int MAX_BYTES = 500 * 1024 * 1024;
+
+    /** Times a probe is repeated after the service answered 503 `busy` (so up to 4 calls). */
+    public const int PROBE_BUSY_RETRIES = 3;
+
+    /** Longest wait between two of those calls, whatever `Retry-After` says. */
+    public const int PROBE_BUSY_MAX_WAIT_SECONDS = 10;
 
     /** Accepted extensions and the MIME type the media route serves them with. */
     public const array TYPES = ['mp4' => 'video/mp4', 'mov' => 'video/quicktime', 'webm' => 'video/webm'];
@@ -412,12 +419,31 @@ final readonly class CharacterClips
      */
     private function probe(string $path): MediaProbe
     {
-        try {
-            return $this->renderer->probe($path);
-        } catch (RendererInvalidRequest $exception) {
-            throw CharacterClipException::invalidMedia($exception->getMessage());
-        } catch (RendererException|InvalidArgumentException $exception) {
-            throw CharacterClipException::probeFailed($exception->getMessage());
+        $retries = 0;
+
+        while (true) {
+            try {
+                return $this->renderer->probe($path);
+            } catch (RendererInvalidRequest $exception) {
+                throw CharacterClipException::invalidMedia($exception->getMessage());
+            } catch (RendererException $exception) {
+                // Every probe slot of the service is taken (503 `busy`): wait its `Retry-After` and ask again, up to
+                // PROBE_BUSY_RETRIES times (T18h).
+                if ($exception->isBusy()) {
+                    if ($retries >= self::PROBE_BUSY_RETRIES) {
+                        throw CharacterClipException::probeBusy();
+                    }
+
+                    $retries++;
+                    Sleep::for(max(1, min($exception->retryAfterSeconds ?? 1, self::PROBE_BUSY_MAX_WAIT_SECONDS)))->seconds();
+
+                    continue;
+                }
+
+                throw CharacterClipException::probeFailed($exception->getMessage());
+            } catch (InvalidArgumentException $exception) {
+                throw CharacterClipException::probeFailed($exception->getMessage());
+            }
         }
     }
 

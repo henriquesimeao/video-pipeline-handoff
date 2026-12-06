@@ -155,7 +155,7 @@ function t18fScenes(array $scenes): array
 
 function t18fClipRow(string $id, int $durationMs, array $codes = [], int $width = 1280, int $height = 720): CharacterClip
 {
-    $clip = CharacterClip::factory()->make(['duration_ms' => $durationMs, 'codes' => $codes, 'width' => $width, 'height' => $height, 'sha256' => hash('sha256', $id)]);
+    $clip = CharacterClip::factory()->make(['duration_ms' => $durationMs, 'frames' => intdiv($durationMs * 24, 1000), 'codes' => $codes, 'width' => $width, 'height' => $height, 'sha256' => hash('sha256', $id)]);
     $clip->forceFill(['id' => $id]);
 
     return $clip;

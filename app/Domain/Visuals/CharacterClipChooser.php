@@ -14,7 +14,8 @@ use App\Models\CharacterClip;
  *
  * Candidates of a scene: the `reusable` clips of the bank whose `codes` contain every code of the scene
  * (case-insensitive; a scene without codes matches any clip), whose duration covers the scene's slot with a
- * slowdown of at most 1.25× (`duration ≥ slot / 1.25`; a scene whose slot is unknown accepts no clip), and, for a
+ * slowdown of at most 1.25× (`frames / fps ≥ slot / 1.25`, the clip's playing length, not its container
+ * `duration_ms`; a scene whose slot is unknown accepts no clip), and, for a
  * long (16:9) video, that are landscape (`width / height ≥ 1.5`; portrait clips are for Shorts, L11). Among them,
  * deterministically:
  * 0. a scene without codes (none given, or none that the character has) prefers the clips without codes (neutral);
@@ -22,7 +23,7 @@ use App\Models\CharacterClip;
  * 1. a clip not used by an adjacent scene of the video: the scene right before it (as chosen in this same pass, or the
  *    clip stored on its finished step: {@see $fixed}, L1) and the scene right after it when that one has a manual
  *    clip or a stored one;
- * 2. then the shortest duration;
+ * 2. then the shortest playing length (`frames / fps`);
  * 3. then the lowest id.
  * No candidate → the reference image. A manual choice (a clip of the bank, even a non-matching or non-reusable one;
  * or the image) always wins; a manual clip that left the bank falls back to the automatic choice.
@@ -127,7 +128,17 @@ final class CharacterClipChooser
             }
         }
 
-        return $clip->duration_ms * self::SLOWDOWN_NUMERATOR >= $slotMs * self::SLOWDOWN_DENOMINATOR;
+        return self::coversSlot($clip->frames, $clip->fpsValue(), $slotMs);
+    }
+
+    /**
+     * The 1.25× rule on frames (T18h): a clip of `frames` at `fps` covers the slot when `frames / fps × 1.25 ≥ slot`,
+     * i.e. `frames × 5000 ≥ slot × 4 × fps` (no division). The render service reads the clip's length the same way
+     * (`clip_frames / clip_fps`), so the choice and the render agree; the container duration is not used.
+     */
+    public static function coversSlot(int $frames, float $fps, int $slotMs): bool
+    {
+        return $frames >= 1 && $fps > 0 && $frames * self::SLOWDOWN_NUMERATOR * 1000 >= $slotMs * self::SLOWDOWN_DENOMINATOR * $fps;
     }
 
     /**
@@ -159,11 +170,11 @@ final class CharacterClipChooser
 
         usort($candidates, static fn (CharacterClip $a, CharacterClip $b): int => [
             in_array((string) $a->getKey(), $adjacent, true) ? 1 : 0,
-            $a->duration_ms,
+            $a->playbackMs(),
             (string) $a->getKey(),
         ] <=> [
             in_array((string) $b->getKey(), $adjacent, true) ? 1 : 0,
-            $b->duration_ms,
+            $b->playbackMs(),
             (string) $b->getKey(),
         ]);
 

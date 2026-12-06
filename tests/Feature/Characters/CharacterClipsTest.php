@@ -15,6 +15,7 @@ use App\Models\Video;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Sleep;
 use Tests\Support\ClipFakes;
 use Tests\Support\RenderFakes;
 
@@ -135,11 +136,50 @@ describe('adding clips (decision 104)', function (): void {
     });
 
     it('says the renderer is unreachable when the probe fails otherwise', function (): void {
-        ClipFakes::fakeProbe(fn (): mixed => Http::response(['error' => ['code' => 'busy', 'message' => 'all probe slots taken']], 503, ['Retry-After' => '5']));
+        ClipFakes::fakeProbe(fn (): mixed => Http::response(['error' => ['code' => 'probe_failed', 'message' => 'ffprobe crashed']], 500));
 
         expect(fn () => t18aClips()->add(Character::factory()->reference()->create(), t18aVideoFile(), 'a.mp4'))
             ->toThrow(CharacterClipException::class, 'Não foi possível ler o clipe no renderer');
-        expect(Storage::disk('local')->allFiles())->toBe([]);
+        expect(Storage::disk('local')->allFiles())->toBe([])
+            ->and(ClipFakes::probeRequests())->toHaveCount(1);
+    });
+
+    it('waits the Retry-After and asks again when the probe slots are busy (T18h)', function (): void {
+        Sleep::fake();
+        ClipFakes::fakeProbe(fn (Request $request, int $number): mixed => $number <= 2
+            ? Http::response(['error' => ['code' => 'busy', 'message' => 'all probe slots taken']], 503, ['Retry-After' => $number === 1 ? '1' : '3'])
+            : Http::response(ClipFakes::probe()));
+
+        $clip = t18aClips()->add(Character::factory()->reference()->create(), t18aVideoFile(), 'a.mp4');
+
+        expect($clip->frames)->toBe(192)
+            ->and(ClipFakes::probeRequests())->toHaveCount(3);
+        Sleep::assertSleptTimes(2);
+        Sleep::assertSequence([Sleep::for(1)->seconds(), Sleep::for(3)->seconds()]);
+    });
+
+    it('caps the wait and gives a clear error after 3 retries (T18h)', function (): void {
+        Sleep::fake();
+        ClipFakes::fakeProbe(fn (): mixed => Http::response(['error' => ['code' => 'busy', 'message' => 'all probe slots taken']], 503, ['Retry-After' => '600']));
+
+        expect(fn () => t18aClips()->add(Character::factory()->reference()->create(), t18aVideoFile(), 'a.mp4'))
+            ->toThrow(CharacterClipException::class, 'O renderer está ocupado lendo outros vídeos');
+
+        expect(ClipFakes::probeRequests())->toHaveCount(4)
+            ->and(Storage::disk('local')->allFiles())->toBe([]);
+        Sleep::assertSleptTimes(3);
+        Sleep::assertSequence([Sleep::for(10)->seconds(), Sleep::for(10)->seconds(), Sleep::for(10)->seconds()]);
+    });
+
+    it('does not retry a probe that is refused for another reason (T18h)', function (): void {
+        Sleep::fake();
+        ClipFakes::fakeProbe(fn (): mixed => Http::response(['error' => ['code' => 'engine_unavailable', 'message' => 'down']], 503));
+
+        expect(fn () => t18aClips()->add(Character::factory()->reference()->create(), t18aVideoFile(), 'a.mp4'))
+            ->toThrow(CharacterClipException::class, 'Não foi possível ler o clipe no renderer');
+
+        expect(ClipFakes::probeRequests())->toHaveCount(1);
+        Sleep::assertNeverSlept();
     });
 });
 

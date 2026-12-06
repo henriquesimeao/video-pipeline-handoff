@@ -54,6 +54,15 @@ final class RenderSteps
         return is_int($seconds) && $seconds >= 1 ? $seconds : self::DEFAULT_POLL_SECONDS;
     }
 
+    /**
+     * Wait before repeating a call the service refused with 503 `busy` and a `Retry-After` (T18g): that many seconds,
+     * at least 1 and at most {@see ERROR_POLL_SECONDS}.
+     */
+    public static function busySeconds(int $retryAfterSeconds): int
+    {
+        return max(1, min($retryAfterSeconds, self::ERROR_POLL_SECONDS));
+    }
+
     public static function maxWaitSeconds(): int
     {
         $seconds = config('pipeline.render.max_wait_seconds');

@@ -60,6 +60,8 @@ use Throwable;
  * settings (`pipeline.render.scene_quality`, `scene_video_bitrate`) and the HyperFrames version the renderer runs
  * (`/health`, cached; T14f L4). Without that version nothing can be planned ({@see ScenePlanException::rendererUnavailable()}).
  * The channel id keeps render reuse inside a channel, as for images and music (decision 84).
+ * A `character_clip` scene (both engines) also hashes the service's `clip_fit` (`/health`, T18g): without it that
+ * scene cannot be planned ({@see ScenePlanException::clipFitUnavailable()}); other scenes are not affected.
  *
  * Engines (decision 102): the variables, media and frames are the same for HyperFrames and Remotion; only the hash
  * differs. For HyperFrames it is exactly the T14f hash (its render settings carry the `hyperframes` version, so the
@@ -477,6 +479,12 @@ final readonly class ScenePlanner
         // HyperFrames keeps the T14f hash (its version is in `render.hyperframes`); other engines say which they are.
         if ($context->engine !== RendererName::HyperFrames) {
             $hashed['engine'] = $context->engine->value;
+        }
+
+        // How the service fits a clip to its slot (T18g): a change of the fit renders the clip scenes again. Only the
+        // `character_clip` scenes carry it, so every other scene hash is as it was.
+        if ($template === self::CLIP_TEMPLATE) {
+            $hashed['clip_fit'] = $this->health->clipFit() ?? throw ScenePlanException::clipFitUnavailable($scene->sceneId);
         }
 
         return new PlannedScene(
