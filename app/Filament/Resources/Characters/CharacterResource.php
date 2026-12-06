@@ -8,6 +8,7 @@ use App\Filament\Resources\Characters\Pages\CreateCharacter;
 use App\Filament\Resources\Characters\Pages\EditCharacter;
 use App\Filament\Resources\Characters\Pages\ListCharacters;
 use App\Filament\Resources\Characters\Pages\ViewCharacter;
+use App\Filament\Resources\Characters\RelationManagers\ClipsRelationManager;
 use App\Filament\Resources\Characters\RelationManagers\ImagesRelationManager;
 use App\Filament\Resources\Characters\Schemas\CharacterForm;
 use App\Filament\Resources\Characters\Schemas\CharacterInfolist;
@@ -58,6 +59,7 @@ final class CharacterResource extends Resource
     {
         return [
             ImagesRelationManager::class,
+            ClipsRelationManager::class,
         ];
     }
 

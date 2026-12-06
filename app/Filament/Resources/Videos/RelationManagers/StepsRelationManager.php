@@ -14,19 +14,25 @@ use App\Domain\Render\RenderInProgress;
 use App\Domain\Thumbnails\ThumbnailAssets;
 use App\Domain\Thumbnails\ThumbnailBusy;
 use App\Domain\Thumbnails\ThumbnailProduction;
+use App\Domain\Visuals\CharacterVisuals;
 use App\Domain\Visuals\SceneImageAssets;
 use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\VisualProduction;
+use App\Domain\Visuals\VisualScript;
+use App\Domain\Visuals\VisualScriptException;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Filament\Resources\Videos\Support\VideoFigures;
+use App\Http\Controllers\AssetMediaController;
 use App\Models\Asset;
+use App\Models\CharacterClip;
 use App\Models\PipelineStep;
 use App\Models\ScriptRevision;
 use App\Models\Video;
 use Closure;
 use Filament\Actions\Action;
+use Filament\Forms\Components\Select;
 use Filament\Notifications\Notification;
 use Filament\Resources\RelationManagers\RelationManager;
 use Filament\Support\Icons\Heroicon;
@@ -53,6 +59,13 @@ final class StepsRelationManager extends RelationManager
 
     /** Whether the video's render is under way, read once per request. */
     private ?bool $renderInProgress = null;
+
+    private ?VisualScript $script = null;
+
+    private bool $scriptRead = false;
+
+    /** @var array<string, string>|null */
+    private ?array $clipOptions = null;
 
     /** Order of the step types in the table. */
     private const array ORDER = [
@@ -141,10 +154,132 @@ final class StepsRelationManager extends RelationManager
             ->recordActions([
                 ...array_map(
                     fn (Action $action): Action => $this->whileRendering($action),
-                    [...$this->audioActions(), ...$this->imageActions(), ...$this->musicActions()],
+                    [...$this->audioActions(), ...$this->imageActions(), ...$this->characterActions(), ...$this->musicActions()],
                 ),
                 $this->thumbnailRetryAction(),
             ]);
+    }
+
+    /**
+     * Character scenes (decision 104): «Trocar clipe» (any clip of the character's bank, kept as a manual choice) and
+     * «Usar imagem» (the image drawn from the character's references instead of the clip). «Refazer imagem» (above)
+     * applies to a character scene that shows an image.
+     *
+     * @return list<Action>
+     */
+    private function characterActions(): array
+    {
+        return [
+            Action::make('swapClip')
+                ->label('Trocar clipe')
+                ->icon(Heroicon::OutlinedFilm)
+                ->color('gray')
+                ->visible(fn (PipelineStep $record): bool => $this->isCharacterStep($record)
+                    && in_array($record->status, [PipelineStepStatus::Done, PipelineStepStatus::Failed], true)
+                    && $this->clipOptions() !== [])
+                ->modalHeading(fn (PipelineStep $record): string => "Trocar o clipe da cena {$record->scene_key}")
+                ->modalDescription('Qualquer clipe do banco do personagem, mesmo sem os códigos da cena. A escolha fica guardada: rodar a etapa de novo não a troca. Sem custo.')
+                ->schema([
+                    Select::make('clip_id')
+                        ->label('Clipe')
+                        ->options(fn (): array => $this->clipOptions())
+                        ->required(),
+                ])
+                ->modalSubmitActionLabel('Usar este clipe')
+                ->action(function (PipelineStep $record, array $data): void {
+                    $clip = CharacterClip::query()->find($data['clip_id'] ?? null);
+
+                    self::run(
+                        function () use ($record, $clip): bool {
+                            if ($clip === null) {
+                                throw new InvalidArgumentException('Clip not found.');
+                            }
+
+                            app(CharacterVisuals::class)->chooseClip($record, $clip);
+
+                            return true;
+                        },
+                        "Clipe da cena {$record->scene_key} trocado",
+                        'Clipe não trocado',
+                    );
+                }),
+            Action::make('useImage')
+                ->label('Usar imagem')
+                ->icon(Heroicon::OutlinedPhoto)
+                ->color('gray')
+                ->visible(fn (PipelineStep $record): bool => $this->isCharacterStep($record)
+                    && $record->status === PipelineStepStatus::Done
+                    && AssetMediaController::isClip(self::mediaOf($record)))
+                ->requiresConfirmation()
+                ->modalHeading(fn (PipelineStep $record): string => "Usar imagem na cena {$record->scene_key}")
+                ->modalDescription(fn (PipelineStep $record): string => 'Gera no Gemini uma imagem do personagem a partir da folha e do cenário aprovados (reaproveitada quando já existe) e a usa no lugar do clipe. '
+                    .self::estimateSentence(app(VisualProduction::class)->redoEstimate($record)))
+                ->modalSubmitActionLabel('Usar imagem')
+                ->action(function (PipelineStep $record): void {
+                    self::run(
+                        fn (): bool => ! SceneImageMarkers::isQueued((string) $record->getKey()) && app(VisualProduction::class)->useImage($record),
+                        "Imagem da cena {$record->scene_key} na fila",
+                        'Imagem não pedida',
+                        "A cena {$record->scene_key} já está na fila: nada foi alterado.",
+                    );
+                }),
+        ];
+    }
+
+    private function isCharacterStep(PipelineStep $step): bool
+    {
+        return $step->step === PipelineStepName::Visual && $step->scene_key !== null
+            && in_array($step->scene_key, $this->script()?->characterSceneIds() ?? [], true);
+    }
+
+    /**
+     * The owner video's scenes as the image steps see them, read once per request; null when they cannot be read.
+     */
+    private function script(): ?VisualScript
+    {
+        if ($this->scriptRead) {
+            return $this->script;
+        }
+
+        $this->scriptRead = true;
+        /** @var Video $video */
+        $video = $this->getOwnerRecord();
+
+        try {
+            $this->script = VisualScript::for($video);
+        } catch (VisualScriptException) {
+            $this->script = null;
+        }
+
+        return $this->script;
+    }
+
+    /**
+     * Clips of the channel character's bank, for «Trocar clipe»: id → «label · codes · duration».
+     *
+     * @return array<string, string>
+     */
+    private function clipOptions(): array
+    {
+        if ($this->clipOptions !== null) {
+            return $this->clipOptions;
+        }
+
+        $character = $this->script()?->character;
+        $options = [];
+
+        foreach ($character === null ? [] : $character->clips()->orderBy('label')->orderBy('id')->get() as $clip) {
+            $codes = $clip->normalisedCodes();
+            $options[(string) $clip->getKey()] = sprintf(
+                '%s · %s · %s s%s',
+                $clip->label ?? 'sem rótulo',
+                $codes === [] ? 'sem códigos' : implode(', ', $codes),
+                number_format($clip->duration_ms / 1000, 1, ',', '.'),
+                $clip->reusable ? '' : ' (não reutilizável)',
+            );
+        }
+
+        return $this->clipOptions = $options;
     }
 
     /**
@@ -241,7 +376,8 @@ final class StepsRelationManager extends RelationManager
                 ->label('Refazer imagem')
                 ->icon(Heroicon::OutlinedArrowPath)
                 ->color('gray')
-                ->visible(fn (PipelineStep $record): bool => self::isScene($record, PipelineStepName::Visual, PipelineStepStatus::Done))
+                ->visible(fn (PipelineStep $record): bool => self::isScene($record, PipelineStepName::Visual, PipelineStepStatus::Done)
+                    && ! AssetMediaController::isClip(self::mediaOf($record)))
                 ->requiresConfirmation()
                 ->modalHeading(fn (PipelineStep $record): string => "Refazer a imagem da cena {$record->scene_key}")
                 ->modalDescription(fn (PipelineStep $record): string => 'Gera a imagem desta cena de novo no Gemini, sem reaproveitar. '

@@ -26,6 +26,9 @@ final readonly class GeminiUsage
 
     public const int DEFAULT_INPUT_TOKENS = 100;
 
+    /** Input tokens of one reference image sent with the prompt (decision 104), when the config has none. */
+    public const int DEFAULT_INPUT_IMAGE_TOKENS = 1120;
+
     /**
      * @param  list<string>  $rawShape
      */
@@ -40,14 +43,16 @@ final readonly class GeminiUsage
 
     /**
      * Estimate of one image of `$size` before calling, or when the response has no `usage`: the configured image
-     * tokens of the size, the estimated thinking tokens (all of the text output) and the estimated input tokens.
+     * tokens of the size, the estimated thinking tokens (all of the text output) and the estimated input tokens, plus
+     * `estimated_input_image_tokens` per reference image sent with the prompt (`$inputImages`, decision 104).
      */
-    public static function estimate(string $size): self
+    public static function estimate(string $size, int $inputImages = 0): self
     {
         $thought = self::configuredInt('estimated_thought_tokens', self::DEFAULT_THOUGHT_TOKENS);
 
         return new self(
-            inputTokens: self::configuredInt('estimated_input_tokens', self::DEFAULT_INPUT_TOKENS),
+            inputTokens: self::configuredInt('estimated_input_tokens', self::DEFAULT_INPUT_TOKENS)
+                + max(0, $inputImages) * self::configuredInt('estimated_input_image_tokens', self::DEFAULT_INPUT_IMAGE_TOKENS),
             imageOutputTokens: self::imageTokensFor($size),
             textOutputTokens: $thought,
             thoughtTokens: $thought,

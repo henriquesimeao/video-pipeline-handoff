@@ -371,6 +371,9 @@ final readonly class VideoProduction
      */
     public function stuckSteps(Video $video): array
     {
+        // Character scene steps wait for the audio of every scene on purpose (decision 104): not stuck.
+        $waiting = $this->visuals->stepsWaitingForAudio($video);
+
         $paid = PipelineStep::query()
             ->where('video_id', $video->getKey())
             ->whereIn('step', self::PAUSABLE_STEPS)
@@ -379,7 +382,8 @@ final readonly class VideoProduction
             ->orderBy('id')
             ->get()
             ->filter(fn (PipelineStep $step): bool => self::isQueueUnavailable($step)
-                || ($step->status === PipelineStepStatus::Pending && ! $this->isQueued($step)))
+                || ($step->status === PipelineStepStatus::Pending && ! $this->isQueued($step)
+                    && ! in_array((string) $step->getKey(), $waiting, true)))
             ->values()
             ->all();
 

@@ -7,6 +7,7 @@ namespace App\Domain\Render;
 use App\Domain\Audio\AudioScript;
 use App\Domain\Audio\SceneAudioAssets;
 use App\Domain\Audio\ScriptScenes;
+use App\Domain\Scripts\NarrationDuration;
 use App\Domain\Scripts\ScriptChecksum;
 use App\Domain\Visuals\SceneImageAssets;
 use App\Domain\Visuals\ScenePromptBuilder;
@@ -43,7 +44,10 @@ use Throwable;
  * - `template` → its key, when a HyperFrames folder exists for it: `timeline` gets `year`/`label`; `labeled_diagram`
  *   gets `image` (its illustration, decision 89), `title` and `highlight_label` (humanised `diagram`/`highlight`);
  *   any other key gets its scalar `params` as variables, except the names of the common variables;
- * - `character` → `narrator_card` with `channel_name` (decision 78, until Phase 4).
+ * - `character` → with a bank clip (`visual` asset with `meta.kind` `clip`, decision 104) `character_clip` with `clip`
+ *   (`media/clip.<ext>`), `clip_frames` and `clip_fps`; with an image drawn from the character's references
+ *   `image_motion` (as `ai_image`); without a `visual` asset (no character, a `sprites` one, a hidden one)
+ *   `narrator_card` with `channel_name` (decision 78).
  *
  * Common variables (they always win over template-specific ones, T14f L3): `duration_s` (= `frames / fps`),
  * `fade_in_ms`, `fade_out_ms`, the channel colours (`style.colors.primary|background|text`, `#rrggbb`) and fonts
@@ -80,6 +84,14 @@ final readonly class ScenePlanner
     public const string IMAGE_TEMPLATE = 'image_motion';
 
     public const string CHARACTER_TEMPLATE = 'narrator_card';
+
+    /** Template of a character scene that resolved to a bank clip (decision 104; T18b implements it). */
+    public const string CLIP_TEMPLATE = 'character_clip';
+
+    /** `meta.kind` of a character scene's clip asset. */
+    public const string CLIP_KIND = 'clip';
+
+    private const array CLIP_EXTENSIONS = ['mp4', 'mov', 'webm'];
 
     public const array LOGO_EXTENSIONS = ChannelBrand::LOGO_EXTENSIONS;
 
@@ -126,7 +138,7 @@ final readonly class ScenePlanner
     public function plan(Video $video, ?string $engineVersion = null, ?RendererName $engine = null): array
     {
         $context = $this->context($video, $engineVersion, $engine);
-        $images = $this->latestPerScene($video, AssetType::Visual, ['id', 'scene_key', 'disk', 'path', 'checksum', 'created_at']);
+        $images = $this->latestPerScene($video, AssetType::Visual, ['id', 'scene_key', 'disk', 'path', 'checksum', 'meta', 'created_at']);
         $find = static fn (string $sceneId): ?Asset => $images[$sceneId] ?? null;
 
         $planned = [];
@@ -266,22 +278,7 @@ final readonly class ScenePlanner
             throw ScenePlanException::noScenes();
         }
 
-        $style = $script->style();
-        $audio = $this->latestPerScene($video, AssetType::Audio, ['id', 'scene_key', 'meta', 'created_at']);
-        $durations = [];
-        $pauses = [];
-
-        foreach ($scenes as $scene) {
-            $asset = $audio[$scene->sceneId] ?? null;
-            $duration = $asset === null ? null : (SceneAudioAssets::meta($asset)['duration_ms'] ?? null);
-
-            if (! is_int($duration) || $duration <= 0) {
-                throw ScenePlanException::missingAudio($scene->sceneId);
-            }
-
-            $durations[] = $duration;
-            $pauses[] = $script->scenes->pauseBeforeMs($scene, $style);
-        }
+        [$durations, $pauses] = $this->audioTiming($video, $script);
 
         $fps = self::fps();
         $payload = $script->revision->getAttribute('payload');
@@ -299,6 +296,102 @@ final readonly class ScenePlanner
             engine: $engine,
             engineVersion: $version,
         );
+    }
+
+    /**
+     * The timing of every scene of the video, by scene id ({@see timeline()} with the real audio durations, the pause
+     * rule and the tail), without asking the renderer anything. Used for the slot of the character scenes (decision
+     * 104).
+     *
+     * @return array<string, SceneTiming>
+     *
+     * @throws ScenePlanException when a scene has no audio yet (or the revision has no scenes)
+     */
+    public function sceneTimings(Video $video): array
+    {
+        $script = AudioScript::forVideo($video);
+
+        if ($script->scenes->scenes === []) {
+            throw ScenePlanException::noScenes();
+        }
+
+        [$durations, $pauses] = $this->audioTiming($video, $script);
+
+        return self::keyed($script, self::timeline($durations, $pauses, self::fps(), self::configInt('max_fade_ms', 350), self::tailMs()));
+    }
+
+    /**
+     * The same timing from durations estimated at 150 words per minute ({@see NarrationDuration}), for the «Produzir»
+     * confirmation, before any audio exists.
+     *
+     * @return array<string, SceneTiming>
+     */
+    public function estimatedSceneTimings(Video $video): array
+    {
+        $script = AudioScript::forVideo($video);
+        $style = $script->style();
+        $durations = [];
+        $pauses = [];
+
+        foreach ($script->scenes->scenes as $scene) {
+            $durations[] = intdiv(NarrationDuration::words($scene->narration) * 60_000, NarrationDuration::WORDS_PER_MINUTE);
+            $pauses[] = $script->scenes->pauseBeforeMs($scene, $style);
+        }
+
+        return self::keyed($script, self::timeline($durations, $pauses, self::fps(), self::configInt('max_fade_ms', 350), self::tailMs()));
+    }
+
+    /**
+     * Length of a scene in the video in ms, from its whole frames (as {@see PlannedScene::durationMs()}).
+     */
+    public static function slotMs(SceneTiming $timing, ?int $fps = null): int
+    {
+        $fps ??= self::fps();
+
+        return intdiv($timing->frames * 1000 + intdiv($fps, 2), $fps);
+    }
+
+    /**
+     * @param  list<SceneTiming>  $timeline
+     * @return array<string, SceneTiming>
+     */
+    private static function keyed(AudioScript $script, array $timeline): array
+    {
+        $keyed = [];
+        foreach ($script->scenes->scenes as $index => $scene) {
+            $keyed[$scene->sceneId] ??= $timeline[$index];
+        }
+
+        return $keyed;
+    }
+
+    /**
+     * Audio duration and pause before each scene, in script order, from one query for every audio asset.
+     *
+     * @return array{0: list<int>, 1: list<int>}
+     *
+     * @throws ScenePlanException when a scene has no audio yet
+     */
+    private function audioTiming(Video $video, AudioScript $script): array
+    {
+        $style = $script->style();
+        $audio = $this->latestPerScene($video, AssetType::Audio, ['id', 'scene_key', 'meta', 'created_at']);
+        $durations = [];
+        $pauses = [];
+
+        foreach ($script->scenes->scenes as $scene) {
+            $asset = $audio[$scene->sceneId] ?? null;
+            $duration = $asset === null ? null : (SceneAudioAssets::meta($asset)['duration_ms'] ?? null);
+
+            if (! is_int($duration) || $duration <= 0) {
+                throw ScenePlanException::missingAudio($scene->sceneId);
+            }
+
+            $durations[] = $duration;
+            $pauses[] = $script->scenes->pauseBeforeMs($scene, $style);
+        }
+
+        return [$durations, $pauses];
     }
 
     /**
@@ -421,6 +514,24 @@ final readonly class ScenePlanner
         }
 
         if ($type === 'character') {
+            $asset = $image($sceneId);
+
+            // Decision 104: a character scene with a `visual` step (ready `reference` character) has a bank clip or an
+            // image drawn from the references; without one (no character, `sprites`, hidden) it stays a card.
+            if ($asset instanceof Asset && (SceneImageAssets::meta($asset)['kind'] ?? null) === self::CLIP_KIND) {
+                $this->assertTemplate($context, self::CLIP_TEMPLATE);
+                [$target, $file, $clip] = $this->sceneClip($sceneId, $asset);
+
+                return [self::CLIP_TEMPLATE, ['clip' => $target, ...$clip], [$target => $file]];
+            }
+
+            if ($asset instanceof Asset) {
+                $this->assertTemplate($context, self::IMAGE_TEMPLATE);
+                [$target, $file] = $this->sceneImage($context->video, $sceneId, $asset, false);
+
+                return [self::IMAGE_TEMPLATE, ['image' => $target, 'motion' => self::motion($sceneId)], [$target => $file]];
+            }
+
             $this->assertTemplate($context, self::CHARACTER_TEMPLATE);
 
             return [self::CHARACTER_TEMPLATE, ['channel_name' => (string) $context->channel->name], []];
@@ -486,6 +597,33 @@ final readonly class ScenePlanner
         }
 
         return ['media/image.'.$extension, ['disk' => $asset->disk, 'path' => $asset->path, 'checksum' => $asset->checksum]];
+    }
+
+    /**
+     * The scene's bank clip (decision 104) as a media file of the composition, with `clip_frames` and `clip_fps` from
+     * the clip's probe (stored on the asset).
+     *
+     * @return array{0: string, 1: array{disk: string, path: string, checksum: string}, 2: array{clip_frames: int, clip_fps: float}}
+     *
+     * @throws ScenePlanException
+     */
+    private function sceneClip(string $sceneId, Asset $asset): array
+    {
+        $extension = strtolower(pathinfo($asset->path, PATHINFO_EXTENSION));
+        $meta = SceneImageAssets::meta($asset);
+        $frames = $meta['frames'] ?? null;
+        $fps = $meta['fps'] ?? null;
+
+        if (! in_array($extension, self::CLIP_EXTENSIONS, true) || ! is_int($frames) || $frames < 1
+            || ! (is_int($fps) || is_float($fps)) || $fps <= 0 || ! self::exists($asset->disk, $asset->path)) {
+            throw ScenePlanException::missingVisual($sceneId);
+        }
+
+        return [
+            'media/clip.'.$extension,
+            ['disk' => $asset->disk, 'path' => $asset->path, 'checksum' => $asset->checksum],
+            ['clip_frames' => $frames, 'clip_fps' => (float) $fps],
+        ];
     }
 
     private function hasVisualStep(Video $video, string $sceneId): bool

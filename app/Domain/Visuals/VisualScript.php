@@ -5,14 +5,16 @@ declare(strict_types=1);
 namespace App\Domain\Visuals;
 
 use App\Models\Channel;
+use App\Models\Character;
 use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\Video;
 
 /**
  * The scenes of a video as the image step needs them: its channel (soft-deleted included, for history), the image
- * prompt of every scene that needs one, and the image scenes whose `prompt`/`query` is empty (they get a `failed`
- * step instead of an image), all in video order.
+ * prompt of every scene that needs one, the image scenes whose `prompt`/`query` is empty (they get a `failed` step
+ * instead of an image), and the character scenes when the channel has a ready `reference` character (decision 104,
+ * {@see CharacterPromptBuilder}), all in video order.
  *
  * The long video uses every scene of the revision; a Short (`short_key`) uses the `scene_ids` of its entry in the
  * payload's `shorts[]`, in that order. A `short_key` missing from `shorts[]` throws {@see VisualScriptException}.
@@ -22,7 +24,8 @@ final readonly class VisualScript
     /**
      * @param  list<ImagePrompt>  $prompts
      * @param  array<string, string>  $emptyPrompts  scene id → `visual.type`, for image scenes without prompt/query
-     * @param  list<string>  $order  every image scene id (with or without prompt), in video order
+     * @param  list<string>  $order  every image and character scene id (with or without prompt), in video order
+     * @param  list<CharacterScene>  $characterScenes
      */
     private function __construct(
         public Video $video,
@@ -30,6 +33,8 @@ final readonly class VisualScript
         public array $prompts,
         public array $emptyPrompts,
         private array $order,
+        public array $characterScenes = [],
+        public ?Character $character = null,
     ) {}
 
     /**
@@ -40,12 +45,25 @@ final readonly class VisualScript
         $revision = ScriptRevision::query()->findOrFail($video->script_revision_id);
         $script = Script::query()->findOrFail($revision->script_id);
         $channel = Channel::withTrashed()->findOrFail($script->channel_id);
+        $character = CharacterPromptBuilder::readyCharacter($channel);
 
         $prompts = [];
         $empty = [];
         $order = [];
+        $characters = [];
         $topic = self::topic($revision, $script);
-        foreach (self::scenes($video, $revision) as $scene) {
+        foreach (self::scenes($video, $revision) as $index => $scene) {
+            if ($character !== null && CharacterPromptBuilder::isCharacterScene($scene)) {
+                /** @var string $sceneId */
+                $sceneId = $scene['scene_id'];
+                if (! in_array($sceneId, $order, true)) {
+                    $order[] = $sceneId;
+                    $characters[] = CharacterPromptBuilder::for($scene, $index, $character, $channel, $video->kind);
+                }
+
+                continue;
+            }
+
             if (! ScenePromptBuilder::needsImage($scene)) {
                 continue;
             }
@@ -65,7 +83,7 @@ final readonly class VisualScript
             }
         }
 
-        return new self($video, $channel, $prompts, $empty, $order);
+        return new self($video, $channel, $prompts, $empty, $order, $characters, $character);
     }
 
     public function prompt(string $sceneId): ?ImagePrompt
@@ -80,7 +98,31 @@ final readonly class VisualScript
     }
 
     /**
-     * Image scene ids (with or without prompt), in video order.
+     * The character scene with that id (decision 104), or null.
+     */
+    public function characterScene(string $sceneId): ?CharacterScene
+    {
+        foreach ($this->characterScenes as $scene) {
+            if ($scene->sceneId === $sceneId) {
+                return $scene;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Ids of the character scenes, in video order.
+     *
+     * @return list<string>
+     */
+    public function characterSceneIds(): array
+    {
+        return array_map(static fn (CharacterScene $scene): string => $scene->sceneId, $this->characterScenes);
+    }
+
+    /**
+     * Image scene ids (with or without prompt) and character scene ids, in video order.
      *
      * @return list<string>
      */

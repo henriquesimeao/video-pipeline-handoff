@@ -155,6 +155,22 @@ final class RendererClient
     }
 
     /**
+     * `POST /probe` (T18b §1): `ffprobe` of a video file on the media volume, synchronously. `$path` is relative to the
+     * `local` disk (the service's MEDIA_ROOT). A file without a video stream is a 422 `invalid_media`
+     * ({@see RendererInvalidRequest}); a missing file a 404 ({@see RenderNotFound}); every probe slot taken a 503 with
+     * `Retry-After` ({@see RendererServerError}, retryable).
+     *
+     * @throws InvalidArgumentException when the path is not relative (nothing is sent)
+     * @throws RendererException
+     */
+    public function probe(string $path): MediaProbe
+    {
+        RenderRequest::assertRelative($path, 'path');
+
+        return MediaProbe::fromApi($this->send(static fn (PendingRequest $http): Response => $http->post('/probe', ['path' => $path]))->json());
+    }
+
+    /**
      * @param  callable(PendingRequest): Response  $call
      * @param  list<int>  $alsoAccept  unsuccessful statuses returned to the caller instead of thrown
      *

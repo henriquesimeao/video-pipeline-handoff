@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Http\Controllers;
 
+use App\Domain\Characters\CharacterClips;
 use App\Domain\Render\RenderAssets;
 use App\Enums\AssetType;
 use App\Models\Asset;
@@ -13,7 +14,9 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /**
  * Streams a media asset to the panel: scene audio and narration (`audio`, WAV) and the background track (`music`,
- * MP3) for the `<audio>` players, scene images (`visual`, JPEG/PNG) for the previews, the thumbnail art and options
+ * MP3) for the `<audio>` players, scene images (`visual`, JPEG/PNG) for the previews, the bank clip of a character
+ * scene (`visual` with `meta.kind` `clip`, MP4/MOV/WebM, decision 104) for its `<video>` preview, the thumbnail art and
+ * options
  * (`thumbnail`, JPEG/PNG, decision 99), and the final video and the comparison final (`render` with `meta.kind`
  * `final` or `comparison`, decision 102; MP4) for the `<video>` players and the download link (`?download=1` → attachment).
  * Registered as an authenticated panel route (`filament.admin.media.asset`, `/admin/media/assets/{asset}`), so only
@@ -71,6 +74,20 @@ final class AssetMediaController extends Controller
         return self::contentType($asset) !== null;
     }
 
+    /**
+     * A character scene's bank clip (decision 104): a `visual` asset with `meta.kind` `clip`.
+     */
+    public static function isClip(?Asset $asset): bool
+    {
+        if ($asset === null) {
+            return false;
+        }
+
+        $meta = $asset->getAttribute('meta');
+
+        return $asset->type === AssetType::Visual && is_array($meta) && ($meta['kind'] ?? null) === 'clip';
+    }
+
     private static function contentType(Asset $asset): ?string
     {
         $extension = strtolower(pathinfo($asset->path, PATHINFO_EXTENSION));
@@ -78,7 +95,8 @@ final class AssetMediaController extends Controller
         return match ($asset->type) {
             AssetType::Audio => 'audio/wav',
             AssetType::Music => self::MUSIC_TYPES[$extension] ?? null,
-            AssetType::Visual, AssetType::Thumbnail => self::IMAGE_TYPES[$extension] ?? null,
+            AssetType::Visual => self::IMAGE_TYPES[$extension] ?? (self::isClip($asset) ? (CharacterClips::TYPES[$extension] ?? null) : null),
+            AssetType::Thumbnail => self::IMAGE_TYPES[$extension] ?? null,
             AssetType::Render => (RenderAssets::isFinal($asset) || RenderAssets::isComparison($asset)) && $extension === 'mp4' ? 'video/mp4' : null,
             default => null,
         };

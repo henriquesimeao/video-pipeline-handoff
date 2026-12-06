@@ -8,6 +8,7 @@ use App\Domain\Visuals\Gemini\GeminiUsage;
 use App\Domain\Visuals\Gemini\GeneratedImage;
 use App\Enums\AssetType;
 use App\Models\Asset;
+use App\Models\CharacterClip;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Illuminate\Contracts\Filesystem\Filesystem;
@@ -138,11 +139,13 @@ final class SceneImageAssets
     }
 
     /**
-     * A reused asset for `$video`, pointing to `$source`'s file, with `reused_from_asset_id` set.
+     * A reused asset for `$video`, pointing to `$source`'s file, with `reused_from_asset_id` set. `$extraMeta` is merged
+     * last (e.g. the `kind`/`manual` of a character scene image, which must not be copied from the source).
      *
+     * @param  array<string, mixed>  $extraMeta
      * @return list<array{disk: string, path: string}> files of the video's removed rows
      */
-    public function attachReused(Video $video, PipelineStep $step, string $sceneKey, Asset $source): array
+    public function attachReused(Video $video, PipelineStep $step, string $sceneKey, Asset $source, array $extraMeta = []): array
     {
         $meta = self::meta($source);
         $meta['reused_from_asset_id'] = self::rootId($source);
@@ -150,7 +153,7 @@ final class SceneImageAssets
         $meta['usage'] = null;
         unset($meta['cost_ledger_id']);
 
-        return $this->attach($video, $step, $sceneKey, (string) $source->input_hash, $source->path, $source->checksum, $meta);
+        return $this->attach($video, $step, $sceneKey, (string) $source->input_hash, $source->path, $source->checksum, [...$meta, ...$extraMeta]);
     }
 
     /**
@@ -183,14 +186,16 @@ final class SceneImageAssets
     }
 
     /**
-     * Deletes files that no asset row references any more (files shared by other videos stay).
+     * Deletes files that no asset row references any more (files shared by other videos stay). A file of a character's
+     * clip bank (decision 104: a character scene's asset points to the bank clip) is never deleted here.
      *
      * @param  list<array{disk: string, path: string}>  $files
      */
     public function deleteUnreferencedFiles(array $files): void
     {
         foreach ($files as $file) {
-            if (Asset::query()->where('disk', $file['disk'])->where('path', $file['path'])->doesntExist()) {
+            if (Asset::query()->where('disk', $file['disk'])->where('path', $file['path'])->doesntExist()
+                && CharacterClip::query()->where('disk', $file['disk'])->where('path', $file['path'])->doesntExist()) {
                 Storage::disk($file['disk'])->delete($file['path']);
             }
         }

@@ -39,12 +39,28 @@ final readonly class ProductionSummary
      */
     public function imageCount(): int
     {
-        return $this->sceneImageCount() + ($this->thumbnail === null ? 0 : 1);
+        return count($this->images ?? []) + ($this->thumbnail === null ? 0 : 1);
     }
 
     public function sceneImageCount(): int
     {
-        return count($this->images ?? []);
+        return count(array_filter($this->images ?? [], static fn (ImagePlan $plan): bool => ! $plan->character));
+    }
+
+    /**
+     * Character scenes of the video (decision 104), counted with the images: a bank clip counts as reused (no cost).
+     */
+    public function characterSceneCount(): int
+    {
+        return count(array_filter($this->images ?? [], static fn (ImagePlan $plan): bool => $plan->character));
+    }
+
+    /**
+     * Character scenes expected to use a bank clip (with the slot estimated from the narration before the audio).
+     */
+    public function characterClipCount(): int
+    {
+        return count(array_filter($this->images ?? [], static fn (ImagePlan $plan): bool => $plan->character && $plan->usesClip()));
     }
 
     public function reusedImages(): int

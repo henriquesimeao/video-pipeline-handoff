@@ -12,6 +12,7 @@ use App\Domain\Visuals\Gemini\GeminiImageClient;
 use App\Domain\Visuals\Gemini\GeminiInvalidResponse;
 use App\Domain\Visuals\Gemini\GeminiUsage;
 use App\Domain\Visuals\Gemini\GeneratedImage;
+use App\Domain\Visuals\Gemini\InputImage;
 use App\Enums\PipelineStepStatus;
 use App\Enums\VideoStatus;
 use App\Exceptions\MissingPriceException;
@@ -25,8 +26,10 @@ use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
 use RuntimeException;
+use Throwable;
 
 /**
  * Produces the Gemini image of one step (a scene `visual` step, or the art of the `thumbnail` step, T15), as run by a
@@ -142,12 +145,19 @@ final readonly class ImageGeneration
             return null;
         }
 
+        $inputImages = $this->inputImages($prompt);
+        if (is_string($inputImages)) {
+            $this->fail($step, $inputImages);
+
+            return null;
+        }
+
         $this->update($step, ['attempts' => $step->attempts + 1, 'estimated_cost_usd' => $estimate]);
 
         try {
-            $image = $this->client->generate($prompt->text, $prompt->aspectRatio, $prompt->size, $prompt->model);
+            $image = $this->client->generate($prompt->text, $prompt->aspectRatio, $prompt->size, $prompt->model, inputImages: $inputImages);
         } catch (GeminiInvalidResponse $exception) {
-            $this->recordAnswerWithoutImage($resolved, $video, $step, $exception, $exception->usage ?? GeminiUsage::estimate($prompt->size));
+            $this->recordAnswerWithoutImage($resolved, $video, $step, $exception, $exception->usage ?? GeminiUsage::estimate($prompt->size, count($prompt->references)));
 
             if (SceneImageMarkers::addUnreadable($stepId) >= self::MAX_UNREADABLE_ANSWERS) {
                 throw $exception->withoutRetry();
@@ -227,6 +237,53 @@ final readonly class ImageGeneration
     public static function priceProblem(ImagePrompt $prompt, MissingPriceException|InvalidArgumentException $exception): string
     {
         return $exception instanceof MissingPriceException ? self::missingPrice($exception->sku) : self::priceNotPerToken($prompt->model);
+    }
+
+    /**
+     * Atomically moves the step to `running` (from `pending`, or from a stale `running`), as step 1 does. Also used by
+     * the character scenes that resolve to a bank clip (no Gemini call, T18a).
+     */
+    public function claimStep(PipelineStep $step): bool
+    {
+        return $this->claim($step);
+    }
+
+    /**
+     * After a lost {@see claimStep()}: seconds until the other job's `running` turns stale, or null.
+     */
+    public function waitForStep(PipelineStep $step): ?int
+    {
+        return $this->waitFor($step);
+    }
+
+    /**
+     * The prompt's reference images (decision 104) read from their disk, in order; a pt_BR reason when one is missing
+     * or its bytes no longer match the sha256 the input hash was built with (the image was replaced on disk).
+     *
+     * @return list<InputImage>|string
+     */
+    private function inputImages(ImagePrompt $prompt): array|string
+    {
+        $images = [];
+
+        foreach ($prompt->references as $reference) {
+            try {
+                $bytes = Storage::disk($reference->disk)->get($reference->path);
+            } catch (Throwable) {
+                $bytes = null;
+            }
+
+            if (! is_string($bytes) || $bytes === '' || hash('sha256', $bytes) !== $reference->sha256) {
+                return sprintf(
+                    'A imagem de referência «%s» do personagem não está no disco ou mudou: confira as imagens aprovadas do personagem e use «Tentar de novo».',
+                    $reference->role,
+                );
+            }
+
+            $images[] = new InputImage($reference->mime, $bytes);
+        }
+
+        return $images;
     }
 
     /**
@@ -319,7 +376,7 @@ final readonly class ImageGeneration
             && ($meta['reused_from_asset_id'] ?? null) === null;
         $ledgerIds = SceneImageAssets::ledgerIds($asset);
         $recorded = $ledgerIds !== [] && CostLedger::query()->whereKey($ledgerIds)->exists();
-        $usage = GeminiUsage::fromArray($meta['usage'] ?? null) ?? GeminiUsage::estimate($prompt->size);
+        $usage = GeminiUsage::fromArray($meta['usage'] ?? null) ?? GeminiUsage::estimate($prompt->size, count($prompt->references));
         $model = is_string($meta['model'] ?? null) && $meta['model'] !== '' ? $meta['model'] : $prompt->model;
 
         try {

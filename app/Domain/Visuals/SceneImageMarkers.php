@@ -70,6 +70,30 @@ final class SceneImageMarkers
     }
 
     /**
+     * «Usar imagem» on a character scene (decision 104): the step draws the image from the character's references
+     * instead of a bank clip, until an image is stored (then the asset's `meta.manual` keeps the choice).
+     */
+    public static function markUseImage(string $stepId): void
+    {
+        Cache::put(self::useImageKey($stepId), now()->getTimestamp(), self::REDO_TTL_SECONDS);
+    }
+
+    public static function hasUseImage(string $stepId): bool
+    {
+        return Cache::has(self::useImageKey($stepId));
+    }
+
+    public static function clearUseImage(string $stepId): void
+    {
+        Cache::forget(self::useImageKey($stepId));
+    }
+
+    private static function useImageKey(string $stepId): string
+    {
+        return "visual:use-image:{$stepId}";
+    }
+
+    /**
      * Counts one more unusable paid answer for the step and returns the new count.
      */
     public static function addUnreadable(string $stepId): int
