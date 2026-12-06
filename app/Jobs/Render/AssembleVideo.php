@@ -39,7 +39,7 @@ final class AssembleVideo implements ShouldBeUnique, ShouldQueue
     public function __construct(public string $stepId, ?string $outputName = null)
     {
         $this->onQueue(self::QUEUE);
-        $this->uniqueFor = RenderSteps::maxWaitSeconds() + 3_600;
+        $this->uniqueFor = RenderSteps::jobLifetimeSeconds();
         $this->outputName = $outputName ?? Str::lower((string) Str::ulid());
     }
 
@@ -50,7 +50,7 @@ final class AssembleVideo implements ShouldBeUnique, ShouldQueue
 
     public function retryUntil(): DateTimeInterface
     {
-        return now()->addSeconds(RenderSteps::maxWaitSeconds() + 1_800);
+        return now()->addSeconds(RenderSteps::retryUntilSeconds());
     }
 
     public function handle(VideoAssemblyRunner $runner): void

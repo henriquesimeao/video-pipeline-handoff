@@ -11,6 +11,8 @@ use App\Domain\Audio\ElevenLabs\TtsResult;
 use App\Domain\Costs\CostEstimator;
 use App\Domain\Costs\CostMath;
 use App\Domain\Production\VideoProduction;
+use App\Domain\Render\RenderActivity;
+use App\Domain\Render\RenderInProgress;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\Renderer;
@@ -62,6 +64,7 @@ final readonly class AudioProduction
         private SceneAudioAssets $assets,
         private SceneAudioGenerator $generator,
         private AudioStepMarkers $markers,
+        private RenderActivity $render,
     ) {}
 
     public static function produceLockKey(string $revisionId): string
@@ -99,6 +102,13 @@ final readonly class AudioProduction
             if ($subscription !== null && ! $subscription->canProducePcm44100()) {
                 $reasons[] = self::pcm44100Reason($subscription);
             }
+        } else {
+            // T14f L6: a test video only when the plan really cannot produce pcm_44100 (an unreadable plan does not block).
+            $subscription = $this->account->trySubscription();
+
+            if ($subscription !== null && $subscription->canProducePcm44100()) {
+                $reasons[] = self::testModeNotNeededReason($subscription);
+            }
         }
 
         if ($script->scenes->count() === 0) {
@@ -121,6 +131,14 @@ final readonly class AudioProduction
         $subscription = $this->account->trySubscription();
 
         return $subscription !== null && ! $subscription->canProducePcm44100();
+    }
+
+    public static function testModeNotNeededReason(Subscription $subscription): string
+    {
+        return sprintf(
+            'O plano da ElevenLabs (%s) gera áudio em 44,1 kHz: use «Produzir» (o modo teste é só para planos sem pcm_44100, decisão 93).',
+            $subscription->tier !== null && $subscription->tier !== '' ? '«'.$subscription->tier.'»' : 'desconhecido',
+        );
     }
 
     public static function pcm44100Reason(Subscription $subscription): string
@@ -370,10 +388,12 @@ final readonly class AudioProduction
      *
      * @throws InvalidArgumentException when the step is not a finished scene audio step
      * @throws AudioStepAlreadyQueued when a job for the step is already queued (nothing changed)
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function redo(PipelineStep $step): void
     {
         $this->assertSceneStep($step, PipelineStepStatus::Done);
+        $this->render->assertIdle((string) $step->video_id);
 
         if (! $this->markers->claim((string) $step->getKey())) {
             throw AudioStepAlreadyQueued::forScene((string) $step->scene_key);
@@ -396,10 +416,12 @@ final readonly class AudioProduction
      *
      * @throws InvalidArgumentException when the step is not a failed scene audio step
      * @throws AudioStepAlreadyQueued when a job for the step is already queued (nothing changed)
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function retry(PipelineStep $step): void
     {
         $this->assertSceneStep($step, PipelineStepStatus::Failed);
+        $this->render->assertIdle((string) $step->video_id);
 
         if (! $this->markers->claim((string) $step->getKey())) {
             throw AudioStepAlreadyQueued::forScene((string) $step->scene_key);

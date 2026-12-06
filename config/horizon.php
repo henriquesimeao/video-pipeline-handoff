@@ -263,7 +263,7 @@ return [
         // service or reads a status (a few seconds, at most writing a composition folder), then releases itself for
         // the next poll (`pipeline.render.poll_seconds`); it never blocks while the service renders. 120 s per
         // attempt, below the Redis `retry_after` (240 s). `tries` 0: the jobs poll until their own deadline
-        // (`retryUntil`, `pipeline.render.max_wait_seconds` + margin).
+        // (`retryUntil`: `pipeline.render.max_queue_wait_seconds` + `max_wait_seconds` + margin, T14f M2).
         'supervisor-render' => [
             'connection' => 'redis',
             'queue' => ['render'],

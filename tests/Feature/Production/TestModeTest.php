@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use App\Domain\Audio\AudioProduction;
 use App\Domain\Audio\ElevenLabs\TtsRequest;
+use App\Domain\Audio\ProductionBlocked;
 use App\Domain\Audio\SceneAudioGenerator;
 use App\Domain\Production\VideoProduction;
 use App\Enums\AssetType;
@@ -170,6 +171,24 @@ describe('«Produzir em modo teste» (decision 93)', function (): void {
             ->assertSee('não pode ser enviado ao YouTube');
         Livewire::test(ViewVideo::class, ['record' => $normal->getKey()])
             ->assertDontSee('Modo teste');
+    });
+
+    it('refuses a test video when the plan produces pcm_44100, creating nothing (L6)', function (): void {
+        Bus::fake();
+        planTier('pro');
+
+        expect(fn () => testModeProduction()->start(testModeRevision(), testMode: true))
+            ->toThrow(ProductionBlocked::class, 'O plano da ElevenLabs («pro») gera áudio em 44,1 kHz: use «Produzir»');
+        expect(Video::query()->count())->toBe(0)
+            ->and(PipelineStep::query()->count())->toBe(0);
+        Bus::assertNothingDispatched();
+    });
+
+    it('still allows a test video when the plan cannot be read', function (): void {
+        Bus::fake();
+        planTier(null);
+
+        expect(testModeProduction()->start(testModeRevision(), testMode: true)->test_mode)->toBeTrue();
     });
 
     it('lets only production videos be uploaded', function (): void {

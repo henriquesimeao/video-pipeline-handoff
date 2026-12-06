@@ -8,8 +8,11 @@ use App\Domain\Render\SceneCompositionWriter;
 use App\Domain\Render\ScenePlanException;
 use App\Domain\Render\ScenePlanner;
 use App\Enums\AssetType;
+use App\Enums\PipelineStepName;
 use App\Models\Asset;
+use App\Models\PipelineStep;
 use App\Models\Video;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Storage;
@@ -19,6 +22,7 @@ beforeEach(function (): void {
     Http::preventStrayRequests();
     Storage::fake('local');
     RenderFakes::configure();
+    RenderFakes::fakeService();
 });
 
 function planner(): ScenePlanner
@@ -44,21 +48,33 @@ describe('ScenePlanner', function (): void {
         $plan = planner()->plan(RenderFakes::readyVideo());
 
         expect(array_map(fn (PlannedScene $scene): string => $scene->sceneId, $plan))->toBe(['s001', 's002', 's003', 's004', 's005', 's006'])
-            ->and(array_map(fn (PlannedScene $scene): int => $scene->frames(), $plan))->toBe([26, 30, 30, 30, 30, 25])
+            ->and(array_map(fn (PlannedScene $scene): int => $scene->frames(), $plan))->toBe([26, 30, 30, 30, 30, 55])
             ->and($plan[0]->variables['duration_s'])->toBe(0.866667)
             ->and($plan[0]->variables['fade_in_ms'])->toBe(0)
             ->and($plan[0]->variables['fade_out_ms'])->toBe(350)
             ->and($plan[2]->variables['fade_in_ms'])->toBe(150)
-            ->and($plan[5]->variables['fade_out_ms'])->toBe(400);
+            // The 1 s tail after the last word (pipeline.render.tail_ms): the last fade is min(350, 1000).
+            ->and($plan[5]->variables['fade_out_ms'])->toBe(350)
+            ->and($plan[5]->variables['duration_s'])->toBe(1.833333);
     });
 
     it('uses the pause rule of the audio and the real scene durations', function (): void {
         $plan = planner()->plan(RenderFakes::readyVideo([4_210, 3_100, 2_050, 5_000, 1_234, 6_789]));
         $narrationMs = 4_210 + 3_100 + 2_050 + 5_000 + 1_234 + 6_789 + 700 + 300 + 700 + 300 + 700;
 
-        expect(array_sum(array_map(fn (PlannedScene $scene): int => $scene->frames(), $plan)))->toBe(intdiv($narrationMs * 30 + 500, 1000))
+        expect(array_sum(array_map(fn (PlannedScene $scene): int => $scene->frames(), $plan)))->toBe(intdiv(($narrationMs + 1_000) * 30 + 500, 1000))
             ->and($plan[1]->timing->audioStartMs)->toBe(4_910)
             ->and($plan[1]->timing->startMs)->toBe(4_560.0);
+    });
+
+    it('ends the video tail_ms after the last word', function (): void {
+        config()->set('pipeline.render.tail_ms', 200);
+        $plan = planner()->plan(RenderFakes::readyVideo());
+
+        // (5700 + 200) ms × 30 / 1000 = 177 frames; the last scene fades out over the 200 ms tail.
+        expect(array_sum(array_map(fn (PlannedScene $scene): int => $scene->frames(), $plan)))->toBe(177)
+            ->and($plan[5]->timing->endMs)->toBe(5_900.0)
+            ->and($plan[5]->variables['fade_out_ms'])->toBe(200);
     });
 
     it('chooses the template and variables of each visual type', function (): void {
@@ -211,6 +227,135 @@ describe('ScenePlanner', function (): void {
             ->and(planById($other)['s002']->inputHash)->not->toBe($afterTemplate);
         RenderFakes::removeTemplates($templates);
     });
+
+    it('puts the scene render settings and the HyperFrames version in the hash (L4)', function (): void {
+        $video = RenderFakes::readyVideo();
+        $base = planner()->plan($video)[1]->inputHash;
+
+        expect(planner()->plan($video, RenderFakes::HYPERFRAMES)[1]->inputHash)->toBe($base)
+            ->and(planner()->plan($video, '0.10.16')[1]->inputHash)->not->toBe($base);
+
+        config()->set('pipeline.render.scene_video_bitrate', '30M');
+        $bitrate = planner()->plan($video)[1]->inputHash;
+        config()->set('pipeline.render.scene_video_bitrate', '20M');
+        config()->set('pipeline.render.scene_quality', 'standard');
+        $quality = planner()->plan($video)[1]->inputHash;
+
+        expect($bitrate)->not->toBe($base)
+            ->and($quality)->not->toBe($base)
+            ->and($quality)->not->toBe($bitrate);
+    });
+
+    it('cannot plan without the renderer\'s HyperFrames version (retryable)', function (): void {
+        RenderFakes::fakeService(hyperframes: null);
+        $video = RenderFakes::readyVideo();
+
+        try {
+            planner()->plan($video);
+            $this->fail('No exception.');
+        } catch (ScenePlanException $exception) {
+            expect($exception->retryable)->toBeTrue()
+                ->and($exception->getMessage())->toContain('não informou a versão do HyperFrames');
+        }
+    });
+
+    it('never lets template params override the common variables (L3)', function (): void {
+        $templates = RenderFakes::templates();
+        File::copyDirectory("{$templates}/timeline", "{$templates}/quote_card");
+        $video = RenderFakes::readyVideo(payload: function (array $payload): array {
+            $payload['scenes'][1]['visual'] = ['type' => 'template', 'template' => 'quote_card', 'params' => [
+                'quote' => 'Safety first', 'duration_s' => 99, 'fade_in_ms' => 0, 'color_primary' => '#000000', 'section' => 'Other', 'logo' => 'media/x.png',
+            ]];
+
+            return $payload;
+        });
+
+        $scene = planById($video)['s002'];
+
+        expect($scene->variables)->toMatchArray([
+            'quote' => 'Safety first',
+            'duration_s' => 1.0,
+            'fade_in_ms' => 350,
+            'color_primary' => ScenePlanner::DEFAULT_COLORS['primary'],
+            'section' => 'The safety brake',
+        ])->and($scene->variables)->not->toHaveKey('logo');
+        RenderFakes::removeTemplates($templates);
+    });
+
+    it('asks to produce again a diagram scene of a video produced without its visual step (L11)', function (): void {
+        $video = RenderFakes::readyVideo();
+        Asset::query()->where('video_id', $video->getKey())->where('type', AssetType::Visual)->where('scene_key', 's004')->delete();
+        PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Visual)->where('scene_key', 's004')->delete();
+
+        planner()->plan($video);
+    })->throws(ScenePlanException::class, 'A cena s004 (diagrama) não tem etapa de imagem neste vídeo, produzido antes das ilustrações de diagrama: produza o vídeo de novo.');
+
+    it('plans one scene of a long video with a bounded number of queries (M3)', function (): void {
+        $count = function (int $scenes): int {
+            $video = RenderFakes::readyVideo(array_fill(0, $scenes, 700), payload: function (array $payload) use ($scenes): array {
+                $template = $payload['scenes'][4];
+                $payload['scenes'] = array_map(static fn (int $i): array => [
+                    ...$template,
+                    'scene_id' => sprintf('s%03d', $i + 1),
+                    'section' => 'Section '.intdiv($i, 10),
+                ], range(0, $scenes - 1));
+                $payload['shorts'] = [];
+
+                return $payload;
+            });
+            planner()->planScene($video, 's005');
+
+            $queries = 0;
+            DB::listen(function () use (&$queries): void {
+                $queries++;
+            });
+            $scene = planner()->planScene($video, 's005');
+            DB::flushQueryLog();
+
+            expect($scene?->sceneId)->toBe('s005');
+
+            return $queries;
+        };
+
+        $short = $count(10);
+        $long = $count(200);
+
+        expect($long)->toBe($short)
+            ->and($long)->toBeLessThanOrEqual(8);
+    });
+
+    it('plans every variable the real templates declare, and writes them with one data-duration', function (): void {
+        $real = env('RENDERER_TEMPLATES_PATH', '/srv/renderer/templates/hyperframes');
+        $real = is_string($real) && is_dir($real) ? $real : base_path('renderer/templates/hyperframes');
+        if (! is_dir($real.'/'.HyperFramesTemplates::SHARED)) {
+            $this->markTestSkipped('The HyperFrames templates folder is not mounted.');
+        }
+
+        config()->set('services.renderer.templates_path', $real);
+        Storage::disk('local')->put('channels/logo.png', 'PNG-logo');
+        $video = RenderFakes::readyVideo(channel: ['style' => ['logo' => 'channels/logo.png']]);
+        $writer = app(SceneCompositionWriter::class);
+        $templates = [];
+
+        foreach (planner()->plan($video) as $scene) {
+            $html = (string) file_get_contents("{$real}/{$scene->template}/landscape/index.html");
+            expect(preg_match("/data-composition-variables='(.*?)'/s", $html, $match))->toBe(1);
+            $declared = array_column(json_decode($match[1], true, flags: JSON_THROW_ON_ERROR), 'id');
+
+            expect(array_values(array_diff(array_keys($scene->variables), $declared)))->toBe([], "{$scene->template} ({$scene->sceneId})");
+
+            $composition = $writer->write((string) $video->getKey(), $scene, 'scene-real');
+            $written = (string) Storage::disk('local')->get("{$composition->compositionDir}/index.html");
+
+            expect(preg_match_all('/\bdata-duration="[^"]*"/', $written))->toBe(1)
+                ->and($written)->toContain('data-duration="'.$scene->durationSeconds().'"')
+                ->and(Storage::disk('local')->exists("{$composition->compositionDir}/_shared/scene.js"))->toBeTrue()
+                ->and(Storage::disk('local')->exists("{$composition->compositionDir}/_shared/scene.css"))->toBeTrue();
+            $templates[$scene->template] = true;
+        }
+
+        expect(array_keys($templates))->toEqualCanonicalizing(['narrator_card', 'timeline', 'labeled_diagram', 'image_motion']);
+    });
 });
 
 describe('SceneCompositionWriter', function (): void {
@@ -254,6 +399,21 @@ describe('SceneCompositionWriter', function (): void {
         $writer->write((string) $video->getKey(), $scene, 'scene-test');
 
         expect(Storage::disk('local')->get("{$composition->compositionDir}/index.html"))->toBe('kept');
+    });
+
+    it('replaces an incomplete composition folder left by a crash (L9)', function (): void {
+        $video = RenderFakes::readyVideo();
+        $scene = planById($video)['s001'];
+        $dir = SceneCompositionWriter::compositionDir((string) $video->getKey(), $scene);
+        Storage::disk('local')->put("{$dir}/_shared/scene.css", 'half');
+
+        $composition = app(SceneCompositionWriter::class)->write((string) $video->getKey(), $scene, 'scene-test');
+
+        expect(RenderFakes::filesUnder($composition->compositionDir))->toBe(['_shared/scene.css', '_shared/scene.js', 'index.html'])
+            ->and(Storage::disk('local')->get("{$dir}/_shared/scene.css"))->not->toBe('half')
+            ->and(RenderFakes::filesUnder(SceneCompositionWriter::baseDir((string) $video->getKey(), $scene)))->toBe([
+                'composition/_shared/scene.css', 'composition/_shared/scene.js', 'composition/index.html',
+            ]);
     });
 
     it('never copies dot files, _vendor or symbolic links', function (): void {

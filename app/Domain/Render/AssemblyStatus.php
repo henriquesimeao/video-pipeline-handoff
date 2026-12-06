@@ -4,17 +4,22 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use Carbon\CarbonImmutable;
+
 /**
  * Status of an assembly (`GET /assemblies/{id}`, T14a/T14e). Once `done`: `output` (relative to the `local` disk),
- * `durationMs`, `sizeBytes`, the loudness measured on the delivered file (`integrated` LUFS, `true_peak` dBTP, `lra`
- * LU), the loudnorm normalisation type (`linear`/`dynamic`, when the service reports it), `warnings` (e.g. loudness
- * off target; the job is still done) and the video stream (`codec`, `profile`, `width`, `height`, `fps`, `gop`).
+ * `durationMs`, `sizeBytes`, the measured `frames`, `narrationMs` (the narration's length), `paddedMs` (silence added
+ * after it to reach the video length) and `trimmedMs` (what was cut, ≤ 2 frames), the loudness measured on the
+ * delivered file (`integrated` LUFS, `true_peak` dBTP, `lra` LU), the loudnorm normalisation type (`linear`/`dynamic`,
+ * when the service reports it), `warnings` (`{code, message}`: e.g. `loudness_off_target`; the job is still done) and
+ * the video stream (`codec`, `profile`, `width`, `height`, `fps`, `gop`). On `failed`, `errorCode` is the service's
+ * code (`frame_mismatch`, `interrupted`, …) or null. `startedAt` is when the service started running the job.
  */
 final readonly class AssemblyStatus
 {
     /**
      * @param  array{integrated: float|null, true_peak: float|null, lra: float|null}|null  $loudness
-     * @param  list<string>  $warnings
+     * @param  list<array{code: string|null, message: string}>  $warnings
      * @param  array<string, scalar|null>|null  $video
      * @param  list<string>  $logTail
      */
@@ -32,6 +37,12 @@ final readonly class AssemblyStatus
         public ?string $error,
         public array $logTail,
         public bool $created = false,
+        public ?string $errorCode = null,
+        public ?CarbonImmutable $startedAt = null,
+        public ?int $frames = null,
+        public ?int $narrationMs = null,
+        public ?int $paddedMs = null,
+        public ?int $trimmedMs = null,
     ) {}
 
     /**
@@ -51,14 +62,15 @@ final readonly class AssemblyStatus
         $loudness = is_array($data['loudness'] ?? null) ? $data['loudness'] : null;
         $tail = $data['log_tail'] ?? [];
         $normalization = $data['normalization_type'] ?? ($loudness['normalization_type'] ?? null);
+        $int = static fn (string $key): ?int => is_int($data[$key] ?? null) ? $data[$key] : null;
 
         return new self(
             id: $id,
             status: $status,
             progress: is_int($progress) || is_float($progress) ? (float) $progress : null,
             output: is_string($data['output'] ?? null) ? $data['output'] : null,
-            durationMs: is_int($data['duration_ms'] ?? null) ? $data['duration_ms'] : null,
-            sizeBytes: is_int($data['size_bytes'] ?? null) ? $data['size_bytes'] : null,
+            durationMs: $int('duration_ms'),
+            sizeBytes: $int('size_bytes'),
             loudness: $loudness === null ? null : [
                 'integrated' => self::number($loudness['integrated'] ?? null),
                 'true_peak' => self::number($loudness['true_peak'] ?? null),
@@ -70,6 +82,12 @@ final readonly class AssemblyStatus
             error: is_string($data['error'] ?? null) ? $data['error'] : null,
             logTail: is_array($tail) ? array_values(array_filter($tail, is_string(...))) : [],
             created: $created,
+            errorCode: RenderStatus::code($data['error_code'] ?? null),
+            startedAt: RenderStatus::time($data['started_at'] ?? null),
+            frames: $int('frames'),
+            narrationMs: $int('narration_ms'),
+            paddedMs: $int('padded_ms'),
+            trimmedMs: $int('trimmed_ms'),
         );
     }
 
@@ -83,6 +101,11 @@ final readonly class AssemblyStatus
         return $this->status === RenderStatus::FAILED;
     }
 
+    public function isQueued(): bool
+    {
+        return $this->status === RenderStatus::QUEUED;
+    }
+
     public function isFinished(): bool
     {
         return $this->isDone() || $this->isFailed();
@@ -94,9 +117,10 @@ final readonly class AssemblyStatus
     }
 
     /**
-     * Warnings as text: strings as they are, objects as their `message` (or `code`).
+     * Warnings as `{code, message}`: objects as they are (the message falls back to the code), plain strings as a
+     * message without code (older answers).
      *
-     * @return list<string>
+     * @return list<array{code: string|null, message: string}>
      */
     private static function warnings(mixed $warnings): array
     {
@@ -104,21 +128,21 @@ final readonly class AssemblyStatus
             return [];
         }
 
-        $texts = [];
+        $kept = [];
         foreach ($warnings as $warning) {
+            $code = is_array($warning) ? RenderStatus::code($warning['code'] ?? null) : null;
             $text = match (true) {
                 is_string($warning) => $warning,
-                is_array($warning) && is_string($warning['message'] ?? null) => $warning['message'],
-                is_array($warning) && is_string($warning['code'] ?? null) => $warning['code'],
-                default => null,
+                is_array($warning) && is_string($warning['message'] ?? null) && trim($warning['message']) !== '' => $warning['message'],
+                default => $code,
             };
 
             if ($text !== null && trim($text) !== '') {
-                $texts[] = mb_strimwidth(trim($text), 0, 300, '…');
+                $kept[] = ['code' => $code, 'message' => mb_strimwidth(trim($text), 0, 300, '…')];
             }
         }
 
-        return $texts;
+        return $kept;
     }
 
     /**

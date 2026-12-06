@@ -9,9 +9,14 @@ use RuntimeException;
 /**
  * The video's scenes cannot be planned for the render (pt_BR message, shown in the panel and on the step): a scene
  * without audio or image, a template without a HyperFrames implementation, a template with a bad `data-duration`…
+ *
+ * `retryable` is true only when the cause may go away by itself (the renderer did not tell its HyperFrames version):
+ * a job waits and tries again instead of failing the step.
  */
 final class ScenePlanException extends RuntimeException
 {
+    public bool $retryable = false;
+
     public static function missingAudio(string $sceneId): self
     {
         return new self(sprintf('A cena %s ainda não tem áudio: o render precisa da duração real de cada cena.', $sceneId));
@@ -20,6 +25,17 @@ final class ScenePlanException extends RuntimeException
     public static function missingVisual(string $sceneId): self
     {
         return new self(sprintf('A cena %s não tem imagem gerada (etapa de imagens): gere a imagem antes de renderizar.', $sceneId));
+    }
+
+    /**
+     * A `labeled_diagram` scene of a video produced before its illustrations existed (no `visual` step for it).
+     */
+    public static function missingDiagramStep(string $sceneId): self
+    {
+        return new self(sprintf(
+            'A cena %s (diagrama) não tem etapa de imagem neste vídeo, produzido antes das ilustrações de diagrama: produza o vídeo de novo.',
+            $sceneId,
+        ));
     }
 
     public static function unknownTemplate(string $key): self
@@ -45,5 +61,13 @@ final class ScenePlanException extends RuntimeException
     public static function logo(string $reason): self
     {
         return new self('Logo do canal: '.$reason.' Corrija «logo» no estilo do canal (Cadastros → Canais).');
+    }
+
+    public static function rendererUnavailable(): self
+    {
+        $exception = new self('O renderer não informou a versão do HyperFrames (serviço fora do ar?): suba o serviço com «docker compose up -d renderer».');
+        $exception->retryable = true;
+
+        return $exception;
     }
 }

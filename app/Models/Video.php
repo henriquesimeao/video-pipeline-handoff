@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Models;
 
 use App\Domain\Audio\ElevenLabs\TtsResult;
+use App\Domain\Render\RenderProduction;
 use App\Enums\Renderer;
 use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
@@ -112,11 +113,12 @@ final class Video extends Model
     }
 
     /**
-     * Whether the video may be sent to YouTube (Phase 5): never for a test video (decision 93).
+     * Whether the video may be sent to YouTube (Phase 5): never for a test video (decision 93), nor while its final
+     * render is out of date with its scenes or narration ({@see RenderProduction::finalIsStale()}, T14f H1).
      */
     public function canUpload(): bool
     {
-        return $this->test_mode !== true;
+        return $this->test_mode !== true && ! app(RenderProduction::class)->finalIsStale($this);
     }
 
     /**

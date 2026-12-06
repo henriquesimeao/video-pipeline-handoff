@@ -1,0 +1,1140 @@
+{
+ "generated_by": "tests/Fixtures/render/generate-scene-timeline.mjs (sceneTimeline of renderer/lib/scene-timing.mjs)",
+ "fps": 30,
+ "cases": [
+  {
+   "name": "odd pauses, 1 s tail",
+   "input": {
+    "name": "odd pauses, 1 s tail",
+    "durationsMs": [
+     4210,
+     3001,
+     2500,
+     1777
+    ],
+    "pausesBeforeMs": [
+     0,
+     301,
+     701,
+     333
+    ],
+    "trailingMs": 1000,
+    "fps": 30,
+    "maxFadeMs": 350
+   },
+   "output": {
+    "scenes": [
+     {
+      "index": 0,
+      "cutStartMs": 0,
+      "cutEndMs": 4360.5,
+      "startFrame": 0,
+      "frames": 131,
+      "dataDuration": "4.366667",
+      "fadeInMs": 0,
+      "fadeOutMs": 150,
+      "speechStartMs": 0,
+      "speechEndMs": 4210
+     },
+     {
+      "index": 1,
+      "cutStartMs": 4360.5,
+      "cutEndMs": 7862.5,
+      "startFrame": 131,
+      "frames": 105,
+      "dataDuration": "3.5",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 4511,
+      "speechEndMs": 7512
+     },
+     {
+      "index": 2,
+      "cutStartMs": 7862.5,
+      "cutEndMs": 10879.5,
+      "startFrame": 236,
+      "frames": 90,
+      "dataDuration": "3",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 8213,
+      "speechEndMs": 10713
+     },
+     {
+      "index": 3,
+      "cutStartMs": 10879.5,
+      "cutEndMs": 13823,
+      "startFrame": 326,
+      "frames": 89,
+      "dataDuration": "2.966667",
+      "fadeInMs": 166,
+      "fadeOutMs": 350,
+      "speechStartMs": 11046,
+      "speechEndMs": 12823
+     }
+    ],
+    "totalFrames": 415,
+    "narrationMs": 12823,
+    "videoMs": 13833.333333333334
+   }
+  },
+  {
+   "name": "0 ms pauses, 1 s tail",
+   "input": {
+    "name": "0 ms pauses, 1 s tail",
+    "durationsMs": [
+     1000,
+     1500,
+     999,
+     2001
+    ],
+    "pausesBeforeMs": [
+     0,
+     0,
+     0,
+     0
+    ],
+    "trailingMs": 1000,
+    "fps": 30,
+    "maxFadeMs": 350
+   },
+   "output": {
+    "scenes": [
+     {
+      "index": 0,
+      "cutStartMs": 0,
+      "cutEndMs": 1000,
+      "startFrame": 0,
+      "frames": 30,
+      "dataDuration": "1",
+      "fadeInMs": 0,
+      "fadeOutMs": 0,
+      "speechStartMs": 0,
+      "speechEndMs": 1000
+     },
+     {
+      "index": 1,
+      "cutStartMs": 1000,
+      "cutEndMs": 2500,
+      "startFrame": 30,
+      "frames": 45,
+      "dataDuration": "1.5",
+      "fadeInMs": 0,
+      "fadeOutMs": 0,
+      "speechStartMs": 1000,
+      "speechEndMs": 2500
+     },
+     {
+      "index": 2,
+      "cutStartMs": 2500,
+      "cutEndMs": 3499,
+      "startFrame": 75,
+      "frames": 30,
+      "dataDuration": "1",
+      "fadeInMs": 0,
+      "fadeOutMs": 0,
+      "speechStartMs": 2500,
+      "speechEndMs": 3499
+     },
+     {
+      "index": 3,
+      "cutStartMs": 3499,
+      "cutEndMs": 6500,
+      "startFrame": 105,
+      "frames": 90,
+      "dataDuration": "3",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 3499,
+      "speechEndMs": 5500
+     }
+    ],
+    "totalFrames": 195,
+    "narrationMs": 5500,
+    "videoMs": 6500
+   }
+  },
+  {
+   "name": "example pauses, 1 s tail",
+   "input": {
+    "name": "example pauses, 1 s tail",
+    "durationsMs": [
+     500,
+     500,
+     500,
+     500,
+     500,
+     500
+    ],
+    "pausesBeforeMs": [
+     0,
+     700,
+     300,
+     700,
+     300,
+     700
+    ],
+    "trailingMs": 1000,
+    "fps": 30,
+    "maxFadeMs": 350
+   },
+   "output": {
+    "scenes": [
+     {
+      "index": 0,
+      "cutStartMs": 0,
+      "cutEndMs": 850,
+      "startFrame": 0,
+      "frames": 26,
+      "dataDuration": "0.866667",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 0,
+      "speechEndMs": 500
+     },
+     {
+      "index": 1,
+      "cutStartMs": 850,
+      "cutEndMs": 1850,
+      "startFrame": 26,
+      "frames": 30,
+      "dataDuration": "1",
+      "fadeInMs": 350,
+      "fadeOutMs": 150,
+      "speechStartMs": 1200,
+      "speechEndMs": 1700
+     },
+     {
+      "index": 2,
+      "cutStartMs": 1850,
+      "cutEndMs": 2850,
+      "startFrame": 56,
+      "frames": 30,
+      "dataDuration": "1",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 2000,
+      "speechEndMs": 2500
+     },
+     {
+      "index": 3,
+      "cutStartMs": 2850,
+      "cutEndMs": 3850,
+      "startFrame": 86,
+      "frames": 30,
+      "dataDuration": "1",
+      "fadeInMs": 350,
+      "fadeOutMs": 150,
+      "speechStartMs": 3200,
+      "speechEndMs": 3700
+     },
+     {
+      "index": 4,
+      "cutStartMs": 3850,
+      "cutEndMs": 4850,
+      "startFrame": 116,
+      "frames": 30,
+      "dataDuration": "1",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 4000,
+      "speechEndMs": 4500
+     },
+     {
+      "index": 5,
+      "cutStartMs": 4850,
+      "cutEndMs": 6700,
+      "startFrame": 146,
+      "frames": 55,
+      "dataDuration": "1.833333",
+      "fadeInMs": 350,
+      "fadeOutMs": 350,
+      "speechStartMs": 5200,
+      "speechEndMs": 5700
+     }
+    ],
+    "totalFrames": 201,
+    "narrationMs": 5700,
+    "videoMs": 6700
+   }
+  },
+  {
+   "name": "single scene, 1 s tail",
+   "input": {
+    "name": "single scene, 1 s tail",
+    "durationsMs": [
+     4210
+    ],
+    "pausesBeforeMs": [
+     0
+    ],
+    "trailingMs": 1000,
+    "fps": 30,
+    "maxFadeMs": 350
+   },
+   "output": {
+    "scenes": [
+     {
+      "index": 0,
+      "cutStartMs": 0,
+      "cutEndMs": 5210,
+      "startFrame": 0,
+      "frames": 156,
+      "dataDuration": "5.2",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 0,
+      "speechEndMs": 4210
+     }
+    ],
+    "totalFrames": 156,
+    "narrationMs": 4210,
+    "videoMs": 5200
+   }
+  },
+  {
+   "name": "odd pauses, no tail",
+   "input": {
+    "name": "odd pauses, no tail",
+    "durationsMs": [
+     1234,
+     4321,
+     999
+    ],
+    "pausesBeforeMs": [
+     0,
+     333,
+     1
+    ],
+    "trailingMs": 0,
+    "fps": 30,
+    "maxFadeMs": 350
+   },
+   "output": {
+    "scenes": [
+     {
+      "index": 0,
+      "cutStartMs": 0,
+      "cutEndMs": 1400.5,
+      "startFrame": 0,
+      "frames": 42,
+      "dataDuration": "1.4",
+      "fadeInMs": 0,
+      "fadeOutMs": 166,
+      "speechStartMs": 0,
+      "speechEndMs": 1234
+     },
+     {
+      "index": 1,
+      "cutStartMs": 1400.5,
+      "cutEndMs": 5888.5,
+      "startFrame": 42,
+      "frames": 135,
+      "dataDuration": "4.5",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 1567,
+      "speechEndMs": 5888
+     },
+     {
+      "index": 2,
+      "cutStartMs": 5888.5,
+      "cutEndMs": 6888,
+      "startFrame": 177,
+      "frames": 30,
+      "dataDuration": "1",
+      "fadeInMs": 0,
+      "fadeOutMs": 0,
+      "speechStartMs": 5889,
+      "speechEndMs": 6888
+     }
+    ],
+    "totalFrames": 207,
+    "narrationMs": 6888,
+    "videoMs": 6900
+   }
+  },
+  {
+   "name": "long pauses, narrow fades",
+   "input": {
+    "name": "long pauses, narrow fades",
+    "durationsMs": [
+     2000,
+     2000,
+     2000
+    ],
+    "pausesBeforeMs": [
+     0,
+     5000,
+     301
+    ],
+    "trailingMs": 1000,
+    "maxFadeMs": 120,
+    "fps": 30
+   },
+   "output": {
+    "scenes": [
+     {
+      "index": 0,
+      "cutStartMs": 0,
+      "cutEndMs": 4500,
+      "startFrame": 0,
+      "frames": 135,
+      "dataDuration": "4.5",
+      "fadeInMs": 0,
+      "fadeOutMs": 120,
+      "speechStartMs": 0,
+      "speechEndMs": 2000
+     },
+     {
+      "index": 1,
+      "cutStartMs": 4500,
+      "cutEndMs": 9150.5,
+      "startFrame": 135,
+      "frames": 140,
+      "dataDuration": "4.666667",
+      "fadeInMs": 120,
+      "fadeOutMs": 120,
+      "speechStartMs": 7000,
+      "speechEndMs": 9000
+     },
+     {
+      "index": 2,
+      "cutStartMs": 9150.5,
+      "cutEndMs": 12301,
+      "startFrame": 275,
+      "frames": 94,
+      "dataDuration": "3.133333",
+      "fadeInMs": 120,
+      "fadeOutMs": 120,
+      "speechStartMs": 9301,
+      "speechEndMs": 11301
+     }
+    ],
+    "totalFrames": 369,
+    "narrationMs": 11301,
+    "videoMs": 12300
+   }
+  },
+  {
+   "name": "50 scenes, mixed pauses, 1 s tail",
+   "input": {
+    "name": "50 scenes, mixed pauses, 1 s tail",
+    "durationsMs": [
+     1013,
+     8932,
+     6878,
+     4824,
+     2770,
+     10689,
+     8635,
+     6581,
+     4527,
+     2473,
+     10392,
+     8338,
+     6284,
+     4230,
+     2176,
+     10095,
+     8041,
+     5987,
+     3933,
+     1879,
+     9798,
+     7744,
+     5690,
+     3636,
+     1582,
+     9501,
+     7447,
+     5393,
+     3339,
+     1285,
+     9204,
+     7150,
+     5096,
+     3042,
+     10961,
+     8907,
+     6853,
+     4799,
+     2745,
+     10664,
+     8610,
+     6556,
+     4502,
+     2448,
+     10367,
+     8313,
+     6259,
+     4205,
+     2151,
+     10070
+    ],
+    "pausesBeforeMs": [
+     0,
+     700,
+     333,
+     0,
+     5000,
+     1,
+     299,
+     300,
+     700,
+     333,
+     0,
+     5000,
+     1,
+     299,
+     300,
+     700,
+     333,
+     0,
+     5000,
+     1,
+     299,
+     300,
+     700,
+     333,
+     0,
+     5000,
+     1,
+     299,
+     300,
+     700,
+     333,
+     0,
+     5000,
+     1,
+     299,
+     300,
+     700,
+     333,
+     0,
+     5000,
+     1,
+     299,
+     300,
+     700,
+     333,
+     0,
+     5000,
+     1,
+     299,
+     300
+    ],
+    "trailingMs": 1000,
+    "fps": 30,
+    "maxFadeMs": 350
+   },
+   "output": {
+    "scenes": [
+     {
+      "index": 0,
+      "cutStartMs": 0,
+      "cutEndMs": 1363,
+      "startFrame": 0,
+      "frames": 41,
+      "dataDuration": "1.366667",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 0,
+      "speechEndMs": 1013
+     },
+     {
+      "index": 1,
+      "cutStartMs": 1363,
+      "cutEndMs": 10811.5,
+      "startFrame": 41,
+      "frames": 283,
+      "dataDuration": "9.433333",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 1713,
+      "speechEndMs": 10645
+     },
+     {
+      "index": 2,
+      "cutStartMs": 10811.5,
+      "cutEndMs": 17856,
+      "startFrame": 324,
+      "frames": 212,
+      "dataDuration": "7.066667",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 10978,
+      "speechEndMs": 17856
+     },
+     {
+      "index": 3,
+      "cutStartMs": 17856,
+      "cutEndMs": 25180,
+      "startFrame": 536,
+      "frames": 219,
+      "dataDuration": "7.3",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 17856,
+      "speechEndMs": 22680
+     },
+     {
+      "index": 4,
+      "cutStartMs": 25180,
+      "cutEndMs": 30450.5,
+      "startFrame": 755,
+      "frames": 159,
+      "dataDuration": "5.3",
+      "fadeInMs": 350,
+      "fadeOutMs": 0,
+      "speechStartMs": 27680,
+      "speechEndMs": 30450
+     },
+     {
+      "index": 5,
+      "cutStartMs": 30450.5,
+      "cutEndMs": 41289.5,
+      "startFrame": 914,
+      "frames": 325,
+      "dataDuration": "10.833333",
+      "fadeInMs": 0,
+      "fadeOutMs": 149,
+      "speechStartMs": 30451,
+      "speechEndMs": 41140
+     },
+     {
+      "index": 6,
+      "cutStartMs": 41289.5,
+      "cutEndMs": 50224,
+      "startFrame": 1239,
+      "frames": 268,
+      "dataDuration": "8.933333",
+      "fadeInMs": 149,
+      "fadeOutMs": 150,
+      "speechStartMs": 41439,
+      "speechEndMs": 50074
+     },
+     {
+      "index": 7,
+      "cutStartMs": 50224,
+      "cutEndMs": 57305,
+      "startFrame": 1507,
+      "frames": 212,
+      "dataDuration": "7.066667",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 50374,
+      "speechEndMs": 56955
+     },
+     {
+      "index": 8,
+      "cutStartMs": 57305,
+      "cutEndMs": 62348.5,
+      "startFrame": 1719,
+      "frames": 151,
+      "dataDuration": "5.033333",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 57655,
+      "speechEndMs": 62182
+     },
+     {
+      "index": 9,
+      "cutStartMs": 62348.5,
+      "cutEndMs": 64988,
+      "startFrame": 1870,
+      "frames": 80,
+      "dataDuration": "2.666667",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 62515,
+      "speechEndMs": 64988
+     },
+     {
+      "index": 10,
+      "cutStartMs": 64988,
+      "cutEndMs": 77880,
+      "startFrame": 1950,
+      "frames": 386,
+      "dataDuration": "12.866667",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 64988,
+      "speechEndMs": 75380
+     },
+     {
+      "index": 11,
+      "cutStartMs": 77880,
+      "cutEndMs": 88718.5,
+      "startFrame": 2336,
+      "frames": 326,
+      "dataDuration": "10.866667",
+      "fadeInMs": 350,
+      "fadeOutMs": 0,
+      "speechStartMs": 80380,
+      "speechEndMs": 88718
+     },
+     {
+      "index": 12,
+      "cutStartMs": 88718.5,
+      "cutEndMs": 95152.5,
+      "startFrame": 2662,
+      "frames": 193,
+      "dataDuration": "6.433333",
+      "fadeInMs": 0,
+      "fadeOutMs": 149,
+      "speechStartMs": 88719,
+      "speechEndMs": 95003
+     },
+     {
+      "index": 13,
+      "cutStartMs": 95152.5,
+      "cutEndMs": 99682,
+      "startFrame": 2855,
+      "frames": 135,
+      "dataDuration": "4.5",
+      "fadeInMs": 149,
+      "fadeOutMs": 150,
+      "speechStartMs": 95302,
+      "speechEndMs": 99532
+     },
+     {
+      "index": 14,
+      "cutStartMs": 99682,
+      "cutEndMs": 102358,
+      "startFrame": 2990,
+      "frames": 81,
+      "dataDuration": "2.7",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 99832,
+      "speechEndMs": 102008
+     },
+     {
+      "index": 15,
+      "cutStartMs": 102358,
+      "cutEndMs": 112969.5,
+      "startFrame": 3071,
+      "frames": 318,
+      "dataDuration": "10.6",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 102708,
+      "speechEndMs": 112803
+     },
+     {
+      "index": 16,
+      "cutStartMs": 112969.5,
+      "cutEndMs": 121177,
+      "startFrame": 3389,
+      "frames": 246,
+      "dataDuration": "8.2",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 113136,
+      "speechEndMs": 121177
+     },
+     {
+      "index": 17,
+      "cutStartMs": 121177,
+      "cutEndMs": 129664,
+      "startFrame": 3635,
+      "frames": 255,
+      "dataDuration": "8.5",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 121177,
+      "speechEndMs": 127164
+     },
+     {
+      "index": 18,
+      "cutStartMs": 129664,
+      "cutEndMs": 136097.5,
+      "startFrame": 3890,
+      "frames": 193,
+      "dataDuration": "6.433333",
+      "fadeInMs": 350,
+      "fadeOutMs": 0,
+      "speechStartMs": 132164,
+      "speechEndMs": 136097
+     },
+     {
+      "index": 19,
+      "cutStartMs": 136097.5,
+      "cutEndMs": 138126.5,
+      "startFrame": 4083,
+      "frames": 61,
+      "dataDuration": "2.033333",
+      "fadeInMs": 0,
+      "fadeOutMs": 149,
+      "speechStartMs": 136098,
+      "speechEndMs": 137977
+     },
+     {
+      "index": 20,
+      "cutStartMs": 138126.5,
+      "cutEndMs": 148224,
+      "startFrame": 4144,
+      "frames": 303,
+      "dataDuration": "10.1",
+      "fadeInMs": 149,
+      "fadeOutMs": 150,
+      "speechStartMs": 138276,
+      "speechEndMs": 148074
+     },
+     {
+      "index": 21,
+      "cutStartMs": 148224,
+      "cutEndMs": 156468,
+      "startFrame": 4447,
+      "frames": 247,
+      "dataDuration": "8.233333",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 148374,
+      "speechEndMs": 156118
+     },
+     {
+      "index": 22,
+      "cutStartMs": 156468,
+      "cutEndMs": 162674.5,
+      "startFrame": 4694,
+      "frames": 186,
+      "dataDuration": "6.2",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 156818,
+      "speechEndMs": 162508
+     },
+     {
+      "index": 23,
+      "cutStartMs": 162674.5,
+      "cutEndMs": 166477,
+      "startFrame": 4880,
+      "frames": 114,
+      "dataDuration": "3.8",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 162841,
+      "speechEndMs": 166477
+     },
+     {
+      "index": 24,
+      "cutStartMs": 166477,
+      "cutEndMs": 170559,
+      "startFrame": 4994,
+      "frames": 123,
+      "dataDuration": "4.1",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 166477,
+      "speechEndMs": 168059
+     },
+     {
+      "index": 25,
+      "cutStartMs": 170559,
+      "cutEndMs": 182560.5,
+      "startFrame": 5117,
+      "frames": 360,
+      "dataDuration": "12",
+      "fadeInMs": 350,
+      "fadeOutMs": 0,
+      "speechStartMs": 173059,
+      "speechEndMs": 182560
+     },
+     {
+      "index": 26,
+      "cutStartMs": 182560.5,
+      "cutEndMs": 190157.5,
+      "startFrame": 5477,
+      "frames": 228,
+      "dataDuration": "7.6",
+      "fadeInMs": 0,
+      "fadeOutMs": 149,
+      "speechStartMs": 182561,
+      "speechEndMs": 190008
+     },
+     {
+      "index": 27,
+      "cutStartMs": 190157.5,
+      "cutEndMs": 195850,
+      "startFrame": 5705,
+      "frames": 171,
+      "dataDuration": "5.7",
+      "fadeInMs": 149,
+      "fadeOutMs": 150,
+      "speechStartMs": 190307,
+      "speechEndMs": 195700
+     },
+     {
+      "index": 28,
+      "cutStartMs": 195850,
+      "cutEndMs": 199689,
+      "startFrame": 5876,
+      "frames": 115,
+      "dataDuration": "3.833333",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 196000,
+      "speechEndMs": 199339
+     },
+     {
+      "index": 29,
+      "cutStartMs": 199689,
+      "cutEndMs": 201490.5,
+      "startFrame": 5991,
+      "frames": 54,
+      "dataDuration": "1.8",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 200039,
+      "speechEndMs": 201324
+     },
+     {
+      "index": 30,
+      "cutStartMs": 201490.5,
+      "cutEndMs": 210861,
+      "startFrame": 6045,
+      "frames": 281,
+      "dataDuration": "9.366667",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 201657,
+      "speechEndMs": 210861
+     },
+     {
+      "index": 31,
+      "cutStartMs": 210861,
+      "cutEndMs": 220511,
+      "startFrame": 6326,
+      "frames": 289,
+      "dataDuration": "9.633333",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 210861,
+      "speechEndMs": 218011
+     },
+     {
+      "index": 32,
+      "cutStartMs": 220511,
+      "cutEndMs": 228107.5,
+      "startFrame": 6615,
+      "frames": 228,
+      "dataDuration": "7.6",
+      "fadeInMs": 350,
+      "fadeOutMs": 0,
+      "speechStartMs": 223011,
+      "speechEndMs": 228107
+     },
+     {
+      "index": 33,
+      "cutStartMs": 228107.5,
+      "cutEndMs": 231299.5,
+      "startFrame": 6843,
+      "frames": 96,
+      "dataDuration": "3.2",
+      "fadeInMs": 0,
+      "fadeOutMs": 149,
+      "speechStartMs": 228108,
+      "speechEndMs": 231150
+     },
+     {
+      "index": 34,
+      "cutStartMs": 231299.5,
+      "cutEndMs": 242560,
+      "startFrame": 6939,
+      "frames": 338,
+      "dataDuration": "11.266667",
+      "fadeInMs": 149,
+      "fadeOutMs": 150,
+      "speechStartMs": 231449,
+      "speechEndMs": 242410
+     },
+     {
+      "index": 35,
+      "cutStartMs": 242560,
+      "cutEndMs": 251967,
+      "startFrame": 7277,
+      "frames": 282,
+      "dataDuration": "9.4",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 242710,
+      "speechEndMs": 251617
+     },
+     {
+      "index": 36,
+      "cutStartMs": 251967,
+      "cutEndMs": 259336.5,
+      "startFrame": 7559,
+      "frames": 221,
+      "dataDuration": "7.366667",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 252317,
+      "speechEndMs": 259170
+     },
+     {
+      "index": 37,
+      "cutStartMs": 259336.5,
+      "cutEndMs": 264302,
+      "startFrame": 7780,
+      "frames": 149,
+      "dataDuration": "4.966667",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 259503,
+      "speechEndMs": 264302
+     },
+     {
+      "index": 38,
+      "cutStartMs": 264302,
+      "cutEndMs": 269547,
+      "startFrame": 7929,
+      "frames": 157,
+      "dataDuration": "5.233333",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 264302,
+      "speechEndMs": 267047
+     },
+     {
+      "index": 39,
+      "cutStartMs": 269547,
+      "cutEndMs": 282711.5,
+      "startFrame": 8086,
+      "frames": 395,
+      "dataDuration": "13.166667",
+      "fadeInMs": 350,
+      "fadeOutMs": 0,
+      "speechStartMs": 272047,
+      "speechEndMs": 282711
+     },
+     {
+      "index": 40,
+      "cutStartMs": 282711.5,
+      "cutEndMs": 291471.5,
+      "startFrame": 8481,
+      "frames": 263,
+      "dataDuration": "8.766667",
+      "fadeInMs": 0,
+      "fadeOutMs": 149,
+      "speechStartMs": 282712,
+      "speechEndMs": 291322
+     },
+     {
+      "index": 41,
+      "cutStartMs": 291471.5,
+      "cutEndMs": 298327,
+      "startFrame": 8744,
+      "frames": 206,
+      "dataDuration": "6.866667",
+      "fadeInMs": 149,
+      "fadeOutMs": 150,
+      "speechStartMs": 291621,
+      "speechEndMs": 298177
+     },
+     {
+      "index": 42,
+      "cutStartMs": 298327,
+      "cutEndMs": 303329,
+      "startFrame": 8950,
+      "frames": 150,
+      "dataDuration": "5",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 298477,
+      "speechEndMs": 302979
+     },
+     {
+      "index": 43,
+      "cutStartMs": 303329,
+      "cutEndMs": 306293.5,
+      "startFrame": 9100,
+      "frames": 89,
+      "dataDuration": "2.966667",
+      "fadeInMs": 350,
+      "fadeOutMs": 166,
+      "speechStartMs": 303679,
+      "speechEndMs": 306127
+     },
+     {
+      "index": 44,
+      "cutStartMs": 306293.5,
+      "cutEndMs": 316827,
+      "startFrame": 9189,
+      "frames": 316,
+      "dataDuration": "10.533333",
+      "fadeInMs": 166,
+      "fadeOutMs": 0,
+      "speechStartMs": 306460,
+      "speechEndMs": 316827
+     },
+     {
+      "index": 45,
+      "cutStartMs": 316827,
+      "cutEndMs": 327640,
+      "startFrame": 9505,
+      "frames": 324,
+      "dataDuration": "10.8",
+      "fadeInMs": 0,
+      "fadeOutMs": 350,
+      "speechStartMs": 316827,
+      "speechEndMs": 325140
+     },
+     {
+      "index": 46,
+      "cutStartMs": 327640,
+      "cutEndMs": 336399.5,
+      "startFrame": 9829,
+      "frames": 263,
+      "dataDuration": "8.766667",
+      "fadeInMs": 350,
+      "fadeOutMs": 0,
+      "speechStartMs": 330140,
+      "speechEndMs": 336399
+     },
+     {
+      "index": 47,
+      "cutStartMs": 336399.5,
+      "cutEndMs": 340754.5,
+      "startFrame": 10092,
+      "frames": 131,
+      "dataDuration": "4.366667",
+      "fadeInMs": 0,
+      "fadeOutMs": 149,
+      "speechStartMs": 336400,
+      "speechEndMs": 340605
+     },
+     {
+      "index": 48,
+      "cutStartMs": 340754.5,
+      "cutEndMs": 343205,
+      "startFrame": 10223,
+      "frames": 73,
+      "dataDuration": "2.433333",
+      "fadeInMs": 149,
+      "fadeOutMs": 150,
+      "speechStartMs": 340904,
+      "speechEndMs": 343055
+     },
+     {
+      "index": 49,
+      "cutStartMs": 343205,
+      "cutEndMs": 354425,
+      "startFrame": 10296,
+      "frames": 337,
+      "dataDuration": "11.233333",
+      "fadeInMs": 150,
+      "fadeOutMs": 350,
+      "speechStartMs": 343355,
+      "speechEndMs": 353425
+     }
+    ],
+    "totalFrames": 10633,
+    "narrationMs": 353425,
+    "videoMs": 354433.3333333333
+   }
+  }
+ ]
+}

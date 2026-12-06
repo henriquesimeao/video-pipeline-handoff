@@ -2,18 +2,26 @@
 
 declare(strict_types=1);
 
+use App\Domain\Render\RenderPlan;
 use App\Domain\Render\RenderProduction;
+use App\Domain\Render\ScenePlanner;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\Renderer;
+use App\Enums\VideoStatus;
 use App\Filament\Resources\Videos\Pages\ViewVideo;
+use App\Filament\Resources\Videos\RelationManagers\StepsRelationManager;
+use App\Filament\Resources\Videos\Support\RenderFigures;
 use App\Http\Controllers\AssetMediaController;
+use App\Jobs\Audio\GenerateSceneAudio;
 use App\Jobs\Render\RenderScene;
 use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\User;
 use App\Models\Video;
+use Filament\Actions\Action;
+use Filament\Actions\Testing\TestAction;
 use Illuminate\Support\Facades\Bus;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
@@ -60,9 +68,9 @@ describe('«Renderizar»', function (): void {
             ->assertActionEnabled('render')
             ->mountAction('render')
             ->assertMountedActionModalSee('6 no total')
-            ->assertMountedActionModalSee('6 (0:06 de vídeo)')
+            ->assertMountedActionModalSee('6 (0:07 de vídeo)')
             ->assertMountedActionModalSee('Reaproveitadas (sem render)')
-            ->assertMountedActionModalSee('~0 min 12 s')
+            ->assertMountedActionModalSee('~0 min 14 s')
             ->assertMountedActionModalSee('ao menos 10 GB livres')
             ->assertMountedActionModalSee('nenhum (o render roda na máquina local)');
     });
@@ -76,7 +84,28 @@ describe('«Renderizar»', function (): void {
 
         Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
             ->mountAction('render')
-            ->assertMountedActionModalSee('5 (0:05 de vídeo)');
+            ->assertMountedActionModalSee('5 (0:06 de vídeo)');
+    });
+
+    it('warns in the modal when the media volume is low on space, without blocking', function (): void {
+        $plan = app(RenderProduction::class)->plan(RenderFakes::readyVideo());
+        $low = new RenderPlan($plan->scenes, [], 30, freeBytes: 5_000_000_000);
+        $plenty = new RenderPlan($plan->scenes, [], 30, freeBytes: 500_000_000_000);
+
+        expect($low->lowOnDisk())->toBeTrue()
+            ->and((string) RenderFigures::summary($low))->toContain('Pouco espaço livre no volume de mídia: 5,00 GB livres')
+            ->and($plenty->lowOnDisk())->toBeFalse()
+            ->and((string) RenderFigures::summary($plenty))->not->toContain('Pouco espaço livre')
+            ->and((new RenderPlan($plan->scenes, [], 30))->lowOnDisk())->toBeFalse()
+            ->and($plan->freeBytes)->toBeInt();
+    });
+
+    it('is disabled for an approved video (L5)', function (): void {
+        $video = RenderFakes::readyVideo();
+        $video->forceFill(['status' => VideoStatus::Approved])->save();
+
+        Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
+            ->assertActionDisabled('render');
     });
 
     it('is disabled, with the reason, while steps are missing or for a Remotion video', function (): void {
@@ -131,6 +160,72 @@ describe('«Renderizar»', function (): void {
 });
 
 describe('render section', function (): void {
+    it('says when the final video is out of date, and not when it matches', function (): void {
+        $video = RenderFakes::readyVideo();
+        $narration = Asset::query()->where('video_id', $video->getKey())->where('type', AssetType::Audio)->whereNull('scene_key')->sole();
+        $final = finalRender($video, [
+            'scene_hashes' => app(ScenePlanner::class)->hashes($video),
+            'narration_sha256' => $narration->checksum,
+            'hyperframes' => RenderFakes::HYPERFRAMES,
+        ]);
+
+        Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
+            ->assertSee(AssetMediaController::url($final), false)
+            ->assertDontSee('Vídeo final desatualizado');
+
+        $narration->forceFill(['checksum' => hash('sha256', 'new narration')])->save();
+
+        Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
+            ->assertSee('Vídeo final desatualizado: renderize de novo');
+        expect($video->refresh()->canUpload())->toBeFalse();
+    });
+
+    it('shows the assembly warnings in pt_BR by code, falling back to the message', function (): void {
+        $video = RenderFakes::readyVideo();
+        finalRender($video, ['warnings' => [
+            ['code' => 'loudness_off_target', 'message' => 'integrated -12.7 LUFS, target -14'],
+            ['code' => 'something_new', 'message' => 'a new <warning>'],
+        ], 'narration_ms' => 5_700, 'padded_ms' => 1_000, 'trimmed_ms' => 0]);
+
+        Livewire::test(ViewVideo::class, ['record' => $video->getKey()])
+            ->assertSee('Loudness do vídeo final fora do alvo (mais de 1 LU longe de −14 LUFS).')
+            ->assertSee('a new &lt;warning&gt;', false)
+            ->assertDontSee('integrated -12.7 LUFS')
+            ->assertSee('0:06 + 1,0 s de silêncio no fim');
+    });
+
+    it('disables redoing audio, images and the track while the render runs', function (): void {
+        Bus::fake();
+        $video = RenderFakes::readyVideo();
+        $audio = PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Audio)->where('scene_key', 's001')->sole();
+        $image = PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Visual)->where('scene_key', 's005')->sole();
+        $music = PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Music)->sole();
+
+        Livewire::test(StepsRelationManager::class, ['ownerRecord' => $video, 'pageClass' => ViewVideo::class])
+            ->assertActionEnabled(TestAction::make('redoAudio')->table($audio));
+
+        app(RenderProduction::class)->start($video);
+
+        Livewire::test(StepsRelationManager::class, ['ownerRecord' => $video, 'pageClass' => ViewVideo::class])
+            ->assertActionDisabled(TestAction::make('redoAudio')->table($audio))
+            ->assertActionDisabled(TestAction::make('redoImage')->table($image))
+            ->assertActionDisabled(TestAction::make('redoMusic')->table($music))
+            ->assertActionExists(TestAction::make('redoAudio')->table($audio), fn (Action $action): bool => $action->getTooltip() === 'Aguarde o render terminar.');
+    });
+
+    it('does not redo when the render starts while the confirmation is open', function (): void {
+        Bus::fake();
+        $video = RenderFakes::readyVideo();
+        $audio = PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Audio)->where('scene_key', 's001')->sole();
+        $component = Livewire::test(StepsRelationManager::class, ['ownerRecord' => $video, 'pageClass' => ViewVideo::class])
+            ->mountAction(TestAction::make('redoAudio')->table($audio));
+
+        app(RenderProduction::class)->start($video);
+        $component->callMountedAction();
+
+        expect($audio->refresh()->status)->toBe(PipelineStepStatus::Done);
+        Bus::assertNotDispatched(GenerateSceneAudio::class);
+    });
     it('shows the final player, duration, size, loudness, warnings and the download link', function (): void {
         $video = RenderFakes::readyVideo();
         $final = finalRender($video);
@@ -161,6 +256,17 @@ describe('render section', function (): void {
 });
 
 describe('media route for the final video', function (): void {
+    it('serves Range requests on the download link and needs a signed-in user for it', function (): void {
+        $final = finalRender(RenderFakes::readyVideo());
+
+        $this->get(AssetMediaController::downloadUrl($final), ['Range' => 'bytes=0-99'])
+            ->assertStatus(206)
+            ->assertHeader('Content-Range', 'bytes 0-99/2000');
+
+        auth()->logout();
+        $this->get(AssetMediaController::downloadUrl($final))->assertRedirect();
+    });
+
     it('serves the final render as video/mp4 with Range support and as a download', function (): void {
         $final = finalRender(RenderFakes::readyVideo());
 

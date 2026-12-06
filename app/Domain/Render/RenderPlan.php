@@ -20,12 +20,31 @@ final readonly class RenderPlan
     /**
      * @param  list<PlannedScene>  $scenes
      * @param  list<string>  $reusedSceneIds
+     * @param  int|null  $freeBytes  free space on the media volume now; null when unknown
      */
     public function __construct(
         public array $scenes,
         public array $reusedSceneIds,
         public int $fps,
+        public ?int $freeBytes = null,
     ) {}
+
+    /**
+     * Whether the free space on the media volume is below what the render will write plus the renderer's minimum
+     * (`pipeline.render.min_free_gb`, the service refuses to render below it). A warning, not a block: the service
+     * checks again before every render.
+     */
+    public function lowOnDisk(): bool
+    {
+        return $this->freeBytes !== null && $this->freeBytes < $this->estimatedDiskBytes() + self::minFreeBytes();
+    }
+
+    public static function minFreeBytes(): int
+    {
+        $gb = config('pipeline.render.min_free_gb');
+
+        return (is_int($gb) && $gb >= 0 ? $gb : 10) * 1_000_000_000;
+    }
 
     public function sceneCount(): int
     {

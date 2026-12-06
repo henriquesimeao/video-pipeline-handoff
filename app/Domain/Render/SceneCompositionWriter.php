@@ -87,9 +87,16 @@ final readonly class SceneCompositionWriter
             $this->copyTemplate($disk, $scene, $temporary);
             $this->copyMedia($disk, $scene, $temporary);
 
-            // Another job of the same scene may have finished first: its folder is identical (same input hash).
-            if (! self::isReady($disk, $final) && ! @rename($disk->path($temporary), $disk->path($final)) && ! self::isReady($disk, $final)) {
-                throw new RuntimeException("Cannot move the composition of scene {$scene->sceneId} into place.");
+            // Another job of the same scene may have finished first: its folder is identical (same input hash). A folder
+            // without index.html is what a crash left half-written (rename never replaces a non-empty folder): remove it.
+            if (! self::isReady($disk, $final)) {
+                if ($disk->exists($final)) {
+                    $disk->deleteDirectory($final);
+                }
+
+                if (! @rename($disk->path($temporary), $disk->path($final)) && ! self::isReady($disk, $final)) {
+                    throw new RuntimeException("Cannot move the composition of scene {$scene->sceneId} into place.");
+                }
             }
         } finally {
             if ($disk->exists($temporary)) {

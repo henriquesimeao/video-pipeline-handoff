@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace App\Filament\Resources\Videos\Support;
 
 use App\Domain\Render\RenderAssets;
+use App\Domain\Render\RenderErrorMessage;
 use App\Domain\Render\RenderPlan;
+use App\Domain\Render\RenderProduction;
 use App\Domain\Render\RenderSteps;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepStatus;
@@ -22,6 +24,8 @@ use Illuminate\Support\HtmlString;
  */
 final class RenderFigures
 {
+    public const string STALE = 'Vídeo final desatualizado: renderize de novo (o áudio, uma imagem ou outra entrada mudou depois do render).';
+
     public static function summary(RenderPlan $plan): HtmlString
     {
         $rows = [
@@ -42,14 +46,28 @@ final class RenderFigures
         foreach ($rows as $label => $value) {
             $html .= sprintf('<dt style="font-weight: 600">%s</dt><dd>%s</dd>', e($label), e($value));
         }
+        $html .= '</dl>';
 
-        return new HtmlString($html.'</dl>');
+        if ($plan->lowOnDisk()) {
+            $html .= sprintf(
+                '<p style="color: rgb(180 83 9); margin-top: 0.75rem">⚠ %s</p>',
+                e(sprintf(
+                    'Pouco espaço livre no volume de mídia: %s livres, o render vai gravar ~%s e o renderer exige %d GB livres antes de cada render. Libere espaço antes ou o render pode falhar.',
+                    self::bytes((int) $plan->freeBytes),
+                    self::bytes($plan->estimatedDiskBytes()),
+                    self::minFreeGb(),
+                )),
+            );
+        }
+
+        return new HtmlString($html);
     }
 
     /**
-     * The final video: player, duration, size, loudness, warnings and download link.
+     * The final video: player, duration, size, loudness, warnings (pt_BR by code) and download link; a notice when it
+     * is out of date with the current scenes or narration (`$stale`, {@see RenderProduction::finalIsStale()}).
      */
-    public static function final(?Asset $final): HtmlString|string
+    public static function final(?Asset $final, bool $stale = false): HtmlString|string
     {
         if ($final === null || ! AssetMediaController::serves($final)) {
             return 'Ainda não renderizado: use «Renderizar» quando áudio, imagens, trilha e legendas estiverem prontos.';
@@ -58,13 +76,22 @@ final class RenderFigures
         $meta = RenderAssets::meta($final);
         $loudness = is_array($meta['loudness'] ?? null) ? $meta['loudness'] : [];
         $video = is_array($meta['video'] ?? null) ? $meta['video'] : [];
-        $warnings = is_array($meta['warnings'] ?? null) ? array_values(array_filter($meta['warnings'], is_string(...))) : [];
         $url = e(AssetMediaController::url($final));
 
-        $html = sprintf('<video controls preload="metadata" style="width: 100%%; max-width: 48rem; border-radius: 0.5rem" src="%s"></video>', $url);
+        $html = $stale
+            ? sprintf('<p style="color: rgb(185 28 28); font-weight: 600; margin-bottom: 0.5rem">%s</p>', e(self::STALE))
+            : '';
+        $html .= sprintf('<video controls preload="metadata" style="width: 100%%; max-width: 48rem; border-radius: 0.5rem" src="%s"></video>', $url);
 
         $rows = [
             'Duração' => VideoFigures::duration(is_int($meta['duration_ms'] ?? null) ? $meta['duration_ms'] : null) ?? '—',
+            'Narração' => is_int($meta['narration_ms'] ?? null) ? sprintf(
+                '%s + %s de silêncio no fim%s',
+                VideoFigures::duration($meta['narration_ms']),
+                number_format((is_int($meta['padded_ms'] ?? null) ? $meta['padded_ms'] : 0) / 1000, 1, ',', '.').' s',
+                is_int($meta['trimmed_ms'] ?? null) && $meta['trimmed_ms'] > 0 ? sprintf(' (%d ms cortados)', $meta['trimmed_ms']) : '',
+            ) : '—',
+            'Quadros' => is_int($meta['frames'] ?? null) ? number_format($meta['frames'], 0, ',', '.') : '—',
             'Tamanho' => is_int($meta['size_bytes'] ?? null) ? self::bytes($meta['size_bytes']) : '—',
             'Loudness' => sprintf(
                 'I %s LUFS · TP %s dBTP · LRA %s LU%s',
@@ -90,7 +117,7 @@ final class RenderFigures
         }
         $html .= '</dl>';
 
-        foreach ($warnings as $warning) {
+        foreach (self::warnings($meta) as $warning) {
             $html .= sprintf('<p style="color: rgb(180 83 9); margin-top: 0.25rem">⚠ %s</p>', e($warning));
         }
 
@@ -169,6 +196,28 @@ final class RenderFigures
         $progress = $step->status === PipelineStepStatus::Running ? RenderSteps::progress($step) : null;
 
         return $progress === null ? $label : sprintf('%s (%d%%)', $label, (int) round($progress * 100));
+    }
+
+    /**
+     * The final's warnings as pt_BR text: `{code, message}` by code ({@see RenderErrorMessage::warning()}), plain
+     * strings (older finals) as they are.
+     *
+     * @param  array<string, mixed>  $meta
+     * @return list<string>
+     */
+    public static function warnings(array $meta): array
+    {
+        $texts = [];
+
+        foreach (is_array($meta['warnings'] ?? null) ? $meta['warnings'] : [] as $warning) {
+            if (is_string($warning) && $warning !== '') {
+                $texts[] = $warning;
+            } elseif (is_array($warning) && is_string($warning['message'] ?? null)) {
+                $texts[] = RenderErrorMessage::warning(is_string($warning['code'] ?? null) ? $warning['code'] : null, $warning['message']);
+            }
+        }
+
+        return $texts;
     }
 
     public static function bytes(int $bytes): string

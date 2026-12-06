@@ -48,6 +48,10 @@ final class RenderFakes
 
     private static bool $healthy = true;
 
+    private static ?string $hyperframes = self::HYPERFRAMES;
+
+    public const string HYPERFRAMES = '0.10.15';
+
     /**
      * Copies the fixture templates into a temporary folder and points `services.renderer.templates_path` to it, so a
      * test may change them.
@@ -185,8 +189,9 @@ final class RenderFakes
      *
      * @param  (Closure(Request): mixed)|null  $renders
      * @param  (Closure(Request): mixed)|null  $assemblies
+     * @param  string|null  $hyperframes  version answered by `/health` (null: none)
      */
-    public static function fakeService(?Closure $renders = null, ?Closure $assemblies = null, bool $healthy = true): void
+    public static function fakeService(?Closure $renders = null, ?Closure $assemblies = null, bool $healthy = true, ?string $hyperframes = self::HYPERFRAMES): void
     {
         self::$renders = $renders ?? static fn (Request $request): mixed => $request->method() === 'POST'
             ? Http::response(self::status((string) $request['id'], 'queued'), 202)
@@ -195,6 +200,7 @@ final class RenderFakes
             ? Http::response(self::status((string) $request['id'], 'queued'), 202)
             : Http::response(self::status(basename($request->url()), 'running'));
         self::$healthy = $healthy;
+        self::$hyperframes = $hyperframes;
 
         $factory = Http::getFacadeRoot();
         if (self::$faked?->get() === $factory) {
@@ -205,8 +211,8 @@ final class RenderFakes
 
         Http::fake([
             self::URL.'/health' => static fn (): mixed => Http::response(
-                ['ok' => self::$healthy, 'hyperframes' => '0.10.15', 'ffmpeg' => self::$healthy ? '8.0.1' : null, 'chromium' => '140'],
-                self::$healthy ? 200 : 503,
+                ['ok' => self::$healthy && self::$hyperframes !== null, 'hyperframes' => self::$hyperframes, 'ffmpeg' => self::$healthy ? '8.0.1' : null, 'chromium' => '140'],
+                self::$healthy && self::$hyperframes !== null ? 200 : 503,
             ),
             self::URL.'/renders*' => static fn (Request $request): mixed => (self::$renders)($request),
             self::URL.'/assemblies*' => static fn (Request $request): mixed => (self::$assemblies)($request),

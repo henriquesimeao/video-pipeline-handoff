@@ -65,8 +65,10 @@ it('reads a done assembly with loudness, normalisation, warnings and video info'
         'id' => 'final-video-1', 'kind' => 'assembly', 'status' => 'done', 'progress' => 1,
         'output' => 'renders/v/final/01j.mp4', 'duration_ms' => 1_803_000, 'size_bytes' => 1_812_345_678,
         'loudness' => ['integrated' => -14.0, 'true_peak' => -1.5, 'lra' => 6.2, 'normalization_type' => 'linear'],
-        'warnings' => ['loudness off target', ['code' => 'true_peak', 'message' => 'true peak above target'], 42],
+        'warnings' => ['loudness off target', ['code' => 'true_peak_over', 'message' => 'true peak above target'], ['code' => 'loudness_unmeasured'], 42],
         'video' => ['codec' => 'h264', 'profile' => 'High', 'width' => 1920, 'height' => 1080, 'fps' => 30, 'gop' => 15, 'extra' => ['x']],
+        'frames' => 54_090, 'narration_ms' => 1_802_310, 'padded_ms' => 690, 'trimmed_ms' => 0,
+        'started_at' => '2026-12-05T20:00:00.000Z',
         'error' => null, 'log_tail' => ['[mux] done'],
     ])]);
 
@@ -77,9 +79,38 @@ it('reads a done assembly with loudness, normalisation, warnings and video info'
         ->and($status->sizeBytes)->toBe(1_812_345_678)
         ->and($status->loudness)->toBe(['integrated' => -14.0, 'true_peak' => -1.5, 'lra' => 6.2])
         ->and($status->normalizationType)->toBe('linear')
-        ->and($status->warnings)->toBe(['loudness off target', 'true peak above target'])
+        ->and($status->warnings)->toBe([
+            ['code' => null, 'message' => 'loudness off target'],
+            ['code' => 'true_peak_over', 'message' => 'true peak above target'],
+            ['code' => 'loudness_unmeasured', 'message' => 'loudness_unmeasured'],
+        ])
+        ->and($status->frames)->toBe(54_090)
+        ->and($status->narrationMs)->toBe(1_802_310)
+        ->and($status->paddedMs)->toBe(690)
+        ->and($status->trimmedMs)->toBe(0)
+        ->and($status->startedAt?->toIso8601ZuluString())->toBe('2026-12-05T20:00:00Z')
+        ->and($status->errorCode)->toBeNull()
         ->and($status->video)->toBe(['codec' => 'h264', 'profile' => 'High', 'width' => 1920, 'height' => 1080, 'fps' => 30, 'gop' => 15])
         ->and($status->logTail)->toBe(['[mux] done']);
+});
+
+it('reads the error code of a failed assembly and of a failed render', function (): void {
+    Http::fake([
+        'http://renderer:8080/assemblies/final-video-2' => Http::response([
+            'id' => 'final-video-2', 'status' => 'failed', 'error' => 'interrompido', 'error_code' => 'interrupted', 'log_tail' => [],
+        ]),
+        'http://renderer:8080/renders/scene-x' => Http::response([
+            'id' => 'scene-x', 'status' => 'failed', 'error' => 'boom', 'error_code' => 'Not A Code!', 'started_at' => 'garbage', 'log_tail' => [],
+        ]),
+    ]);
+
+    $assembly = app(RendererClient::class)->assemblyStatus('final-video-2');
+    $render = app(RendererClient::class)->status('scene-x');
+
+    expect($assembly->errorCode)->toBe('interrupted')
+        ->and($assembly->startedAt)->toBeNull()
+        ->and($render->errorCode)->toBeNull()
+        ->and($render->startedAt)->toBeNull();
 });
 
 it('maps 404 and bad answers, and refuses a bad id before sending', function (): void {

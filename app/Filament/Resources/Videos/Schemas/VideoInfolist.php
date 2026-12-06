@@ -12,6 +12,7 @@ use App\Domain\Costs\QuotaGate;
 use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
 use App\Domain\Render\RenderAssets;
+use App\Domain\Render\RenderProduction;
 use App\Domain\Render\RenderSteps;
 use App\Domain\Seo\SeoWarning;
 use App\Domain\Seo\VideoSeo;
@@ -144,7 +145,10 @@ final class VideoInfolist
                     ->schema([
                         TextEntry::make('render_final')
                             ->label('Vídeo final')
-                            ->state(fn (Video $record): HtmlString|string => RenderFigures::final(app(RenderAssets::class)->final($record))),
+                            ->state(fn (Video $record): HtmlString|string => RenderFigures::final(
+                                app(RenderAssets::class)->final($record),
+                                app(RenderProduction::class)->finalIsStale($record),
+                            )),
                         TextEntry::make('render_assembly')
                             ->label('Montagem')
                             ->state(fn (Video $record): HtmlString|string => RenderFigures::assembly(RenderSteps::assemblyStep($record))),

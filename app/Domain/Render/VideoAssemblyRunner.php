@@ -4,17 +4,16 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
-use App\Domain\Audio\AudioScript;
 use App\Domain\Audio\NarrationAssembler;
 use App\Domain\Music\MusicAssets;
 use App\Domain\Music\MusicProduction;
+use App\Domain\Scripts\ScriptChecksum;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\VideoStatus;
 use App\Jobs\Render\AssembleVideo;
 use App\Models\PipelineStep;
 use App\Models\Video;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use RuntimeException;
@@ -25,9 +24,17 @@ use RuntimeException;
  * step) go to `/assemblies`, output `renders/<video_id>/final/<ulid>.mp4`. Never waits: it submits or reads the
  * status once and says when to look again.
  *
- * Done → `render` asset (`kind` final, with the measured loudness, normalisation type, warnings and video info),
+ * Before submitting, the scenes are planned again (T14f H1): every scene must have a render whose input hash is the
+ * planned one. When an input changed meanwhile (new audio, image, track settings…), the step fails with «A cena …
+ * mudou durante o render» and nothing is submitted. When the step's last assembly (kept past a failure) had the same
+ * inputs and the service still has it, the step attaches to it instead of queueing another one (T14f M2).
+ *
+ * Done → `render` asset (`kind` final; meta: the measured frames, duration, size, loudness, normalisation type,
+ * `narration_ms`, `padded_ms`, `trimmed_ms`, warnings as `{code, message}`, video info, and what it was built from:
+ * `scene_hashes` (scene id → input hash), `narration_sha256`, `hyperframes` — {@see RenderProduction::finalIsStale()}),
  * step `done` and video `review`, in one transaction; the previous final files are removed only then. Failed → step
- * `failed` with the service's error and the end of its log; the video stays `producing`.
+ * `failed` with the service's error (pt_BR by `error_code`) and the end of its log; the video stays `producing`.
+ * Deadlines as for the scenes ({@see RenderSteps::overdue()}).
  */
 final readonly class VideoAssemblyRunner
 {
@@ -39,6 +46,8 @@ final readonly class VideoAssemblyRunner
         private NarrationAssembler $narration,
         private MusicProduction $music,
         private MusicAssets $musicAssets,
+        private ScenePlanner $planner,
+        private RendererHealthCheck $health,
     ) {}
 
     /**
@@ -74,7 +83,7 @@ final readonly class VideoAssemblyRunner
             }
         }
 
-        if (RenderSteps::timedOut($step)) {
+        if (RenderSteps::pastHardDeadline($step)) {
             RenderSteps::fail($step, RenderErrorMessage::timedOut(self::WHAT, RenderSteps::maxWaitSeconds()));
 
             return null;
@@ -84,20 +93,24 @@ final readonly class VideoAssemblyRunner
             $state = RenderSteps::state($step);
 
             if ($state === null) {
-                $assembly = $this->assembly($video, $step, $outputName);
-                $handle = $this->renderer->assemble($assembly);
-                RenderSteps::putState($step, ['id' => $assembly->id, 'output' => $assembly->output, 'frames' => $assembly->totalFrames()]);
-                $status = $handle->status instanceof AssemblyStatus ? $handle->status : $this->renderer->assemblyStatus($handle);
+                [$assembly, $facts] = $this->assembly($video, $step, $outputName);
+                $status = $this->attach($step, $facts) ?? $this->submit($step, $assembly, $facts);
+                $state = RenderSteps::state($step) ?? [];
             } else {
                 try {
                     $status = $this->renderer->assemblyStatus(RenderHandle::assembly((string) $state['id']));
                 } catch (RenderNotFound) {
                     RenderSteps::forgetState($step);
+                    RenderSteps::forgetLast($step);
 
                     return 1;
                 }
             }
         } catch (ScenePlanException $exception) {
+            if ($exception->retryable) {
+                return RenderSteps::ERROR_POLL_SECONDS;
+            }
+
             RenderSteps::fail($step, $exception->getMessage());
 
             return null;
@@ -122,36 +135,57 @@ final readonly class VideoAssemblyRunner
         }
 
         if ($status->isFailed()) {
-            RenderSteps::fail($step, RenderErrorMessage::failed(self::WHAT, $status->error, $status->logTail));
+            RenderSteps::forgetLast($step);
+            RenderSteps::fail($step, RenderErrorMessage::failed(self::WHAT, $status->error, $status->logTail, $status->errorCode));
+
+            return null;
+        }
+
+        $overdue = RenderSteps::overdue(self::WHAT, $status->isQueued(), $status->startedAt, $state);
+        if ($overdue !== null) {
+            RenderSteps::fail($step, $overdue);
 
             return null;
         }
 
         if ($status->progress !== null) {
-            Cache::put(RenderSteps::progressKey($step), $status->progress, RenderSteps::maxWaitSeconds());
+            RenderSteps::putProgress($step, $status->progress);
         }
 
         return RenderSteps::pollSeconds();
     }
 
     /**
-     * The `/assemblies` request: every scene of the revision (script order) with its current render.
+     * The `/assemblies` request — every scene of the revision (script order) with its current render — and what it is
+     * built from (kept in the state and in the final asset's meta).
      *
-     * @throws ScenePlanException when a scene render, the narration or the track is missing
+     * @return array{0: Assembly, 1: array{scene_hashes: array<string, string>, narration_sha256: string, hyperframes: string, fingerprint: string}}
+     *
+     * @throws ScenePlanException when a scene changed or its render, the narration or the track is missing
      */
-    private function assembly(Video $video, PipelineStep $step, ?string $outputName): Assembly
+    private function assembly(Video $video, PipelineStep $step, ?string $outputName): array
     {
+        $version = $this->health->hyperframesVersion();
+        if ($version === null) {
+            throw ScenePlanException::rendererUnavailable();
+        }
+
         $scenes = [];
+        $hashes = [];
 
-        foreach (AudioScript::forVideo($video)->scenes->scenes as $scene) {
-            $asset = $this->assets->scene($video, $scene->sceneId);
-            $frames = $asset === null ? null : (RenderAssets::meta($asset)['frames'] ?? null);
+        foreach ($this->planner->plan($video, $version) as $planned) {
+            $asset = $this->assets->scene($video, $planned->sceneId);
 
-            if ($asset === null || ! is_int($frames) || $frames < 1 || ! RenderAssets::fileExists($asset)) {
-                throw new ScenePlanException(sprintf('A cena %s não tem render pronto: use «Renderizar de novo».', $scene->sceneId));
+            if ($asset === null || ! RenderAssets::fileExists($asset)) {
+                throw new ScenePlanException(sprintf('A cena %s não tem render pronto: use «Renderizar de novo».', $planned->sceneId));
             }
 
-            $scenes[] = ['path' => $asset->path, 'frames' => $frames];
+            if ($asset->input_hash !== $planned->inputHash) {
+                throw new ScenePlanException(sprintf('A cena %s mudou durante o render: use «Renderizar de novo».', $planned->sceneId));
+            }
+
+            $scenes[] = ['path' => $asset->path, 'frames' => $planned->frames()];
+            $hashes[$planned->sceneId] = $planned->inputHash;
         }
 
         if ($scenes === []) {
@@ -175,8 +209,7 @@ final readonly class VideoAssemblyRunner
         }
 
         $name = $outputName !== null && preg_match('/^[a-z0-9]{10,40}$/', $outputName) === 1 ? $outputName : Str::lower((string) Str::ulid());
-
-        return new Assembly(
+        $assembly = new Assembly(
             id: RenderSteps::assemblyId($video, $step->attempts),
             scenes: $scenes,
             narration: $narration->path,
@@ -184,6 +217,61 @@ final readonly class VideoAssemblyRunner
             output: "renders/{$video->getKey()}/final/{$name}.mp4",
             fps: ScenePlanner::fps(),
         );
+
+        return [$assembly, [
+            'scene_hashes' => $hashes,
+            'narration_sha256' => $narration->checksum,
+            'hyperframes' => $version,
+            'fingerprint' => ScriptChecksum::forPayload([
+                'scenes' => $scenes,
+                'narration' => [$narration->path, $narration->checksum],
+                'music' => $music,
+                'fps' => $assembly->fps,
+            ]),
+        ]];
+    }
+
+    /**
+     * The step's last assembly, when it had the same inputs and the service still has it (queued, running or done).
+     *
+     * @param  array{fingerprint: string}  $facts
+     */
+    private function attach(PipelineStep $step, array $facts): ?AssemblyStatus
+    {
+        $last = RenderSteps::lastSubmitted($step);
+
+        if ($last === null || ($last['fingerprint'] ?? null) !== $facts['fingerprint']) {
+            return null;
+        }
+
+        try {
+            $status = $this->renderer->assemblyStatus(RenderHandle::assembly((string) $last['id']));
+        } catch (RenderNotFound) {
+            RenderSteps::forgetLast($step);
+
+            return null;
+        }
+
+        if ($status->isFailed()) {
+            RenderSteps::forgetLast($step);
+
+            return null;
+        }
+
+        RenderSteps::putState($step, [...$last, 'submitted_at' => now()->getTimestamp(), 'attached' => true]);
+
+        return $status;
+    }
+
+    /**
+     * @param  array{scene_hashes: array<string, string>, narration_sha256: string, hyperframes: string, fingerprint: string}  $facts
+     */
+    private function submit(PipelineStep $step, Assembly $assembly, array $facts): AssemblyStatus
+    {
+        $handle = $this->renderer->assemble($assembly);
+        RenderSteps::putState($step, ['id' => $assembly->id, 'output' => $assembly->output, 'frames' => $assembly->totalFrames(), ...$facts]);
+
+        return $handle->status instanceof AssemblyStatus ? $handle->status : $this->renderer->assemblyStatus($handle);
     }
 
     private function store(Video $video, PipelineStep $step, AssemblyStatus $status): void
@@ -193,6 +281,7 @@ final readonly class VideoAssemblyRunner
         $disk = RenderAssets::disk();
 
         if ($output === null || ! $disk->exists($output)) {
+            RenderSteps::forgetLast($step);
             RenderSteps::fail($step, sprintf('%s: o renderer terminou, mas o arquivo «%s» não está no volume de mídia.', self::WHAT, $output ?? '—'));
 
             return;
@@ -201,12 +290,18 @@ final readonly class VideoAssemblyRunner
         $meta = [
             'duration_ms' => $status->durationMs,
             'size_bytes' => $status->sizeBytes ?? $disk->size($output),
-            'frames' => is_int($state['frames'] ?? null) ? $state['frames'] : null,
+            'frames' => $status->frames ?? (is_int($state['frames'] ?? null) ? $state['frames'] : null),
+            'narration_ms' => $status->narrationMs,
+            'padded_ms' => $status->paddedMs,
+            'trimmed_ms' => $status->trimmedMs,
             'loudness' => $status->loudness,
             'normalization_type' => $status->normalizationType,
             'warnings' => $status->warnings,
             'video' => $status->video,
             'render_id' => $status->id,
+            'scene_hashes' => is_array($state['scene_hashes'] ?? null) ? $state['scene_hashes'] : null,
+            'narration_sha256' => is_string($state['narration_sha256'] ?? null) ? $state['narration_sha256'] : null,
+            'hyperframes' => is_string($state['hyperframes'] ?? null) ? $state['hyperframes'] : null,
         ];
         $checksum = (string) hash_file('sha256', $disk->path($output));
 
@@ -223,6 +318,7 @@ final readonly class VideoAssemblyRunner
         });
 
         RenderSteps::forgetState($step);
+        RenderSteps::forgetLast($step);
         $this->assets->deleteUnreferencedFiles($removed);
     }
 }

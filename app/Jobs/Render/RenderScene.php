@@ -26,9 +26,10 @@ use Throwable;
  * for the next poll ({@see RenderSteps::pollSeconds()}) — it never blocks while the service renders, so one worker
  * serves every scene and video.
  *
- * Deadline: the runner fails the step after {@see RenderSteps::maxWaitSeconds()} of running; the queue keeps the job
- * until {@see retryUntil()} (that plus half an hour), whatever the number of releases. When the scene is done, the
- * video's assembly is queued once all scenes are ({@see RenderProduction::completeIfReady()}).
+ * Deadlines ({@see RenderSteps}): the runner fails the step after {@see RenderSteps::maxWaitSeconds()} of running in
+ * the service or {@see RenderSteps::maxQueueWaitSeconds()} queued there; the queue keeps the job until
+ * {@see retryUntil()} (both plus half an hour), whatever the number of releases. When the scene is done, the video's
+ * assembly is queued once all scenes are ({@see RenderProduction::completeIfReady()}).
  *
  * Unique per step for longer than the deadline: a dispatch while one is queued is dropped (the callers check first,
  * {@see RenderProduction::isQueued()}). An unexpected exception fails the step and the job at once.
@@ -47,7 +48,7 @@ final class RenderScene implements ShouldBeUnique, ShouldQueue
     public function __construct(public string $stepId)
     {
         $this->onQueue(self::QUEUE);
-        $this->uniqueFor = RenderSteps::maxWaitSeconds() + 3_600;
+        $this->uniqueFor = RenderSteps::jobLifetimeSeconds();
     }
 
     public function uniqueId(): string
@@ -57,7 +58,7 @@ final class RenderScene implements ShouldBeUnique, ShouldQueue
 
     public function retryUntil(): DateTimeInterface
     {
-        return now()->addSeconds(RenderSteps::maxWaitSeconds() + 1_800);
+        return now()->addSeconds(RenderSteps::retryUntilSeconds());
     }
 
     public function handle(SceneRenderRunner $runner, RenderProduction $production): void

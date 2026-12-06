@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use App\Domain\Audio\NarrationAssembler;
 use App\Domain\Production\VideoProduction;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -15,10 +16,8 @@ use App\Jobs\Render\RenderScene;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Illuminate\Bus\UniqueLock;
-use Illuminate\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -28,26 +27,33 @@ use Throwable;
  * The render of a video, as driven from the panel (decisions 86, 90–92):
  *
  * - «Renderizar» ({@see start()}): allowed when every `audio`, `visual`, `music` (when the video has one) and
- *   `captions` step is `done`, no render of the video is running, the renderer answers `/health` (cached
- *   {@see HEALTH_CACHE_SECONDS}) and the video is a HyperFrames long video ({@see blockers()}). Creates (or resets: steps
- *   are never deleted) one `render` step per scene and one for the assembly, the video back to `producing`, then
- *   queues a {@see RenderScene} per scene. Scenes whose input hash already has a render file are reused by their job
- *   (no render); «Renderizar de novo» therefore renders only what changed, then the assembly;
+ *   `captions` step is `done`, no render of the video is running, the video is not approved or published, the
+ *   renderer answers `/health` (cached, {@see RendererHealthCheck}) and the video is a HyperFrames long video
+ *   ({@see blockers()}). Creates (or resets: steps are never deleted) one `render` step per scene and one for the
+ *   assembly, the video back to `producing`, then queues a {@see RenderScene} per scene. Scenes whose input hash
+ *   already has a render file are reused by their job (no render); «Renderizar de novo» therefore renders only what
+ *   changed, then the assembly;
  * - {@see completeIfReady()}: when every scene step is `done` (under a lock per video), queues {@see AssembleVideo}
  *   once;
+ * - while a render is under way ({@see isInProgress()}), the audio, image and music of the video cannot be redone
+ *   ({@see RenderActivity::assertIdle()});
+ * - {@see finalIsStale()}: the final video no longer matches the current scenes or narration (an input changed after
+ *   the render). The page says so and {@see Video::canUpload()} is false; the status is not changed;
  * - queue failures as in T14d: render steps no job will pick up are part of {@see stuckSteps()} and «Retomar» queues
  *   them again ({@see requeueStuck()}); steps the queue refused at «Renderizar» are `failed` with
  *   {@see VideoProduction::QUEUE_UNAVAILABLE}.
  */
 final readonly class RenderProduction
 {
-    public const string HEALTH_CACHE_KEY = 'renderer:health';
+    public const string HEALTH_CACHE_KEY = RendererHealthCheck::CACHE_KEY;
 
-    public const int HEALTH_CACHE_SECONDS = 30;
+    public const int HEALTH_CACHE_SECONDS = RendererHealthCheck::CACHE_SECONDS;
 
     public const int LOCK_SECONDS = 30;
 
     public const int LOCK_WAIT_SECONDS = 10;
+
+    public const string APPROVED_BLOCKER = 'Vídeo já aprovado: o render não pode mais ser refeito.';
 
     /** Steps that must be done before rendering (music only when the video has a `music` step). */
     private const array REQUIRED_STEPS = [
@@ -61,6 +67,9 @@ final readonly class RenderProduction
         private ScenePlanner $planner,
         private RenderAssets $assets,
         private RendererClient $client,
+        private RendererHealthCheck $healthCheck,
+        private RenderActivity $activity,
+        private NarrationAssembler $narration,
     ) {}
 
     public static function startLockKey(string $videoId): string
@@ -82,6 +91,10 @@ final readonly class RenderProduction
     public function blockers(Video $video): array
     {
         $reasons = [];
+
+        if (in_array($video->status, [VideoStatus::Approved, VideoStatus::Published], true)) {
+            $reasons[] = self::APPROVED_BLOCKER;
+        }
 
         if ($video->renderer === RendererName::Remotion) {
             $reasons[] = 'Remotion chega na T16: por enquanto só o HyperFrames renderiza. Troque o renderizador do canal ou o «renderer» do roteiro.';
@@ -107,10 +120,10 @@ final readonly class RenderProduction
         if ($reasons === []) {
             $health = $this->health();
 
-            if ($health['ok'] !== true) {
+            if ($health['ok'] !== true || $health['hyperframes'] === null) {
                 $reasons[] = sprintf(
                     'O renderer não está disponível (%s): suba o serviço com «docker compose up -d renderer».',
-                    $health['problem'] ?? 'sem resposta',
+                    $health['problem'] ?? 'sem versão do HyperFrames',
                 );
             }
         }
@@ -119,36 +132,13 @@ final readonly class RenderProduction
     }
 
     /**
-     * The renderer's `/health`, cached {@see HEALTH_CACHE_SECONDS} (scalars only).
+     * The renderer's `/health`, cached ({@see RendererHealthCheck}).
      *
-     * @return array{ok: bool, problem: string|null}
+     * @return array{ok: bool, problem: string|null, hyperframes: string|null}
      */
     public function health(): array
     {
-        $cached = Cache::get(self::HEALTH_CACHE_KEY);
-
-        if (is_array($cached) && is_bool($cached['ok'] ?? null)) {
-            return ['ok' => $cached['ok'], 'problem' => is_string($cached['problem'] ?? null) ? $cached['problem'] : null];
-        }
-
-        try {
-            $health = $this->client->health();
-            $result = [
-                'ok' => $health->ok,
-                'problem' => $health->ok ? null : 'ferramenta ausente: '.implode(', ', array_keys(array_filter([
-                    'hyperframes' => $health->hyperframes === null,
-                    'ffmpeg' => $health->ffmpeg === null,
-                    'chromium' => $health->chromium === null,
-                ]))),
-            ];
-        } catch (Throwable $exception) {
-            $result = ['ok' => false, 'problem' => mb_strimwidth($exception->getMessage(), 0, 200, '…')];
-        }
-
-        $seconds = config('pipeline.render.health_cache_seconds');
-        Cache::put(self::HEALTH_CACHE_KEY, $result, is_int($seconds) && $seconds > 0 ? $seconds : self::HEALTH_CACHE_SECONDS);
-
-        return $result;
+        return $this->healthCheck->current();
     }
 
     /**
@@ -167,7 +157,21 @@ final readonly class RenderProduction
             }
         }
 
-        return new RenderPlan($scenes, $reused, ScenePlanner::fps());
+        return new RenderPlan($scenes, $reused, ScenePlanner::fps(), self::freeDiskBytes());
+    }
+
+    /**
+     * Free space of the media volume (the `local` disk root), in bytes; null when unknown.
+     */
+    public static function freeDiskBytes(): ?int
+    {
+        try {
+            $free = @disk_free_space(RenderAssets::disk()->path(''));
+        } catch (Throwable) {
+            return null;
+        }
+
+        return is_float($free) ? (int) $free : null;
     }
 
     /**
@@ -245,18 +249,52 @@ final readonly class RenderProduction
     }
 
     /**
-     * Whether a render of the video is under way: a render step `pending` or `running` with its job queued (a step
-     * whose job is gone is stuck, not in progress: «Renderizar» or «Retomar» recover it).
+     * Whether a render of the video is under way ({@see RenderActivity::isInProgress()}).
      */
     public function isInProgress(Video $video): bool
     {
-        foreach ($this->renderSteps($video) as $step) {
-            if (in_array($step->status, [PipelineStepStatus::Pending, PipelineStepStatus::Running], true) && $this->isQueued($step)) {
-                return true;
-            }
+        return $this->activity->isInProgress($video);
+    }
+
+    /**
+     * Whether the video's final render no longer matches its inputs (T14f H1): a scene's input hash differs from the
+     * one it was assembled with (`meta.scene_hashes`), a scene cannot be planned any more, or the narration file
+     * changed (`meta.narration_sha256` vs the narration asset's checksum). False when there is no final video. A
+     * final without those facts (rendered before they were stored) counts as stale. When the renderer is down, the
+     * HyperFrames version the final was rendered with is used for the comparison.
+     */
+    public function finalIsStale(Video $video): bool
+    {
+        $final = $this->assets->final($video);
+
+        if ($final === null) {
+            return false;
         }
 
-        return false;
+        $meta = RenderAssets::meta($final);
+        $hashes = $meta['scene_hashes'] ?? null;
+        $narrationSha = $meta['narration_sha256'] ?? null;
+
+        if (! is_array($hashes) || $hashes === [] || ! is_string($narrationSha)) {
+            return true;
+        }
+
+        $version = $this->healthCheck->hyperframesVersion() ?? (is_string($meta['hyperframes'] ?? null) ? $meta['hyperframes'] : null);
+
+        try {
+            $current = $this->planner->hashes($video, $version);
+        } catch (ScenePlanException) {
+            return true;
+        }
+
+        ksort($hashes, SORT_STRING);
+        ksort($current, SORT_STRING);
+
+        if ($hashes !== $current) {
+            return true;
+        }
+
+        return $this->narration->narration($video)?->checksum !== $narrationSha;
     }
 
     /**
@@ -316,24 +354,11 @@ final readonly class RenderProduction
     }
 
     /**
-     * Whether a job of the render step holds its unique lock (queued, waiting the next poll or running). Read without
-     * taking the lock, so a concurrent dispatch is never dropped because of this check.
+     * Whether a job of the render step holds its unique lock ({@see RenderActivity::isQueued()}).
      */
     public function isQueued(PipelineStep $step): bool
     {
-        $lock = Cache::lock(UniqueLock::getKey(self::job($step)), 1);
-
-        if ($lock instanceof Lock) {
-            return $lock->isLocked();
-        }
-
-        if (! $lock->get()) {
-            return true;
-        }
-
-        $lock->release();
-
-        return false;
+        return $this->activity->isQueued($step);
     }
 
     /**
@@ -390,7 +415,8 @@ final readonly class RenderProduction
     }
 
     /**
-     * The video's render step of a scene (or the assembly, `$sceneKey` null), created or reset to `pending`.
+     * The video's render step of a scene (or the assembly, `$sceneKey` null), created or reset to `pending`. The
+     * step's last submitted job is kept: its next run attaches to it when the service still renders the same inputs.
      */
     private function reset(Video $video, ?string $sceneKey): PipelineStep
     {
@@ -493,11 +519,6 @@ final readonly class RenderProduction
 
     private function releaseLock(PipelineStep $step): void
     {
-        (new UniqueLock(app(CacheRepository::class)))->release(self::job($step));
-    }
-
-    private static function job(PipelineStep $step): ShouldBeUnique
-    {
-        return $step->scene_key === null ? new AssembleVideo((string) $step->getKey()) : new RenderScene((string) $step->getKey());
+        (new UniqueLock(app(CacheRepository::class)))->release(RenderActivity::job($step));
     }
 }

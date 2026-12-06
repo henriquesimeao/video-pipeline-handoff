@@ -7,6 +7,8 @@ namespace App\Domain\Music;
 use App\Domain\Audio\PauseReason;
 use App\Domain\Costs\CostEstimator;
 use App\Domain\Costs\CostMath;
+use App\Domain\Render\RenderActivity;
+use App\Domain\Render\RenderInProgress;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
 use App\Enums\VideoStatus;
@@ -38,6 +40,7 @@ final readonly class MusicProduction
     public function __construct(
         private CostEstimator $estimator,
         private MusicAssets $assets,
+        private RenderActivity $render,
     ) {}
 
     /**
@@ -201,10 +204,12 @@ final readonly class MusicProduction
      * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
      *
      * @throws InvalidArgumentException when the step is not a failed music step
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function retry(PipelineStep $step): bool
     {
         $this->assertMusicStep($step, PipelineStepStatus::Failed);
+        $this->render->assertIdle((string) $step->video_id);
 
         if ($this->isQueued($step)) {
             return false;
@@ -224,10 +229,12 @@ final readonly class MusicProduction
      * @return bool whether a job was queued now; false when one is already queued for the step (nothing changed)
      *
      * @throws InvalidArgumentException when the step is not a finished music step
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function redo(PipelineStep $step): bool
     {
         $this->assertMusicStep($step, PipelineStepStatus::Done);
+        $this->render->assertIdle((string) $step->video_id);
 
         if ($this->isQueued($step)) {
             return false;

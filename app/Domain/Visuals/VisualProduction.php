@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace App\Domain\Visuals;
 
 use App\Domain\Costs\CostMath;
+use App\Domain\Render\RenderActivity;
+use App\Domain\Render\RenderInProgress;
 use App\Domain\Visuals\Gemini\GeminiImageClient;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
@@ -34,6 +36,7 @@ final readonly class VisualProduction
         private GeminiImageClient $client,
         private SceneImageGenerator $generator,
         private SceneImageAssets $assets,
+        private RenderActivity $render,
     ) {}
 
     /**
@@ -171,10 +174,12 @@ final readonly class VisualProduction
      * @return bool whether a job was queued now; false when one is already queued for the step (it does the redo)
      *
      * @throws InvalidArgumentException when the step is not a finished scene visual step
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function redo(PipelineStep $step): bool
     {
         $this->assertSceneStep($step, PipelineStepStatus::Done);
+        $this->render->assertIdle((string) $step->video_id);
         $stepId = (string) $step->getKey();
 
         SceneImageMarkers::markRedo($stepId);
@@ -197,10 +202,12 @@ final readonly class VisualProduction
      * @return bool whether a job was queued now; false when one is already queued for the step
      *
      * @throws InvalidArgumentException when the step is not a failed scene visual step
+     * @throws RenderInProgress while the video's render is under way (nothing changed, T14f H1)
      */
     public function retry(PipelineStep $step): bool
     {
         $this->assertSceneStep($step, PipelineStepStatus::Failed);
+        $this->render->assertIdle((string) $step->video_id);
 
         $step->forceFill([
             'status' => PipelineStepStatus::Pending,
