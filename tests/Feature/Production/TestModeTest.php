@@ -13,6 +13,7 @@ use App\Events\VideoAudioCompleted;
 use App\Filament\Resources\Scripts\Pages\ViewScript;
 use App\Filament\Resources\Videos\Pages\ListVideos;
 use App\Filament\Resources\Videos\Pages\ViewVideo;
+use App\Jobs\Visuals\GenerateThumbnailArt;
 use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\ScriptRevision;
@@ -191,9 +192,22 @@ describe('«Produzir em modo teste» (decision 93)', function (): void {
         expect(testModeProduction()->start(testModeRevision(), testMode: true)->test_mode)->toBeTrue();
     });
 
+    it('creates the thumbnail step of a test video too (decision 99)', function (): void {
+        Bus::fake();
+        planTier('free');
+
+        $video = testModeProduction()->start(testModeRevision(), testMode: true);
+
+        expect(PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Thumbnail)->whereNull('scene_key')->count())->toBe(1);
+        Bus::assertDispatched(GenerateThumbnailArt::class);
+    });
+
     it('lets only production videos be uploaded', function (): void {
-        expect(Video::factory()->make()->canUpload())->toBeTrue()
-            ->and(Video::factory()->testMode()->make()->canUpload())->toBeFalse()
+        // A chosen thumbnail is required too (decision 99, tested in ThumbnailTest).
+        $withThumbnail = ['thumbnail_asset_id' => '019af3c2-0000-7000-8000-000000000001'];
+
+        expect(Video::factory()->make($withThumbnail)->canUpload())->toBeTrue()
+            ->and(Video::factory()->testMode()->make($withThumbnail)->canUpload())->toBeFalse()
             ->and(Video::factory()->testMode()->make()->audioSampleRate())->toBe(24_000)
             ->and(Video::factory()->make()->audioSampleRate())->toBe(44_100);
     });

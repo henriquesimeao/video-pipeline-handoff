@@ -692,6 +692,9 @@ function assembledVideo(): Video
 describe('changed inputs after or during the render (H1)', function (): void {
     it('knows when the final video is out of date, and refuses its upload', function (): void {
         $video = assembledVideo();
+        // The upload also needs a chosen thumbnail (decision 99).
+        $option = RenderFakes::asset($video, null, AssetType::Thumbnail, null, "thumbnails/{$video->getKey()}/options/x-left.png", 'PNG', ['kind' => 'option', 'layout' => 'left']);
+        $video->forceFill(['thumbnail_asset_id' => $option->getKey()])->save();
 
         expect(renders()->finalIsStale($video))->toBeFalse()
             ->and($video->canUpload())->toBeTrue();

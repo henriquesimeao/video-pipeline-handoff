@@ -18,6 +18,7 @@ use App\Filament\Resources\Videos\RelationManagers\StepsRelationManager;
 use App\Filament\Resources\Videos\VideoResource;
 use App\Jobs\Music\GenerateMusic;
 use App\Jobs\Visuals\GenerateSceneImage;
+use App\Jobs\Visuals\GenerateThumbnailArt;
 use App\Models\Asset;
 use App\Models\PipelineStep;
 use App\Models\ScriptRevision;
@@ -126,7 +127,8 @@ describe('«Produzir»', function (): void {
             ->assertActionEnabled('produce')
             ->mountAction('produce')
             ->assertMountedActionModalSee('6 (0 com áudio reaproveitado, sem custo)')
-            ->assertMountedActionModalSee('3 (0 reaproveitada(s), sem custo)')
+            ->assertMountedActionModalSee('4 (0 reaproveitada(s), sem custo)')
+            ->assertMountedActionModalSee('Arte da thumbnail (3 layouts, decisão 99)')
             ->assertMountedActionModalSee($usd((string) $summary->imagesEstimateUsd()))
             ->assertMountedActionModalSee('2:30, 2.250 créditos')
             ->assertMountedActionModalSee($usd(MusicFakes::COST))
@@ -175,8 +177,9 @@ describe('«Produzir»', function (): void {
 
         $video = Video::query()->sole();
         expect(PipelineStep::query()->where('video_id', $video->getKey())->pluck('step')->map->value->unique()->sort()->values()->all())
-            ->toBe(['audio', 'captions', 'music', 'seo', 'visual']);
+            ->toBe(['audio', 'captions', 'music', 'seo', 'thumbnail', 'visual']);
         Bus::assertDispatched(GenerateMusic::class);
+        Bus::assertDispatched(GenerateThumbnailArt::class);
         Bus::assertBatched(fn ($batch): bool => $batch->jobs->every(fn (object $job): bool => $job instanceof GenerateSceneImage));
     });
 });

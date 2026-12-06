@@ -26,10 +26,14 @@ use Illuminate\Database\Eloquent\Relations\HasOne;
  * narration is PCM 24 kHz ({@see audioSampleRate()}), it has a track only when the plan allows music, its costs are
  * recorded as usual, and it can never be uploaded ({@see canUpload()}).
  *
+ * `thumbnail_asset_id` (decision 99): the thumbnail option the owner chose among the three of the video (a `thumbnail`
+ * asset with `meta.kind` `option`); null until one is chosen. Set with `forceFill` by the thumbnail service only.
+ *
  * @property VideoKind $kind
  * @property VideoStatus $status
  * @property Renderer $renderer
  * @property bool $test_mode
+ * @property string|null $thumbnail_asset_id
  */
 #[Fillable([
     'script_revision_id',
@@ -113,12 +117,25 @@ final class Video extends Model
     }
 
     /**
-     * Whether the video may be sent to YouTube (Phase 5): never for a test video (decision 93), nor while its final
+     * The chosen thumbnail option (decision 99).
+     *
+     * @return BelongsTo<Asset, $this>
+     */
+    public function thumbnail(): BelongsTo
+    {
+        return $this->belongsTo(Asset::class, 'thumbnail_asset_id');
+    }
+
+    /**
+     * Whether the video may be sent to YouTube (Phase 5): never for a test video (decision 93), nor for a long video
+     * without a chosen thumbnail (decision 99; a Short has no thumbnail step, decision 101), nor while its final
      * render is out of date with its scenes or narration ({@see RenderProduction::finalIsStale()}, T14f H1).
      */
     public function canUpload(): bool
     {
-        return $this->test_mode !== true && ! app(RenderProduction::class)->finalIsStale($this);
+        return $this->test_mode !== true
+            && ($this->kind !== VideoKind::Long || $this->getAttribute('thumbnail_asset_id') !== null)
+            && ! app(RenderProduction::class)->finalIsStale($this);
     }
 
     /**

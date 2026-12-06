@@ -4,100 +4,49 @@ declare(strict_types=1);
 
 namespace App\Domain\Visuals;
 
-use App\Domain\Audio\SceneAudioGenerator;
-use App\Domain\Costs\VideoBudget;
-use App\Domain\Visuals\Gemini\GeminiBlocked;
 use App\Domain\Visuals\Gemini\GeminiException;
-use App\Domain\Visuals\Gemini\GeminiImageClient;
-use App\Domain\Visuals\Gemini\GeminiInvalidResponse;
-use App\Domain\Visuals\Gemini\GeminiUsage;
-use App\Domain\Visuals\Gemini\GeneratedImage;
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
-use App\Enums\VideoStatus;
 use App\Exceptions\MissingPriceException;
 use App\Jobs\Visuals\GenerateSceneImage;
-use App\Models\Asset;
-use App\Models\Channel;
-use App\Models\CostLedger;
 use App\Models\PipelineStep;
 use App\Models\Video;
-use Carbon\CarbonImmutable;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
-use RuntimeException;
+use Throwable;
 
 /**
- * Produces the image of one scene step (`visual` step with a `scene_key`), as run by {@see GenerateSceneImage}:
+ * Produces the image of one scene step (`visual` step with a `scene_key`), as run by {@see GenerateSceneImage}. The
+ * work (claim, reuse, budget gate, Gemini call, files, ledger, pauses and failures) is {@see ImageGeneration}'s; this
+ * class gives it the scene's prompt and slot:
  *
- * 1. a `done` step is left alone;
- * 2. **claim** (H1): one conditional UPDATE moves the step to `running` only when it is `pending`, or `running`
- *    with a `started_at` older than {@see staleRunningSeconds()} (a crashed attempt). Only the job whose UPDATE
- *    changed exactly one row goes on, so two jobs of the same step never both pay. A job that finds the step
- *    `running` and not stale gets back how long to wait (the job releases itself until then);
- * 3. the scene's prompt: a video whose Short is not in the revision, or a scene with an empty `prompt`/`query`,
- *    fails the step with a pt_BR reason;
- * 4. reuse (decisions 56 and 84; skipped when forced or after «Refazer imagem», see {@see SceneImageMarkers}): an
- *    image asset of the same channel with the prompt's input hash and its file on disk → this video gets an asset
- *    pointing to the same file, no call, no cost, step `done`;
- * 5. budget gate ({@see VideoBudget::checkStep()}, the step counted once) → not allowed: step `paused`, video
- *    `paused_budget`, the same pt_BR reason as the audio steps (so «Aprovar novo teto» covers both);
- * 6. the Gemini call, then the file first, and the `cost_ledger` rows (by tokens, decision 88: up to three rows,
- *    see {@see ImageCost}; the response's `usage`, or the estimate of one image when it has none) + asset (with the
- *    ledger ids in `meta.cost_ledger_ids` and the tokens in `meta.usage`) + step `done` in one transaction. If
- *    recording the cost fails after the paid call, the file and asset are kept and the step is `failed`; «Tentar
- *    de novo» then records the cost of that generation (from the asset's `meta.usage`) without calling again;
- * 7. a 2xx answer whose image cannot be used ({@see GeminiInvalidResponse}) is treated as paid: its `usage` (or
- *    the estimate of one image) is recorded (no asset), then the job retries once; the second such answer fails
- *    the step. A refusal (text only) is recorded only when its `usage` reports output or thinking tokens (it was
- *    billed); without `usage` nothing is recorded.
- *
- * A cost recorded from an estimate (no `usage` in the response) is marked `estimated` in the asset's `meta.usage`
- * (`cost_ledger` has no column for it); for unusable answers, which have no asset, it is logged.
- *
- * Gemini failures are thrown to the job, which retries the retryable ones and otherwise calls {@see fail()}.
- *
- * Accepted risk (review L2): if the worker dies after Gemini answered and before the transaction of step 6 commits,
- * the step stays `running`; once stale it is claimed again and a second image is paid. The first one is neither
- * stored nor recorded.
+ * - a `done` step, or one that is not a scene visual step, is left alone;
+ * - the scene's prompt: a video whose Short is not in the revision, or a scene with an empty `prompt`/`query`,
+ *   fails the step with a pt_BR reason;
+ * - the asset is the scene's `visual` asset ({@see SceneImageSlot}); reuse follows decisions 56 and 84.
  */
-final readonly class SceneImageGenerator
+final readonly class SceneImageGenerator implements ImageStepGenerator
 {
     public const string PROVIDER = ImageCost::PROVIDER;
 
     public const string OPERATION = ImageCost::OPERATION;
 
-    /** Added to the queue's `retry_after` (and the job timeout) to call a `running` step stale. */
-    public const int STALE_MARGIN_SECONDS = 30;
+    public const int STALE_MARGIN_SECONDS = ImageGeneration::STALE_MARGIN_SECONDS;
 
-    /** `retry_after` used when the queue connection has none (the Redis value of `config/queue.php`). */
-    public const int DEFAULT_RETRY_AFTER_SECONDS = 240;
+    public const int DEFAULT_RETRY_AFTER_SECONDS = ImageGeneration::DEFAULT_RETRY_AFTER_SECONDS;
 
-    /** Unusable paid answers allowed per generation: the first is retried once, the second fails the step. */
-    public const int MAX_UNREADABLE_ANSWERS = 2;
+    public const int MAX_UNREADABLE_ANSWERS = ImageGeneration::MAX_UNREADABLE_ANSWERS;
 
     public function __construct(
-        private GeminiImageClient $client,
-        private ImageCost $cost,
-        private VideoBudget $budget,
+        private ImageGeneration $images,
         private SceneImageAssets $assets,
     ) {}
 
     /**
-     * Seconds after which a `running` step is a crashed attempt and may be claimed again: above the queue's
-     * `retry_after` (a job still reserved by a live worker is never redelivered before it) and above the job
-     * timeout (a live call never lasts longer).
+     * See {@see ImageGeneration::staleRunningSeconds()}.
      */
     public static function staleRunningSeconds(): int
     {
-        $connection = config('queue.default');
-        $retryAfter = is_string($connection) ? config("queue.connections.{$connection}.retry_after") : null;
-        $retryAfter ??= config('queue.connections.redis.retry_after');
-        $retryAfter = is_numeric($retryAfter) ? (int) $retryAfter : self::DEFAULT_RETRY_AFTER_SECONDS;
-
-        return max($retryAfter, GenerateSceneImage::TIMEOUT_SECONDS) + self::STALE_MARGIN_SECONDS;
+        return ImageGeneration::staleRunningSeconds();
     }
 
     /**
@@ -116,95 +65,41 @@ final readonly class SceneImageGenerator
             return null;
         }
 
-        if (! $this->claim($step)) {
-            return $this->waitFor($step);
-        }
+        return $this->images->generate($step, $force, function (PipelineStep $step, Video $video): ImageTarget|string {
+            $sceneKey = (string) $step->scene_key;
 
-        $step->refresh();
-        $stepId = (string) $step->getKey();
-        $force = $force || SceneImageMarkers::hasRedo($stepId);
-        $video = Video::query()->findOrFail($step->video_id);
-
-        try {
-            $script = VisualScript::for($video);
-        } catch (VisualScriptException $exception) {
-            $this->fail($step, $exception->getMessage());
-
-            return null;
-        }
-
-        $prompt = $script->prompt($step->scene_key);
-        if ($prompt === null) {
-            $this->fail($step, $script->missingPromptReason($step->scene_key));
-
-            return null;
-        }
-
-        if (! $force && $this->reuse($video, $step, $script->channel, $prompt)) {
-            return null;
-        }
-
-        $estimate = $this->estimate($step, $prompt);
-        if ($estimate === null) {
-            return null;
-        }
-
-        $budget = $this->budget->checkStep($step, $estimate);
-        if (! $budget->allowed) {
-            $this->pause($step, $video, SceneAudioGenerator::budgetReason($budget));
-
-            return null;
-        }
-
-        $this->update($step, ['attempts' => $step->attempts + 1, 'estimated_cost_usd' => $estimate]);
-
-        try {
-            $image = $this->client->generate($prompt->text, $prompt->aspectRatio, $prompt->size, $prompt->model);
-        } catch (GeminiInvalidResponse $exception) {
-            $this->recordAnswerWithoutImage($script->channel, $video, $step, $prompt, $exception, $exception->usage ?? GeminiUsage::estimate($prompt->size));
-
-            if (SceneImageMarkers::addUnreadable($stepId) >= self::MAX_UNREADABLE_ANSWERS) {
-                throw $exception->withoutRetry();
+            try {
+                $script = VisualScript::for($video);
+            } catch (VisualScriptException $exception) {
+                return $exception->getMessage();
             }
 
-            throw $exception;
-        } catch (GeminiBlocked $exception) {
-            if ($exception->usage !== null && $exception->usage->hasOutputTokens()) {
-                $this->recordAnswerWithoutImage($script->channel, $video, $step, $prompt, $exception, $exception->usage);
-            }
+            $prompt = $script->prompt($sceneKey);
 
-            throw $exception;
-        }
-
-        $this->store($video, $step, $script->channel, $prompt, $image);
-
-        return null;
+            return $prompt === null
+                ? $script->missingPromptReason($sceneKey)
+                : new ImageTarget($script->channel, $prompt, new SceneImageSlot($this->assets, $sceneKey));
+        });
     }
 
-    /**
-     * A retryable failure: the step waits for the job's next attempt (`pending`, counted in the budget).
-     */
     public function retrying(PipelineStep $step, GeminiException $exception, int $attempt, int $delaySeconds): void
     {
-        $this->update($step, [
-            'status' => PipelineStepStatus::Pending,
-            'error' => VisualErrorMessage::retrying($exception, $attempt, $delaySeconds),
-            'finished_at' => null,
-        ]);
+        $this->images->retrying($step, $exception, $attempt, $delaySeconds);
     }
 
-    /**
-     * Final failure of the step (the video stays as it is; «Tentar de novo» resets it). The redo intent survives.
-     */
     public function fail(PipelineStep $step, string $message): void
     {
-        SceneImageMarkers::clearUnreadable((string) $step->getKey());
+        $this->images->fail($step, $message);
+    }
 
-        $this->update($step, [
-            'status' => PipelineStepStatus::Failed,
-            'error' => $message,
-            'finished_at' => now(),
-        ]);
+    public function failureMessage(GeminiException $exception, int $attempts): string
+    {
+        return VisualErrorMessage::forGemini($exception, $attempts);
+    }
+
+    public function unexpectedMessage(?Throwable $exception): string
+    {
+        return $exception === null ? 'Erro inesperado ao gerar a imagem desta cena.' : VisualErrorMessage::unexpected($exception);
     }
 
     /**
@@ -215,261 +110,21 @@ final readonly class SceneImageGenerator
      */
     public function estimateFor(ImagePrompt $prompt): string
     {
-        return $this->cost->estimate($prompt);
+        return $this->images->estimateFor($prompt);
     }
 
     public static function missingPrice(string $sku): string
     {
-        return sprintf('Sem preço vigente %s/%s: cadastre-o em Preços e use «Tentar de novo».', self::PROVIDER, $sku);
+        return ImageGeneration::missingPrice($sku);
     }
 
-    /**
-     * The token prices of the model are not usable (not per tokens, or the amount is out of range).
-     */
     public static function priceNotPerToken(string $model): string
     {
-        return sprintf(
-            'Os preços vigentes %s/%s (-input, -output-text e -output-image) devem ser por tokens: cadastre-os com unidade «1M tokens».',
-            self::PROVIDER,
-            strtolower($model),
-        );
+        return ImageGeneration::priceNotPerToken($model);
     }
 
-    /**
-     * pt_BR reason for a price failure: the missing sku, or the token prices of the model.
-     */
     public static function priceProblem(ImagePrompt $prompt, MissingPriceException|InvalidArgumentException $exception): string
     {
-        return $exception instanceof MissingPriceException ? self::missingPrice($exception->sku) : self::priceNotPerToken($prompt->model);
-    }
-
-    /**
-     * Atomically moves the step to `running` (from `pending`, or from a stale `running`).
-     */
-    private function claim(PipelineStep $step): bool
-    {
-        $staleBefore = now()->subSeconds(self::staleRunningSeconds());
-
-        $changed = PipelineStep::query()
-            ->whereKey($step->getKey())
-            ->where(fn (Builder $query): Builder => $query
-                ->where('status', PipelineStepStatus::Pending->value)
-                ->orWhere(fn (Builder $running): Builder => $running
-                    ->where('status', PipelineStepStatus::Running->value)
-                    ->where(fn (Builder $old): Builder => $old->whereNull('started_at')->orWhere('started_at', '<', $staleBefore))))
-            ->update([
-                'status' => PipelineStepStatus::Running->value,
-                'error' => null,
-                'started_at' => now(),
-                'finished_at' => null,
-            ]);
-
-        return $changed === 1;
-    }
-
-    /**
-     * After a lost claim: seconds until the other job's `running` turns stale, or null when the step is in another
-     * state (done, failed, paused: nothing to do).
-     */
-    private function waitFor(PipelineStep $step): ?int
-    {
-        $step->refresh();
-        $startedAt = $step->getAttribute('started_at');
-
-        if ($step->status !== PipelineStepStatus::Running || ! $startedAt instanceof \DateTimeInterface) {
-            return null;
-        }
-
-        $staleAt = CarbonImmutable::instance($startedAt)->addSeconds(self::staleRunningSeconds());
-
-        return max(1, (int) ceil(now()->diffInSeconds($staleAt, false))) + 1;
-    }
-
-    /**
-     * @return bool whether the step was handled without calling the API (done, or failed because its cost could
-     *              not be recorded)
-     */
-    private function reuse(Video $video, PipelineStep $step, Channel $channel, ImagePrompt $prompt): bool
-    {
-        $sceneKey = (string) $step->scene_key;
-        $asset = $this->assets->findReusable($prompt->inputHash(), $video, $sceneKey);
-
-        if ($asset === null) {
-            return false;
-        }
-
-        if ($asset->video_id === $video->getKey()) {
-            return $this->completeOwnAsset($video, $step, $channel, $prompt, $asset);
-        }
-
-        $removed = DB::transaction(function () use ($video, $step, $sceneKey, $asset): array {
-            $removed = $this->assets->attachReused($video, $step, $sceneKey, $asset);
-            $this->update($step, [
-                'status' => PipelineStepStatus::Done,
-                'estimated_cost_usd' => '0',
-                'error' => null,
-                'finished_at' => now(),
-            ]);
-
-            return $removed;
-        });
-
-        $this->assets->deleteUnreferencedFiles($removed);
-
-        return true;
-    }
-
-    /**
-     * The video already has this scene's image (e.g. the cost could not be recorded after the call): the step is
-     * done, recording the cost first when this step generated that image and none of its own ledger rows
-     * (`meta.cost_ledger_ids`, or the older `meta.cost_ledger_id`) exists — other rows of the step (an unusable
-     * answer, an earlier generation) do not count (M3). The tokens come from the asset's `meta.usage` (the estimate
-     * of one image when it has none).
-     */
-    private function completeOwnAsset(Video $video, PipelineStep $step, Channel $channel, ImagePrompt $prompt, Asset $asset): bool
-    {
-        $meta = SceneImageAssets::meta($asset);
-        $generatedHere = $asset->pipeline_step_id === $step->getKey()
-            && ($meta['reused_from_asset_id'] ?? null) === null;
-        $ledgerIds = SceneImageAssets::ledgerIds($asset);
-        $recorded = $ledgerIds !== [] && CostLedger::query()->whereKey($ledgerIds)->exists();
-        $usage = GeminiUsage::fromArray($meta['usage'] ?? null) ?? GeminiUsage::estimate($prompt->size);
-        $model = is_string($meta['model'] ?? null) && $meta['model'] !== '' ? $meta['model'] : $prompt->model;
-
-        try {
-            DB::transaction(function () use ($video, $step, $channel, $asset, $generatedHere, $recorded, $usage, $model): void {
-                if ($generatedHere && ! $recorded) {
-                    $rows = $this->cost->record($model, $usage, $channel, $video, $step);
-                    $this->assets->linkLedger($asset, self::ids($rows));
-                }
-
-                $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
-            });
-        } catch (MissingPriceException|InvalidArgumentException $exception) {
-            // Still handled: never pay for the same image twice.
-            $this->fail($step, self::costNotRecorded($prompt, $exception));
-        }
-
-        return true;
-    }
-
-    private function estimate(PipelineStep $step, ImagePrompt $prompt): ?string
-    {
-        try {
-            return $this->estimateFor($prompt);
-        } catch (MissingPriceException|InvalidArgumentException $exception) {
-            $this->fail($step, self::priceProblem($prompt, $exception));
-        }
-
-        return null;
-    }
-
-    private function pause(PipelineStep $step, Video $video, string $reason): void
-    {
-        $this->update($step, ['status' => PipelineStepStatus::Paused, 'error' => $reason, 'finished_at' => null]);
-
-        $video->refresh();
-        if ($video->status === VideoStatus::Producing) {
-            $video->forceFill(['status' => VideoStatus::PausedBudget])->save();
-        }
-    }
-
-    /**
-     * File first; then ledger row + asset + step `done` in one transaction. A failure to record the cost keeps the
-     * file and asset (the call was paid) and fails the step. Either way the redo intent is consumed: a new image
-     * is stored.
-     *
-     * @throws RuntimeException when the file cannot be written
-     */
-    private function store(Video $video, PipelineStep $step, Channel $channel, ImagePrompt $prompt, GeneratedImage $image): void
-    {
-        $path = $this->assets->write($prompt, $image);
-        $checksum = hash('sha256', $image->bytes);
-        $sceneKey = $prompt->sceneId;
-        $inputHash = $prompt->inputHash();
-        $meta = [
-            'prompt' => $prompt->text,
-            'model' => $prompt->model,
-            'aspect_ratio' => $prompt->aspectRatio,
-            'image_size' => $prompt->size,
-            'width' => $image->width,
-            'height' => $image->height,
-            'mime_type' => $image->mimeType,
-            'source_type' => $prompt->sourceType,
-            'reused_from_asset_id' => null,
-            'cost_ledger_ids' => [],
-            'usage' => $image->usage->toArray(),
-        ];
-
-        try {
-            $removed = DB::transaction(function () use ($video, $step, $channel, $prompt, $image, $sceneKey, $inputHash, $path, $checksum, $meta): array {
-                $meta['cost_ledger_ids'] = self::ids($this->cost->record($prompt->model, $image->usage, $channel, $video, $step));
-                $removed = $this->assets->attach($video, $step, $sceneKey, $inputHash, $path, $checksum, $meta);
-                $this->update($step, ['status' => PipelineStepStatus::Done, 'error' => null, 'finished_at' => now()]);
-
-                return $removed;
-            });
-            SceneImageMarkers::clearUnreadable((string) $step->getKey());
-        } catch (MissingPriceException|InvalidArgumentException $exception) {
-            $removed = DB::transaction(function () use ($video, $step, $prompt, $sceneKey, $inputHash, $path, $checksum, $meta, $exception): array {
-                $removed = $this->assets->attach($video, $step, $sceneKey, $inputHash, $path, $checksum, $meta);
-                $this->fail($step, self::costNotRecorded($prompt, $exception));
-
-                return $removed;
-            });
-        }
-
-        SceneImageMarkers::clearRedo((string) $step->getKey());
-        $this->assets->deleteUnreferencedFiles($removed);
-    }
-
-    /**
-     * A 2xx answer without a usable image that was billed (an unusable answer, or a refusal reporting output
-     * tokens): its tokens are recorded for the step, without an asset, all rows in one transaction. A missing
-     * price only logs (the step is retried or failed by the job anyway); an estimated usage is logged too, since
-     * no asset carries the mark.
-     */
-    private function recordAnswerWithoutImage(Channel $channel, Video $video, PipelineStep $step, ImagePrompt $prompt, GeminiException $exception, GeminiUsage $usage): void
-    {
-        try {
-            DB::transaction(fn (): array => $this->cost->record($prompt->model, $usage, $channel, $video, $step));
-
-            if ($usage->estimated) {
-                Log::info('Cost of a Gemini answer without image recorded from an estimate (no usage in the response).', [
-                    'pipeline_step_id' => $step->getKey(),
-                    'usage' => $usage->toArray(),
-                ]);
-            }
-        } catch (MissingPriceException|InvalidArgumentException $failure) {
-            Log::error('Cost of an unusable Gemini answer not recorded.', [
-                'pipeline_step_id' => $step->getKey(),
-                'skus' => array_values($prompt->skus()),
-                'answer' => $exception->getMessage(),
-                'reason' => $failure->getMessage(),
-            ]);
-        }
-    }
-
-    /**
-     * @param  list<CostLedger>  $rows
-     * @return list<string>
-     */
-    private static function ids(array $rows): array
-    {
-        return array_map(static fn (CostLedger $row): string => (string) $row->getKey(), $rows);
-    }
-
-    /**
-     * @param  array<string, mixed>  $attributes
-     */
-    private function update(PipelineStep $step, array $attributes): void
-    {
-        $step->forceFill($attributes)->save();
-    }
-
-    private static function costNotRecorded(ImagePrompt $prompt, MissingPriceException|InvalidArgumentException $exception): string
-    {
-        return 'A imagem foi gerada e guardada, mas o custo não foi registrado. '.self::priceProblem($prompt, $exception)
-            .' Ao tentar de novo, o custo é registrado sem gerar a imagem outra vez.';
+        return ImageGeneration::priceProblem($prompt, $exception);
     }
 }

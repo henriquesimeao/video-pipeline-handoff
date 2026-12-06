@@ -13,7 +13,8 @@ use Symfony\Component\HttpFoundation\BinaryFileResponse;
 
 /**
  * Streams a media asset to the panel: scene audio and narration (`audio`, WAV) and the background track (`music`,
- * MP3) for the `<audio>` players, scene images (`visual`, JPEG/PNG) for the previews, and the final video (`render`
+ * MP3) for the `<audio>` players, scene images (`visual`, JPEG/PNG) for the previews, the thumbnail art and options
+ * (`thumbnail`, JPEG/PNG, decision 99), and the final video (`render`
  * with `meta.kind` `final`, MP4) for the `<video>` player and the download link (`?download=1` → attachment).
  * Registered as an authenticated panel route (`filament.admin.media.asset`, `/admin/media/assets/{asset}`), so only
  * the signed-in user reaches it.
@@ -77,7 +78,7 @@ final class AssetMediaController extends Controller
         return match ($asset->type) {
             AssetType::Audio => 'audio/wav',
             AssetType::Music => self::MUSIC_TYPES[$extension] ?? null,
-            AssetType::Visual => self::IMAGE_TYPES[$extension] ?? null,
+            AssetType::Visual, AssetType::Thumbnail => self::IMAGE_TYPES[$extension] ?? null,
             AssetType::Render => RenderAssets::isFinal($asset) && $extension === 'mp4' ? 'video/mp4' : null,
             default => null,
         };

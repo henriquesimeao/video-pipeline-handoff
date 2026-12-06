@@ -15,6 +15,7 @@ use App\Domain\Visuals\ScenePlan as ImagePlan;
  * channel budget and the ElevenLabs credits (speech + music, decision 80).
  *
  * `images` is null when the images cannot be planned (`imagesProblem` says why; «Produzir» is blocked then).
+ * `thumbnail` is the art of the thumbnail (decision 99): counted with the images (one image, reuse shown).
  * `music` is null when the script has no `music` («sem trilha», decision 83), or when a test video skips it because
  * the plan does not allow music (`musicSkipped` says why, e.g. «sem trilha (plano free)», decision 93). An estimate
  * is null when a part with something to pay has no usable price; the total is null then too.
@@ -30,16 +31,25 @@ final readonly class ProductionSummary
         public ?string $imagesProblem,
         public ?MusicPlan $music,
         public ?string $musicSkipped = null,
+        public ?ImagePlan $thumbnail = null,
     ) {}
 
+    /**
+     * Images of the video: the scene images plus the thumbnail art.
+     */
     public function imageCount(): int
+    {
+        return $this->sceneImageCount() + ($this->thumbnail === null ? 0 : 1);
+    }
+
+    public function sceneImageCount(): int
     {
         return count($this->images ?? []);
     }
 
     public function reusedImages(): int
     {
-        return count(array_filter($this->images ?? [], static fn (ImagePlan $plan): bool => $plan->reused));
+        return count(array_filter($this->allImages(), static fn (ImagePlan $plan): bool => $plan->reused));
     }
 
     /**
@@ -51,13 +61,14 @@ final readonly class ProductionSummary
     }
 
     /**
-     * Sum of the image estimates; null when an image to generate has no estimate (no usable price).
+     * Sum of the image estimates (scene images and the thumbnail art); null when an image to generate has no
+     * estimate (no usable price).
      */
     public function imagesEstimateUsd(): ?string
     {
         $amounts = [];
 
-        foreach ($this->images ?? [] as $plan) {
+        foreach ($this->allImages() as $plan) {
             if ($plan->estimatedCostUsd === null) {
                 return null;
             }
@@ -66,6 +77,14 @@ final readonly class ProductionSummary
         }
 
         return CostMath::add('0', ...$amounts);
+    }
+
+    /**
+     * @return list<ImagePlan>
+     */
+    private function allImages(): array
+    {
+        return [...($this->images ?? []), ...($this->thumbnail === null ? [] : [$this->thumbnail])];
     }
 
     /**

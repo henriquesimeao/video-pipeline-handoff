@@ -18,6 +18,7 @@ use App\Domain\Costs\UsdFormat;
 use App\Domain\Costs\VideoBudget;
 use App\Domain\Music\MusicProduction;
 use App\Domain\Render\RenderProduction;
+use App\Domain\Thumbnails\ThumbnailProduction;
 use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\ScenePlan as ImagePlan;
 use App\Domain\Visuals\VisualProduction;
@@ -46,12 +47,13 @@ use Throwable;
  * - «Produzir» ({@see start()}): checks every part first ({@see blockers()}: the voice and ElevenLabs checks of the
  *   audio, the images' plan and `GEMINI_API_KEY` when an image must be generated), then creates, in one transaction,
  *   the video, its `audio` steps (one per scene) and `captions` step, the `seo` step, the `music` step (when the
- *   script has `music`) and the `visual` steps (one per image scene). Jobs dispatched inside the transaction are
+ *   script has `music`), the `visual` steps (one per image scene) and the `thumbnail` step (one art × three layouts,
+ *   decision 99; long videos only, decision 101). Jobs dispatched inside the transaction are
  *   pushed only after it commits (`after_commit` on the Redis queue connections), and the audio is dispatched after
  *   the commit: an exception inside the transaction leaves nothing half-created and no job runs for an uncommitted
  *   step. When the queue refuses a push after the commit, the video exists: the steps that did not reach the queue
  *   are marked `failed` with {@see QUEUE_UNAVAILABLE} and {@see ProductionDispatchFailed} is thrown (T14d M1);
- * - the pauses of every paid step type (`audio`, `visual`, `music`; {@see PauseReason}) and what resumes them:
+ * - the pauses of every paid step type (`audio`, `visual`, `music`, `thumbnail`; {@see PauseReason}) and what resumes them:
  *   «Aprovar novo teto» ({@see approveBudget()}) and «Liberar créditos extras» ({@see approveQuota()}) resume only
  *   the steps paused for their own reason; «Retomar» ({@see resumeWithoutApproval()}) resumes every paused step when
  *   both gates pass now, and first queues again the steps no job will pick up ({@see requeueStuck()}), so a stuck
@@ -74,7 +76,7 @@ final readonly class VideoProduction
     public const string QUEUE_UNAVAILABLE = 'Fila indisponível ao iniciar a produção; use Tentar de novo.';
 
     /** Step types that can be paused by a gate, in the order they are listed and resumed. */
-    private const array PAUSABLE_STEPS = [PipelineStepName::Audio, PipelineStepName::Visual, PipelineStepName::Music];
+    private const array PAUSABLE_STEPS = [PipelineStepName::Audio, PipelineStepName::Visual, PipelineStepName::Music, PipelineStepName::Thumbnail];
 
     public function __construct(
         private AudioProduction $audio,
@@ -86,6 +88,7 @@ final readonly class VideoProduction
         private ElevenLabsInFlight $inFlight,
         private AudioStepMarkers $markers,
         private RenderProduction $render,
+        private ThumbnailProduction $thumbnails,
     ) {}
 
     public static function budgetApprovalLockKey(string $videoId): string
@@ -125,16 +128,23 @@ final readonly class VideoProduction
     public function blockers(ScriptRevision $revision, ?Video $draft = null, bool $testMode = false): array
     {
         $reasons = $this->audio->blockers($revision, $testMode);
+        $draft ??= $this->draft($revision, $testMode);
 
         try {
-            $images = $this->visuals->plan($draft ?? $this->draft($revision, $testMode));
+            $images = $this->visuals->plan($draft);
         } catch (VisualScriptException $exception) {
             return [...$reasons, $exception->getMessage()];
         }
 
-        $toGenerate = array_filter($images, static fn (ImagePlan $plan): bool => ! $plan->reused);
+        $scenes = array_filter($images, static fn (ImagePlan $plan): bool => ! $plan->reused);
+        $thumbnail = ThumbnailProduction::appliesTo($draft) ? $this->thumbnails->plan($draft) : null;
+        $thumbnailToGenerate = $thumbnail !== null && ! $thumbnail->reused;
 
-        return $toGenerate === [] ? $reasons : [...$reasons, ...$this->visuals->blockers()];
+        if ($scenes === [] && ! $thumbnailToGenerate) {
+            return $reasons;
+        }
+
+        return [...$reasons, ...$this->visuals->blockers(thumbnailOnly: $scenes === [])];
     }
 
     /**
@@ -187,6 +197,7 @@ final readonly class VideoProduction
             imagesProblem: $problem,
             music: $musicSkipped === null ? $this->music->plan($draft) : null,
             musicSkipped: $musicSkipped,
+            thumbnail: ThumbnailProduction::appliesTo($draft) ? $this->thumbnails->plan($draft) : null,
         );
     }
 
@@ -244,6 +255,10 @@ final readonly class VideoProduction
                     $this->music->start($video);
                 }
                 $this->visuals->start($video);
+                // One art × three layouts (decision 99); does not wait for the audio. Long videos only (decision 101).
+                if (ThumbnailProduction::appliesTo($video)) {
+                    $this->thumbnails->start($video);
+                }
 
                 return $video;
             });
@@ -321,6 +336,7 @@ final readonly class VideoProduction
                 PipelineStepName::Audio => $this->markers->release($id),
                 PipelineStepName::Visual => SceneImageMarkers::clearQueued($id),
                 PipelineStepName::Music => $this->music->releaseQueued($step),
+                PipelineStepName::Thumbnail => $this->thumbnails->releaseQueued($step),
                 default => null,
             };
         } catch (Throwable $exception) {
@@ -339,15 +355,17 @@ final readonly class VideoProduction
             PipelineStepName::Audio => $this->markers->isQueued($id),
             PipelineStepName::Visual => SceneImageMarkers::isQueued($id),
             PipelineStepName::Music => $this->music->isQueued($step),
+            PipelineStepName::Thumbnail => $this->thumbnails->isQueued($step),
             default => true,
         };
     }
 
     /**
-     * The video's paid steps (`audio`, `visual`, `music`) that no job will pick up: `pending` with no queued marker
-     * or unique lock (a dispatch lost), or `failed` with {@see QUEUE_UNAVAILABLE} (the queue refused them at
-     * «Produzir»), followed by its `render` steps in the same situation ({@see RenderProduction::stuckSteps()}).
-     * «Retomar» queues them again ({@see requeueStuck()}).
+     * The video's paid steps (`audio`, `visual`, `music`, `thumbnail`) that no job will pick up: `pending` with no
+     * queued marker or unique lock (a dispatch lost), or `failed` with {@see QUEUE_UNAVAILABLE} (the queue refused them
+     * at «Produzir»); a `thumbnail` step whose art is done but whose options were never composed
+     * ({@see ThumbnailProduction::stuckSteps()}); then its `render` steps in the same situation
+     * ({@see RenderProduction::stuckSteps()}). «Retomar» queues them again ({@see requeueStuck()}).
      *
      * @return list<PipelineStep>
      */
@@ -365,7 +383,13 @@ final readonly class VideoProduction
             ->values()
             ->all();
 
-        return [...$paid, ...$this->render->stuckSteps($video)];
+        $ids = array_map(static fn (PipelineStep $step): string => (string) $step->getKey(), $paid);
+        $thumbnail = array_values(array_filter(
+            $this->thumbnails->stuckSteps($video),
+            static fn (PipelineStep $step): bool => ! in_array((string) $step->getKey(), $ids, true),
+        ));
+
+        return [...$paid, ...$thumbnail, ...$this->render->stuckSteps($video)];
     }
 
     public function hasStuckSteps(Video $video): bool
@@ -401,6 +425,7 @@ final readonly class VideoProduction
         return $this->audio->dispatch($video)
             + $this->visuals->dispatch($video)
             + ($this->music->dispatch($video) ? 1 : 0)
+            + ($this->thumbnails->dispatch($video) ? 1 : 0)
             + $this->render->requeueStuck($video);
     }
 
@@ -461,7 +486,8 @@ final readonly class VideoProduction
     {
         $queued = $this->audio->resume($video, $reason)
             + ($reason === PauseReason::Quota ? 0 : $this->visuals->resume($video))
-            + ($this->music->resume($video, $reason) ? 1 : 0);
+            + ($this->music->resume($video, $reason) ? 1 : 0)
+            + ($this->thumbnails->resume($video, $reason) ? 1 : 0);
 
         $video->refresh();
         if ($video->status === VideoStatus::Producing && $this->isPaused($video)) {

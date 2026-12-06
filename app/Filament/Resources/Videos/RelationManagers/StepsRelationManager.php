@@ -11,6 +11,10 @@ use App\Domain\Costs\UsdFormat;
 use App\Domain\Music\MusicProduction;
 use App\Domain\Render\RenderActivity;
 use App\Domain\Render\RenderInProgress;
+use App\Domain\Thumbnails\ThumbnailAssets;
+use App\Domain\Thumbnails\ThumbnailBusy;
+use App\Domain\Thumbnails\ThumbnailProduction;
+use App\Domain\Visuals\SceneImageAssets;
 use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\VisualProduction;
 use App\Enums\AssetType;
@@ -57,14 +61,16 @@ final class StepsRelationManager extends RelationManager
         PipelineStepName::Music,
         PipelineStepName::Captions,
         PipelineStepName::Seo,
+        PipelineStepName::Thumbnail,
         PipelineStepName::Render,
     ];
 
-    /** Asset type shown for each step type. */
+    /** Asset type shown for each step type (the thumbnail step shows its art). */
     private const array MEDIA = [
         'audio' => AssetType::Audio,
         'visual' => AssetType::Visual,
         'music' => AssetType::Music,
+        'thumbnail' => AssetType::Thumbnail,
     ];
 
     public function isReadOnly(): bool
@@ -125,16 +131,44 @@ final class StepsRelationManager extends RelationManager
                     ->label('Mídia')
                     ->state(function (PipelineStep $record): ?HtmlString {
                         $media = self::mediaOf($record);
-                        $html = $record->step === PipelineStepName::Visual ? VideoFigures::image($media) : VideoFigures::player($media);
+                        $html = in_array($record->step, [PipelineStepName::Visual, PipelineStepName::Thumbnail], true) ? VideoFigures::image($media) : VideoFigures::player($media);
 
                         return $html === null ? null : new HtmlString($html);
                     })
                     ->placeholder('—'),
             ])
-            ->recordActions(array_map(
-                fn (Action $action): Action => $this->whileRendering($action),
-                [...$this->audioActions(), ...$this->imageActions(), ...$this->musicActions()],
-            ));
+            ->recordActions([
+                ...array_map(
+                    fn (Action $action): Action => $this->whileRendering($action),
+                    [...$this->audioActions(), ...$this->imageActions(), ...$this->musicActions()],
+                ),
+                $this->thumbnailRetryAction(),
+            ]);
+    }
+
+    /**
+     * «Tentar de novo» on a failed `thumbnail` step (decision 99): the video's art is reused when it is still there (a
+     * failed composition composes again without a new call); the render does not block it.
+     */
+    private function thumbnailRetryAction(): Action
+    {
+        return Action::make('retryThumbnail')
+            ->label('Tentar de novo')
+            ->icon(Heroicon::OutlinedPlay)
+            ->color('warning')
+            ->visible(fn (PipelineStep $record): bool => $record->step === PipelineStepName::Thumbnail && $record->status === PipelineStepStatus::Failed)
+            ->requiresConfirmation()
+            ->modalHeading('Tentar de novo a thumbnail')
+            ->modalDescription(fn (PipelineStep $record): string => 'Reaproveita a arte quando ela existe (sem custo) e recompõe as 3 opções. Se a arte precisar ser gerada: '
+                .self::estimateSentence(app(ThumbnailProduction::class)->redoEstimate($record)))
+            ->modalSubmitActionLabel('Tentar de novo')
+            ->action(function (PipelineStep $record): void {
+                self::run(
+                    fn (): bool => self::queued(fn () => app(ThumbnailProduction::class)->retry($record)),
+                    'Thumbnail na fila',
+                    'Thumbnail não enfileirada',
+                );
+            });
     }
 
     /**
@@ -294,7 +328,7 @@ final class StepsRelationManager extends RelationManager
     {
         try {
             $queued = $action();
-        } catch (RenderInProgress $exception) {
+        } catch (RenderInProgress|ThumbnailBusy $exception) {
             Notification::make()->warning()->title($refused)->body(e($exception->getMessage()))->send();
 
             return;
@@ -371,11 +405,16 @@ final class StepsRelationManager extends RelationManager
     }
 
     /**
-     * The step's media asset (audio, image or track), when it has one.
+     * The step's media asset (audio, image, track or the thumbnail art), when it has one.
      */
     private static function mediaOf(PipelineStep $step): ?Asset
     {
         $type = self::MEDIA[$step->step->value] ?? null;
+
+        if ($type === AssetType::Thumbnail) {
+            return $step->assets->first(fn (Asset $asset): bool => $asset->type === $type
+                && (SceneImageAssets::meta($asset)['kind'] ?? null) === ThumbnailAssets::KIND_ART);
+        }
 
         return $type === null ? null : $step->assets->firstWhere('type', $type);
     }

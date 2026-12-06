@@ -19,12 +19,15 @@ abstract class RendererException extends RuntimeException
 
     /**
      * @param  list<string>  $logTail  output tail of a failed HyperFrames run (snapshots), when the service sent it
+     * @param  int|null  $retryAfterSeconds  the `Retry-After` header of the answer (e.g. a 503 when every snapshot slot
+     *                                       is taken), in seconds
      */
     final public function __construct(
         string $message,
         public readonly ?int $status = null,
         public readonly ?string $errorCode = null,
         public readonly array $logTail = [],
+        public readonly ?int $retryAfterSeconds = null,
     ) {
         parent::__construct($message, $status ?? 0);
     }
@@ -62,7 +65,10 @@ abstract class RendererException extends RuntimeException
             $message .= ': '.mb_strimwidth(trim($detail), 0, self::MAX_MESSAGE_LENGTH, '…');
         }
 
-        return new $class($message, $status, $code, $tail);
+        $retryAfter = trim($response->header('Retry-After'));
+        $retryAfter = preg_match('/^\d{1,6}$/', $retryAfter) === 1 ? (int) $retryAfter : null;
+
+        return new $class($message, $status, $code, $tail, $retryAfter);
     }
 
     /**

@@ -11,6 +11,7 @@ use App\Domain\Music\MusicGenerator;
 use App\Domain\Music\MusicProduction;
 use App\Domain\Production\ElevenLabsInFlight;
 use App\Domain\Production\VideoProduction;
+use App\Domain\Thumbnails\ThumbnailProduction;
 use App\Domain\Visuals\SceneImageMarkers;
 use App\Domain\Visuals\ScenePlan as ImagePlan;
 use App\Domain\Visuals\VisualProduction;
@@ -20,16 +21,19 @@ use App\Enums\PipelineStepStatus;
 use App\Enums\VideoKind;
 use App\Enums\VideoStatus;
 use App\Events\VideoAudioCompleted;
+use App\Filament\Resources\Scripts\Actions\ProduceAction;
 use App\Jobs\Audio\GenerateSceneAudio;
 use App\Jobs\Captions\BuildCaptions;
 use App\Jobs\Music\GenerateMusic;
 use App\Jobs\Seo\BuildSeo;
 use App\Jobs\Visuals\GenerateSceneImage;
+use App\Jobs\Visuals\GenerateThumbnailArt;
 use App\Models\Asset;
 use App\Models\BudgetApproval;
 use App\Models\CostLedger;
 use App\Models\PipelineStep;
 use App\Models\ProviderQuotaApproval;
+use App\Models\Script;
 use App\Models\ScriptRevision;
 use App\Models\User;
 use App\Models\Video;
@@ -106,7 +110,7 @@ function t14bJobsEnded(Video $video): void
         SceneImageMarkers::clearQueued((string) $step->getKey());
         (new UniqueLock(app(Repository::class)))->release(new GenerateMusic((string) $step->getKey()));
 
-        if (in_array($step->step, [PipelineStepName::Visual, PipelineStepName::Music], true) && $step->status === PipelineStepStatus::Pending) {
+        if (in_array($step->step, [PipelineStepName::Visual, PipelineStepName::Music, PipelineStepName::Thumbnail], true) && $step->status === PipelineStepStatus::Pending) {
             $step->forceFill(['status' => PipelineStepStatus::Done, 'finished_at' => now()])->save();
         }
     }
@@ -182,10 +186,48 @@ describe('«Produzir» starts every part', function (): void {
         Bus::assertNothingBatched();
     });
 
-    it('does not need GEMINI_API_KEY when no scene needs an image', function (): void {
+    it('needs GEMINI_API_KEY for the thumbnail art even when no scene needs an image, unless the art is reused', function (): void {
         config()->set('services.gemini.key', '');
+        $revision = t14bRevision(images: false);
 
-        expect(t14b()->blockers(t14bRevision(images: false)))->toBe([]);
+        expect(t14b()->blockers($revision))->toBe(['GEMINI_API_KEY não está configurada no .env (arte da thumbnail).']);
+
+        // An art of the same channel and prompt is on disk (decision 99: reused like a scene image).
+        $video = Video::factory()->producing()->create(['script_revision_id' => $revision->getKey()]);
+        $hash = app(ThumbnailProduction::class)->plan($video)->inputHash;
+        Storage::disk('local')->put('thumbnails/x/art/a.jpg', VisualFakes::jpeg(32, 18));
+        Asset::query()->create([
+            'video_id' => $video->getKey(), 'type' => AssetType::Thumbnail, 'scene_key' => null, 'disk' => 'local',
+            'path' => 'thumbnails/x/art/a.jpg', 'meta' => ['kind' => 'art'], 'checksum' => 'x', 'input_hash' => $hash,
+        ]);
+
+        expect(t14b()->blockers($revision))->toBe([]);
+    });
+
+    it('creates no thumbnail step, estimate or Gemini blocker for a Short (decision 101), which uploads without one', function (): void {
+        Bus::fake();
+        config()->set('services.gemini.key', '');
+        $revision = t14bRevision(images: false);
+        Script::query()->whereKey($revision->script_id)->firstOrFail()->forceFill(['format' => 'short'])->save();
+
+        $summary = t14b()->plan($revision);
+
+        expect(t14b()->blockers($revision))->toBe([])
+            ->and($summary->thumbnail)->toBeNull()
+            ->and($summary->imageCount())->toBe(0)
+            ->and((string) ProduceAction::summary($summary))->toContain('sem thumbnail (Shorts, decisão 101)');
+
+        $video = t14b()->start($revision);
+
+        expect($video->kind)->toBe(VideoKind::Short)
+            ->and(PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Thumbnail)->exists())->toBeFalse()
+            ->and($video->canUpload())->toBeTrue()
+            ->and(fn () => app(ThumbnailProduction::class)->start($video))->toThrow(InvalidArgumentException::class, 'decision 101');
+        Bus::assertNotDispatched(GenerateThumbnailArt::class);
+
+        // A long video still needs a chosen thumbnail.
+        $long = Video::factory()->producing()->create(['script_revision_id' => t14bRevision()->getKey()]);
+        expect($long->canUpload())->toBeFalse();
     });
 
     it('is blocked, with the reason, when the video\'s Short is not in the revision', function (): void {
@@ -224,9 +266,13 @@ describe('«Produzir» starts every part', function (): void {
 
         $summary = t14b()->plan($revision);
         $images = app(VisualProduction::class)->plan(t14b()->draft($revision));
-        $imagesTotal = CostMath::add('0', ...array_map(fn (ImagePlan $plan): string => (string) $plan->estimatedCostUsd, $images));
+        // The thumbnail art counts as one more image (decision 99).
+        $thumbnail = app(ThumbnailProduction::class)->plan(t14b()->draft($revision));
+        $imagesTotal = CostMath::add('0', ...array_map(fn (ImagePlan $plan): string => (string) $plan->estimatedCostUsd, [...$images, $thumbnail]));
 
-        expect($summary->imageCount())->toBe(3)
+        expect($summary->imageCount())->toBe(4)
+            ->and($summary->sceneImageCount())->toBe(3)
+            ->and($summary->thumbnail?->reused)->toBeFalse()
             ->and($summary->imagesEstimateUsd())->toBe($imagesTotal)
             ->and($summary->music?->credits)->toBe(MusicFakes::CREDITS)
             ->and($summary->musicEstimateUsd())->toBe(MusicFakes::COST)

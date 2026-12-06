@@ -9,6 +9,7 @@ use App\Domain\Costs\UsdFormat;
 use App\Domain\Production\ProductionDispatchFailed;
 use App\Domain\Production\ProductionSummary;
 use App\Domain\Production\VideoProduction;
+use App\Enums\VideoKind;
 use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\VideoResource;
 use App\Models\ScriptRevision;
@@ -85,8 +86,8 @@ final class ProduceAction
                 ? 'MODO TESTE: o plano da ElevenLabs não gera 44,1 kHz, então a narração sai em 24 kHz (pcm_24000), abaixo da '
                     .'qualidade de produção. A trilha só é gerada se o plano permitir música. Os custos são registrados normalmente. '
                     .'O vídeo fica marcado «Teste» e nunca poderá ser enviado ao YouTube (sem upload).'
-                : 'Gera o áudio de cada cena e a trilha na ElevenLabs e as imagens das cenas no Gemini (com custo); '
-                    .'depois as legendas e o SEO.')
+                : 'Gera o áudio de cada cena e a trilha na ElevenLabs e as imagens das cenas e a arte da thumbnail no Gemini (com custo); '
+                    .'depois as legendas, o SEO e as 3 opções de thumbnail.')
             ->modalWidth('2xl')
             ->modalContent(function () use ($revision, $testMode): ?HtmlString {
                 $selected = $revision();
@@ -156,6 +157,8 @@ final class ProduceAction
                 'Imagens' => $summary->imageCount() === 0
                     ? 'nenhuma cena com imagem gerada'
                     : sprintf('%d (%d reaproveitada(s), sem custo)', $summary->imageCount(), $summary->reusedImages()),
+                'Imagens das cenas' => (string) $summary->sceneImageCount(),
+                'Arte da thumbnail (3 layouts, decisão 99)' => self::thumbnail($summary),
                 'Custo estimado das imagens' => self::usdOr($summary->imagesEstimateUsd(), 'sem preço vigente para as imagens: cadastre-o em Preços'),
             ]);
 
@@ -229,6 +232,18 @@ final class ProduceAction
     private static function usdOr(?string $amount, string $fallback): string
     {
         return $amount === null ? $fallback : UsdFormat::usd($amount, 4);
+    }
+
+    private static function thumbnail(ProductionSummary $summary): string
+    {
+        $plan = $summary->thumbnail;
+
+        return match (true) {
+            $plan === null && $summary->audio->kind === VideoKind::Short => 'sem thumbnail (Shorts, decisão 101)',
+            $plan === null => '—',
+            $plan->reused => '1, reaproveitada de outro vídeo do canal (sem custo)',
+            default => '1, '.self::usdOr($plan->estimatedCostUsd, 'sem preço vigente'),
+        };
     }
 
     private static function credits(ProductionSummary $summary): string
