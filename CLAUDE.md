@@ -50,7 +50,7 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
 - **Personagem opcional.** Canais sem personagem pulam a etapa e usam só narração + visuais.
   Dois tipos (decisão 100): **sprites** em camadas (poses + 6 a 9 bocas) animados com Rhubarb Lip Sync, ou
   **referências** (folha de personagem + cenário aprovados, retratos, bíblia em markdown; padrão em `docs/personagem/`).
-  Nas cenas do personagem **a boca acompanha a narração** (lip-sync, decisão 108): clipe base + áudio da cena → modelo de lip-sync.
+  Nas cenas do personagem **a boca acompanha a narração** (lip-sync, decisões 108–109): local primeiro — Rhubarb + bocas sobre o personagem ou MuseTalk nativo no Mac (spike); API paga só como plano B.
 - **Renderizador selecionável.** Padrão vem do canal; `renderer` no roteiro sobrepõe por vídeo.
   Implementar como interface (`Renderer`) com dois adaptadores. Templates ficam num formato
   neutro (chave + `params_schema`) e cada adaptador os traduz (HTML para HyperFrames,
@@ -83,7 +83,7 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
 1. Import e validação do roteiro + cadastro de canais, vozes e personagens (Filament).
 2. Áudio por cena (ElevenLabs com timestamps) + legendas.
 3. Visuais com templates + montagem, com teste lado a lado HyperFrames × Remotion.
-4. Personagem: por referências em níveis — banco de clipes → imagem Gemini com as referências → clipe Omni (decisão 104), com lip-sync sobre o clipe base (decisão 108, spike antes); sprites + Rhubarb depois, se algum canal usar.
+4. Personagem: por referências em níveis — banco de clipes → imagem Gemini com as referências → clipe Omni (decisão 104), com lip-sync local (decisões 108–109, spike antes); sprites + Rhubarb depois, se algum canal usar.
 5. Shorts, revisão final e upload.
 
 ## Fluxo de trabalho (Claude → Kiro)
