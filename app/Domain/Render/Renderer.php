@@ -12,7 +12,8 @@ namespace App\Domain\Render;
  *
  * Submitting is idempotent by id: the same id returns the current status of that job and starts nothing.
  *
- * Implementations: {@see HyperFramesRenderer}. Remotion comes with the side-by-side test (T16).
+ * Implementations: {@see HyperFramesRenderer} and {@see RemotionRenderer} (T16), resolved per engine by
+ * {@see RendererFactory}.
  */
 interface Renderer
 {

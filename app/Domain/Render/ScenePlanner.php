@@ -12,6 +12,7 @@ use App\Domain\Visuals\SceneImageAssets;
 use App\Domain\Visuals\ScenePromptBuilder;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepName;
+use App\Enums\Renderer as RendererName;
 use App\Enums\VideoKind;
 use App\Models\Asset;
 use App\Models\Channel;
@@ -55,6 +56,14 @@ use Throwable;
  * settings (`pipeline.render.scene_quality`, `scene_video_bitrate`) and the HyperFrames version the renderer runs
  * (`/health`, cached; T14f L4). Without that version nothing can be planned ({@see ScenePlanException::rendererUnavailable()}).
  * The channel id keeps render reuse inside a channel, as for images and music (decision 84).
+ *
+ * Engines (decision 102): the variables, media and frames are the same for HyperFrames and Remotion; only the hash
+ * differs. For HyperFrames it is exactly the T14f hash (its render settings carry the `hyperframes` version, so the
+ * scenes rendered before T16 keep their hash). For Remotion it also has `engine: remotion`, its settings are the
+ * bitrate and the `remotion` version, and the version stands for the template-folder hash (the compositions are
+ * bundled in the renderer image). A template key Remotion does not implement ({@see RemotionRenderer::TEMPLATES})
+ * cannot be planned for it. The engine is the video's (`videos.renderer`) unless the caller asks for the other one
+ * (the comparison).
  *
  * Only the long video (landscape, 1920×1080) is planned; Shorts come in Phase 5.
  */
@@ -108,14 +117,15 @@ final readonly class ScenePlanner
     /**
      * Every scene, in script order.
      *
-     * @param  string|null  $hyperframesVersion  version to hash with; null = the renderer's current one
+     * @param  string|null  $engineVersion  version of the engine to hash with; null = the renderer's current one
+     * @param  RendererName|null  $engine  null = the video's renderer
      * @return list<PlannedScene>
      *
      * @throws ScenePlanException
      */
-    public function plan(Video $video, ?string $hyperframesVersion = null): array
+    public function plan(Video $video, ?string $engineVersion = null, ?RendererName $engine = null): array
     {
-        $context = $this->context($video, $hyperframesVersion);
+        $context = $this->context($video, $engineVersion, $engine);
         $images = $this->latestPerScene($video, AssetType::Visual, ['id', 'scene_key', 'disk', 'path', 'checksum', 'created_at']);
         $find = static fn (string $sceneId): ?Asset => $images[$sceneId] ?? null;
 
@@ -132,9 +142,9 @@ final readonly class ScenePlanner
      *
      * @throws ScenePlanException
      */
-    public function planScene(Video $video, string $sceneId, ?string $hyperframesVersion = null): ?PlannedScene
+    public function planScene(Video $video, string $sceneId, ?string $engineVersion = null, ?RendererName $engine = null): ?PlannedScene
     {
-        $context = $this->context($video, $hyperframesVersion);
+        $context = $this->context($video, $engineVersion, $engine);
 
         foreach ($context->scenes as $index => $scene) {
             if ($scene->sceneId === $sceneId) {
@@ -152,10 +162,10 @@ final readonly class ScenePlanner
      *
      * @throws ScenePlanException
      */
-    public function hashes(Video $video, ?string $hyperframesVersion = null): array
+    public function hashes(Video $video, ?string $engineVersion = null, ?RendererName $engine = null): array
     {
         $hashes = [];
-        foreach ($this->plan($video, $hyperframesVersion) as $scene) {
+        foreach ($this->plan($video, $engineVersion, $engine) as $scene) {
             $hashes[$scene->sceneId] = $scene->inputHash;
         }
 
@@ -237,15 +247,16 @@ final readonly class ScenePlanner
      *
      * @throws ScenePlanException
      */
-    private function context(Video $video, ?string $hyperframesVersion): ScenePlanContext
+    private function context(Video $video, ?string $engineVersion, ?RendererName $engine): ScenePlanContext
     {
         if ($video->short_key !== null || $video->kind === VideoKind::Short) {
             throw ScenePlanException::shortsNotYet();
         }
 
-        $version = $hyperframesVersion ?? $this->health->hyperframesVersion();
+        $engine ??= $video->renderer;
+        $version = $engineVersion ?? $this->health->engineVersion($engine);
         if ($version === null || $version === '') {
-            throw ScenePlanException::rendererUnavailable();
+            throw ScenePlanException::rendererUnavailable($engine);
         }
 
         $script = AudioScript::forVideo($video);
@@ -283,13 +294,31 @@ final readonly class ScenePlanner
             raw: self::rawScenes(is_array($payload) ? $payload : []),
             brand: $this->brand($script->channel),
             fps: $fps,
-            renderSettings: [
+            renderSettings: self::renderSettings($engine, $version),
+            templates: $this->templates,
+            engine: $engine,
+            engineVersion: $version,
+        );
+    }
+
+    /**
+     * Settings of the engine that enter the scene hash, with its version. HyperFrames keeps the T14f shape.
+     *
+     * @return array<string, string>
+     */
+    private static function renderSettings(RendererName $engine, string $version): array
+    {
+        return match ($engine) {
+            RendererName::HyperFrames => [
                 'quality' => HyperFramesRenderer::sceneQuality(),
                 'video_bitrate' => HyperFramesRenderer::sceneVideoBitrate() ?? '',
                 'hyperframes' => $version,
             ],
-            templates: $this->templates,
-        );
+            RendererName::Remotion => [
+                'video_bitrate' => RemotionRenderer::sceneVideoBitrate() ?? '',
+                'remotion' => $version,
+            ],
+        };
     }
 
     /**
@@ -324,6 +353,24 @@ final readonly class ScenePlanner
         $media = [...$media, ...$context->brand['media']];
         ksort($media, SORT_STRING);
 
+        $hashed = [
+            'channel_id' => (string) $context->channel->getKey(),
+            'scene_id' => $scene->sceneId,
+            'template' => $template,
+            'template_hash' => $context->folderHash($template),
+            'orientation' => HyperFramesTemplates::ORIENTATION,
+            'variables' => (object) $variables,
+            'media' => (object) array_map(static fn (array $file): string => $file['checksum'], $media),
+            'frames' => $timing->frames,
+            'fps' => $context->fps,
+            'render' => $context->renderSettings,
+        ];
+
+        // HyperFrames keeps the T14f hash (its version is in `render.hyperframes`); other engines say which they are.
+        if ($context->engine !== RendererName::HyperFrames) {
+            $hashed['engine'] = $context->engine->value;
+        }
+
         return new PlannedScene(
             sceneId: $scene->sceneId,
             timing: $timing,
@@ -331,18 +378,8 @@ final readonly class ScenePlanner
             variables: $variables,
             media: $media,
             fps: $context->fps,
-            inputHash: ScriptChecksum::forPayload([
-                'channel_id' => (string) $context->channel->getKey(),
-                'scene_id' => $scene->sceneId,
-                'template' => $template,
-                'template_hash' => $context->folderHash($template),
-                'orientation' => HyperFramesTemplates::ORIENTATION,
-                'variables' => (object) $variables,
-                'media' => (object) array_map(static fn (array $file): string => $file['checksum'], $media),
-                'frames' => $timing->frames,
-                'fps' => $context->fps,
-                'render' => $context->renderSettings,
-            ]),
+            inputHash: ScriptChecksum::forPayload($hashed),
+            engine: $context->engine,
         );
     }
 
@@ -362,20 +399,20 @@ final readonly class ScenePlanner
         $params = is_array($visual['params'] ?? null) ? $visual['params'] : [];
 
         if (in_array($type, ScenePromptBuilder::IMAGE_TYPES, true)) {
-            $this->assertTemplate(self::IMAGE_TEMPLATE);
+            $this->assertTemplate($context, self::IMAGE_TEMPLATE);
             [$target, $file] = $this->sceneImage($context->video, $sceneId, $image($sceneId), false);
 
             return [self::IMAGE_TEMPLATE, ['image' => $target, 'motion' => self::motion($sceneId)], [$target => $file]];
         }
 
         if ($type === 'character') {
-            $this->assertTemplate(self::CHARACTER_TEMPLATE);
+            $this->assertTemplate($context, self::CHARACTER_TEMPLATE);
 
             return [self::CHARACTER_TEMPLATE, ['channel_name' => (string) $context->channel->name], []];
         }
 
         $key = $type === 'template' && is_string($visual['template'] ?? null) ? $visual['template'] : (is_string($type) ? $type : '');
-        $this->assertTemplate($key);
+        $this->assertTemplate($context, $key);
 
         if ($key === ScenePromptBuilder::DIAGRAM_TEMPLATE) {
             [$target, $file] = $this->sceneImage($context->video, $sceneId, $image($sceneId), true);
@@ -399,12 +436,18 @@ final readonly class ScenePlanner
     }
 
     /**
+     * The template must exist for the engine: a HyperFrames folder, or one of the Remotion compositions.
+     *
      * @throws ScenePlanException
      */
-    private function assertTemplate(string $key): void
+    private function assertTemplate(ScenePlanContext $context, string $key): void
     {
-        if (! $this->templates->has($key)) {
-            throw ScenePlanException::unknownTemplate($key);
+        $exists = $context->engine === RendererName::Remotion
+            ? in_array($key, RemotionRenderer::TEMPLATES, true)
+            : $this->templates->has($key);
+
+        if (! $exists) {
+            throw ScenePlanException::unknownTemplate($key, $context->engine);
         }
     }
 

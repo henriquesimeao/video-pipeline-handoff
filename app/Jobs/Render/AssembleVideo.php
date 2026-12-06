@@ -19,7 +19,7 @@ use Illuminate\Support\Str;
 use Throwable;
 
 /**
- * Final assembly of a video (its `render` step without scene), on queue `render`. The work is done by
+ * Final assembly of a video (its `render` or `render_compare` step without scene), on queue `render`. The work is done by
  * {@see VideoAssemblyRunner}: each run submits the assembly or reads its status once, then the job releases itself
  * for the next poll. Same deadline and uniqueness as {@see RenderScene}. `outputName` (a ULID chosen at dispatch) names
  * the final file `renders/<video_id>/final/<ulid>.mp4`.
@@ -88,7 +88,7 @@ final class AssembleVideo implements ShouldBeUnique, ShouldQueue
         }
 
         RenderSteps::fail($step, $exception === null
-            ? VideoAssemblyRunner::WHAT.': o job terminou sem resposta do renderer.'
-            : RenderErrorMessage::unexpected(VideoAssemblyRunner::WHAT, $exception));
+            ? VideoAssemblyRunner::what($step).': o job terminou sem resposta do renderer.'
+            : RenderErrorMessage::unexpected(VideoAssemblyRunner::what($step), $exception));
     }
 }

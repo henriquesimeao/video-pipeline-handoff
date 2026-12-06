@@ -19,6 +19,8 @@ enum PipelineStepName: string
     case Seo = 'seo';
     case Music = 'music';
     case Render = 'render';
+    /** Render of the same video with the other engine, for the side-by-side comparison (decision 102). */
+    case RenderCompare = 'render_compare';
     case Shorts = 'shorts';
     case Review = 'review';
     case Upload = 'upload';
@@ -39,6 +41,7 @@ enum PipelineStepName: string
             self::Seo => 'SEO',
             self::Music => 'Trilha musical',
             self::Render => 'Renderização',
+            self::RenderCompare => 'Renderização (comparação)',
             self::Shorts => 'Shorts',
             self::Review => 'Revisão',
             self::Upload => 'Upload',

@@ -108,7 +108,7 @@ describe('«Renderizar»', function (): void {
             ->assertActionDisabled('render');
     });
 
-    it('is disabled, with the reason, while steps are missing or for a Remotion video', function (): void {
+    it('is disabled, with the reason, while steps are missing or when the renderer has no Remotion for a Remotion video', function (): void {
         $video = RenderFakes::readyVideo();
         PipelineStep::query()->where('video_id', $video->getKey())->where('step', PipelineStepName::Captions)->update(['status' => PipelineStepStatus::Pending->value]);
 
@@ -120,9 +120,15 @@ describe('«Renderizar»', function (): void {
         $remotion->forceFill(['renderer' => Renderer::Remotion])->save();
 
         Livewire::test(ViewVideo::class, ['record' => $remotion->getKey()])
+            ->assertActionEnabled('render');
+
+        RenderFakes::fakeService(remotion: null);
+        Cache::forget(RenderProduction::HEALTH_CACHE_KEY);
+
+        Livewire::test(ViewVideo::class, ['record' => $remotion->getKey()])
             ->assertActionDisabled('render');
         expect(app(RenderProduction::class)->blockers($remotion))
-            ->toBe(['Remotion chega na T16: por enquanto só o HyperFrames renderiza. Troque o renderizador do canal ou o «renderer» do roteiro.']);
+            ->toBe(['O renderer não tem o Remotion (imagem anterior à T16a?): reconstrua e suba o serviço com «docker compose up -d --build renderer».']);
     });
 
     it('is disabled when the renderer is down or the token is missing', function (): void {

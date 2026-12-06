@@ -4,13 +4,14 @@ declare(strict_types=1);
 
 namespace App\Domain\Render;
 
+use App\Enums\Renderer as RendererName;
 use RuntimeException;
 
 /**
  * The video's scenes cannot be planned for the render (pt_BR message, shown in the panel and on the step): a scene
  * without audio or image, a template without a HyperFrames implementation, a template with a bad `data-duration`…
  *
- * `retryable` is true only when the cause may go away by itself (the renderer did not tell its HyperFrames version):
+ * `retryable` is true only when the cause may go away by itself (the renderer did not tell the version of the engine):
  * a job waits and tries again instead of failing the step.
  */
 final class ScenePlanException extends RuntimeException
@@ -38,9 +39,9 @@ final class ScenePlanException extends RuntimeException
         ));
     }
 
-    public static function unknownTemplate(string $key): self
+    public static function unknownTemplate(string $key, RendererName $engine = RendererName::HyperFrames): self
     {
-        return new self(sprintf('Template sem implementação no HyperFrames: %s', $key));
+        return new self(sprintf('Template sem implementação no %s: %s', $engine->label(), $key));
     }
 
     public static function noScenes(): self
@@ -63,9 +64,11 @@ final class ScenePlanException extends RuntimeException
         return new self('Logo do canal: '.$reason.' Corrija «logo» no estilo do canal (Cadastros → Canais).');
     }
 
-    public static function rendererUnavailable(): self
+    public static function rendererUnavailable(RendererName $engine = RendererName::HyperFrames): self
     {
-        $exception = new self('O renderer não informou a versão do HyperFrames (serviço fora do ar?): suba o serviço com «docker compose up -d renderer».');
+        $exception = new self($engine === RendererName::HyperFrames
+            ? 'O renderer não informou a versão do HyperFrames (serviço fora do ar?): suba o serviço com «docker compose up -d renderer».'
+            : sprintf('O renderer não informou a versão do %s (serviço fora do ar, ou imagem sem esse motor?): reconstrua e suba o serviço com «docker compose up -d --build renderer».', $engine->label()));
         $exception->retryable = true;
 
         return $exception;

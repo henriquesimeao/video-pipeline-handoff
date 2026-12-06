@@ -66,11 +66,11 @@ final class RendererClient
 
     /**
      * `POST /renders`. Returns the job's status: new (`queued`/`running`, `created` true) or, for a known id, its
-     * current one (`created` false).
+     * current one (`created` false). A {@see RemotionRenderRequest} renders with the Remotion engine (T16a).
      *
      * @throws RendererException
      */
-    public function submit(RenderRequest $request): RenderStatus
+    public function submit(RenderRequest|RemotionRenderRequest $request): RenderStatus
     {
         $response = $this->send(static fn (PendingRequest $http): Response => $http->post('/renders', $request->toArray()));
 

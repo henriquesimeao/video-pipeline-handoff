@@ -6,6 +6,7 @@ namespace App\Domain\Render;
 
 use App\Enums\PipelineStepName;
 use App\Enums\PipelineStepStatus;
+use App\Enums\Renderer as RendererName;
 use App\Models\PipelineStep;
 use App\Models\Video;
 use Carbon\CarbonImmutable;
@@ -14,8 +15,10 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 /**
- * The `render` steps of a video (decision 92): one per scene (`scene_key` = scene id) and one without scene for the
- * assembly. Steps are never deleted and recreated (assets point to them): «Renderizar de novo» resets them.
+ * The render steps of a video (decisions 92, 102): one per scene (`scene_key` = scene id) and one without scene for the
+ * assembly, as `render` (the official render, with the video's engine) or `render_compare` (the comparison, with the
+ * other engine, {@see engineFor()}). Steps are never deleted and recreated (assets point to them): «Renderizar de
+ * novo» resets them.
  *
  * While a step's job polls the render service, the submitted job (id, output, frames, `submitted_at`…) is kept in the
  * cache ({@see stateKey()}) and its last progress too ({@see progressKey()}); a lost entry only makes the next poll
@@ -30,6 +33,9 @@ use Illuminate\Support\Facades\DB;
  */
 final class RenderSteps
 {
+    /** Step names of a render: the official one and the comparison with the other engine (decision 102). */
+    public const array NAMES = [PipelineStepName::Render, PipelineStepName::RenderCompare];
+
     public const int DEFAULT_POLL_SECONDS = 10;
 
     public const int DEFAULT_MAX_WAIT_SECONDS = 7_200;
@@ -158,15 +164,16 @@ final class RenderSteps
     }
 
     /**
-     * The video's scene render steps (any order).
+     * The video's scene render steps (any order) of the official render (`render`) or of the comparison
+     * (`render_compare`).
      *
      * @return list<PipelineStep>
      */
-    public static function sceneSteps(Video $video): array
+    public static function sceneSteps(Video $video, PipelineStepName $name = PipelineStepName::Render): array
     {
         return PipelineStep::query()
             ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Render)
+            ->where('step', $name)
             ->whereNotNull('scene_key')
             ->orderBy('created_at')
             ->orderBy('id')
@@ -175,17 +182,45 @@ final class RenderSteps
     }
 
     /**
-     * The video's assembly step (`render` without scene), if it was created.
+     * The video's assembly step (`render` or `render_compare` without scene), if it was created.
      */
-    public static function assemblyStep(Video $video): ?PipelineStep
+    public static function assemblyStep(Video $video, PipelineStepName $name = PipelineStepName::Render): ?PipelineStep
     {
         return PipelineStep::query()
             ->where('video_id', $video->getKey())
-            ->where('step', PipelineStepName::Render)
+            ->where('step', $name)
             ->whereNull('scene_key')
             ->orderBy('created_at')
             ->orderBy('id')
             ->first();
+    }
+
+    /**
+     * Whether the step is a render step: the official render or the comparison (decision 102).
+     */
+    public static function isRenderStep(PipelineStep $step): bool
+    {
+        return in_array($step->step, self::NAMES, true);
+    }
+
+    /**
+     * Engine a render step renders with: the video's renderer for `render`, the other one for `render_compare`.
+     */
+    public static function engineFor(PipelineStep $step, Video $video): RendererName
+    {
+        return $step->step === PipelineStepName::RenderCompare ? $video->renderer->other() : $video->renderer;
+    }
+
+    /**
+     * Seconds between two times (never negative); null when one is missing.
+     */
+    public static function secondsBetween(?DateTimeInterface $from, ?DateTimeInterface $to): ?float
+    {
+        if ($from === null || $to === null) {
+            return null;
+        }
+
+        return round(max(0.0, ((float) $to->format('U.u')) - ((float) $from->format('U.u'))), 3);
     }
 
     /**
@@ -290,11 +325,12 @@ final class RenderSteps
     }
 
     /**
-     * Assembly id of a video: one per attempt of its assembly step.
+     * Assembly id of a video: one per attempt of its assembly step (`final-…` for the official render, `compare-…` for
+     * the comparison: the service ids are idempotent, the two must never meet).
      */
-    public static function assemblyId(Video $video, int $attempts): string
+    public static function assemblyId(Video $video, int $attempts, PipelineStepName $name = PipelineStepName::Render): string
     {
-        return 'final-'.$video->getKey().'-'.max(1, $attempts);
+        return ($name === PipelineStepName::RenderCompare ? 'compare-' : 'final-').$video->getKey().'-'.max(1, $attempts);
     }
 
     private static function id(PipelineStep|string $step): string

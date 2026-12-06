@@ -50,7 +50,11 @@ final class RenderFakes
 
     private static ?string $hyperframes = self::HYPERFRAMES;
 
+    private static ?string $remotion = self::REMOTION;
+
     public const string HYPERFRAMES = '0.10.15';
+
+    public const string REMOTION = '4.0.400';
 
     /**
      * Copies the fixture templates into a temporary folder and points `services.renderer.templates_path` to it, so a
@@ -190,8 +194,9 @@ final class RenderFakes
      * @param  (Closure(Request): mixed)|null  $renders
      * @param  (Closure(Request): mixed)|null  $assemblies
      * @param  string|null  $hyperframes  version answered by `/health` (null: none)
+     * @param  string|null  $remotion  Remotion version answered by `/health` (null: an image without it)
      */
-    public static function fakeService(?Closure $renders = null, ?Closure $assemblies = null, bool $healthy = true, ?string $hyperframes = self::HYPERFRAMES): void
+    public static function fakeService(?Closure $renders = null, ?Closure $assemblies = null, bool $healthy = true, ?string $hyperframes = self::HYPERFRAMES, ?string $remotion = self::REMOTION): void
     {
         self::$renders = $renders ?? static fn (Request $request): mixed => $request->method() === 'POST'
             ? Http::response(self::status((string) $request['id'], 'queued'), 202)
@@ -201,6 +206,7 @@ final class RenderFakes
             : Http::response(self::status(basename($request->url()), 'running'));
         self::$healthy = $healthy;
         self::$hyperframes = $hyperframes;
+        self::$remotion = $remotion;
 
         $factory = Http::getFacadeRoot();
         if (self::$faked?->get() === $factory) {
@@ -211,7 +217,7 @@ final class RenderFakes
 
         Http::fake([
             self::URL.'/health' => static fn (): mixed => Http::response(
-                ['ok' => self::$healthy && self::$hyperframes !== null, 'hyperframes' => self::$hyperframes, 'ffmpeg' => self::$healthy ? '8.0.1' : null, 'chromium' => '140'],
+                ['ok' => self::$healthy && self::$hyperframes !== null, 'hyperframes' => self::$hyperframes, 'ffmpeg' => self::$healthy ? '8.0.1' : null, 'chromium' => '140', 'remotion' => self::$remotion],
                 self::$healthy && self::$hyperframes !== null ? 200 : 503,
             ),
             self::URL.'/renders*' => static fn (Request $request): mixed => (self::$renders)($request),

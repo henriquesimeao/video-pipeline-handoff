@@ -25,6 +25,8 @@ use App\Filament\Resources\Videos\Support\RenderFigures;
 use App\Filament\Resources\Videos\Support\VideoFigures;
 use App\Filament\Resources\Videos\Tables\VideosTable;
 use App\Filament\Support\TrashedLabel;
+use App\Http\Controllers\AssetMediaController;
+use App\Models\Asset;
 use App\Models\Video;
 use Filament\Infolists\Components\TextEntry;
 use Filament\Schemas\Components\Section;
@@ -33,7 +35,8 @@ use Illuminate\Support\HtmlString;
 
 /**
  * Header of the video page: the video, its budget (decision 59), the ElevenLabs credits (decision 60), the SEO
- * (decisions 69, 81), the thumbnail options (decision 99, {@see ThumbnailSection}) and the full narration player. The
+ * (decisions 69, 81), the thumbnail options (decision 99, {@see ThumbnailSection}), the full narration player, the
+ * render and, when there is one, the side-by-side comparison of the two renderers (decision 102). The
  * steps (audio, images, music, captions, SEO, thumbnail) are in {@see StepsRelationManager}.
  */
 final class VideoInfolist
@@ -141,7 +144,7 @@ final class VideoInfolist
                             }),
                     ]),
                 Section::make('Render')
-                    ->description('Cenas renderizadas no HyperFrames e o vídeo final montado (narração, trilha, −14 LUFS; decisões 68, 75 e 92). Use «Renderizar» no topo da página. O render não tem custo.')
+                    ->description('Cenas renderizadas com o renderizador do vídeo (HyperFrames ou Remotion) e o vídeo final montado (narração, trilha, −14 LUFS; decisões 68, 75 e 92). Use «Renderizar» no topo da página. O render não tem custo.')
                     ->columnSpanFull()
                     ->schema([
                         TextEntry::make('render_final')
@@ -166,7 +169,38 @@ final class VideoInfolist
                                     )),
                             ]),
                     ]),
+                Section::make('Comparação de renderizadores')
+                    ->description('O mesmo vídeo renderizado com o outro motor, com a mesma narração, trilha e montagem (decisão 102). O vídeo oficial, o status e o upload não mudam; «Tornar oficial» no topo da página troca os dois.')
+                    ->columnSpanFull()
+                    ->visible(fn (Video $record): bool => self::comparisonPair($record) !== null)
+                    ->schema([
+                        TextEntry::make('render_comparison')
+                            ->hiddenLabel()
+                            ->state(function (Video $record): HtmlString|string {
+                                $pair = self::comparisonPair($record);
+
+                                return $pair === null ? '' : RenderFigures::comparison($pair[0], $pair[1]);
+                            }),
+                    ]),
             ]);
+    }
+
+    /**
+     * The official final and the comparison final, when both exist and can be played.
+     *
+     * @return array{0: Asset, 1: Asset}|null
+     */
+    public static function comparisonPair(Video $video): ?array
+    {
+        $assets = app(RenderAssets::class);
+        $official = $assets->final($video);
+        $comparison = $assets->comparison($video);
+
+        if ($official === null || $comparison === null || ! AssetMediaController::serves($official) || ! AssetMediaController::serves($comparison)) {
+            return null;
+        }
+
+        return [$official, $comparison];
     }
 
     public static function budget(Video $video): BudgetCheck

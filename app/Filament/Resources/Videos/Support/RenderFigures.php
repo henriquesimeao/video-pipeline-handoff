@@ -11,6 +11,7 @@ use App\Domain\Render\RenderProduction;
 use App\Domain\Render\RenderSteps;
 use App\Enums\AssetType;
 use App\Enums\PipelineStepStatus;
+use App\Enums\Renderer;
 use App\Http\Controllers\AssetMediaController;
 use App\Models\Asset;
 use App\Models\PipelineStep;
@@ -25,6 +26,22 @@ use Illuminate\Support\HtmlString;
 final class RenderFigures
 {
     public const string STALE = 'Vídeo final desatualizado: renderize de novo (o áudio, uma imagem ou outra entrada mudou depois do render).';
+
+    /** Sample instants of the comparison, in % of the duration. */
+    public const array SAMPLE_PERCENTS = [10, 35, 60, 85];
+
+    /**
+     * Alpine component of the comparison players: «Quadros de amostra» seek both (paused), and while `synced`, play,
+     * pause and seek of one drive the other (a seek is mirrored only when they differ by more than 0.1 s, so the two
+     * never bounce).
+     */
+    private const string SYNC_COMPONENT = '{ synced: false,'
+        .' players() { return [this.$refs.official, this.$refs.comparison]; },'
+        .' other(video) { return video === this.$refs.official ? this.$refs.comparison : this.$refs.official; },'
+        .' seek(seconds) { for (const video of this.players()) { video.pause(); video.currentTime = seconds; } },'
+        .' onPlay(event) { if (! this.synced) return; const other = this.other(event.target); if (other.paused) { other.currentTime = event.target.currentTime; other.play(); } },'
+        .' onPause(event) { if (! this.synced) return; const other = this.other(event.target); if (! other.paused) other.pause(); },'
+        .' onSeeked(event) { if (! this.synced) return; const other = this.other(event.target); if (Math.abs(other.currentTime - event.target.currentTime) > 0.1) other.currentTime = event.target.currentTime; } }';
 
     public static function summary(RenderPlan $plan): HtmlString
     {
@@ -84,6 +101,7 @@ final class RenderFigures
         $html .= sprintf('<video controls preload="metadata" style="width: 100%%; max-width: 48rem; border-radius: 0.5rem" src="%s"></video>', $url);
 
         $rows = [
+            'Renderizador' => self::engineLabel($meta),
             'Duração' => VideoFigures::duration(is_int($meta['duration_ms'] ?? null) ? $meta['duration_ms'] : null) ?? '—',
             'Narração' => is_int($meta['narration_ms'] ?? null) ? sprintf(
                 '%s + %s de silêncio no fim%s',
@@ -166,7 +184,11 @@ final class RenderFigures
             ->where('video_id', $video->getKey())
             ->where('type', AssetType::Render)
             ->whereNotNull('scene_key')
+            ->orderByDesc('created_at')
+            ->orderByDesc('id')
             ->get()
+            ->filter(fn (Asset $asset): bool => RenderAssets::engine($asset) === $video->renderer)
+            ->unique('scene_key')
             ->keyBy('scene_key');
 
         $html = '<table style="width: 100%; font-size: 0.875rem"><thead><tr>'
@@ -188,6 +210,153 @@ final class RenderFigures
         }
 
         return new HtmlString($html.'</tbody></table>');
+    }
+
+    /**
+     * «Comparação de renderizadores» (decision 102): the official final (left) and the comparison final side by side,
+     * a table of their figures (engine, render time of the scenes and of the assembly, total, size, bitrate, duration,
+     * loudness, warnings) and «Quadros de amostra»: buttons that seek both players to 10 %, 35 %, 60 % and 85 % of the
+     * duration, and «Sincronizar», which makes play, pause and seek of one player drive the other. The players are
+     * driven by a small Alpine component on the page (no server-side frame extraction).
+     */
+    public static function comparison(Asset $official, Asset $comparison): HtmlString
+    {
+        $officialMeta = RenderAssets::meta($official);
+        $comparisonMeta = RenderAssets::meta($comparison);
+
+        $player = static fn (Asset $asset, string $ref, string $caption): string => sprintf(
+            '<figure style="margin: 0"><figcaption style="font-weight: 600; margin-bottom: 0.25rem">%s</figcaption>'
+            .'<video x-ref="%s" controls preload="metadata" style="width: 100%%; border-radius: 0.5rem" src="%s"'
+            .' x-on:play="onPlay($event)" x-on:pause="onPause($event)" x-on:seeked="onSeeked($event)"></video></figure>',
+            e($caption),
+            $ref,
+            e(AssetMediaController::url($asset)),
+        );
+
+        $html = sprintf('<div x-data="%s">', e(self::SYNC_COMPONENT));
+        $html .= '<div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem">';
+        $html .= $player($official, 'official', 'Oficial — '.self::engineLabel($officialMeta));
+        $html .= $player($comparison, 'comparison', 'Comparação — '.self::engineLabel($comparisonMeta));
+        $html .= '</div>';
+
+        $html .= '<div style="display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin-top: 0.75rem">'
+            .'<span style="font-weight: 600">Quadros de amostra:</span>';
+        foreach (self::sampleInstants($officialMeta, $comparisonMeta) as $percent => $seconds) {
+            $html .= sprintf(
+                '<button type="button" x-on:click="seek(%s)" style="padding: 0.125rem 0.5rem; border: 1px solid rgb(209 213 219); border-radius: 0.375rem">%s</button>',
+                e(number_format($seconds, 3, '.', '')),
+                e(sprintf('%d %% (%s)', $percent, VideoFigures::duration((int) round($seconds * 1000)))),
+            );
+        }
+        $html .= '<button type="button" x-on:click="synced = ! synced" x-text="synced ? \'Sincronizado (clique para soltar)\' : \'Sincronizar\'"'
+            .' style="padding: 0.125rem 0.5rem; border: 1px solid rgb(209 213 219); border-radius: 0.375rem; font-weight: 600">Sincronizar</button>';
+        $html .= '</div>';
+
+        $rows = self::comparisonRows($officialMeta, $comparisonMeta);
+        $html .= '<table style="width: 100%; font-size: 0.875rem; margin-top: 0.75rem"><thead><tr>'
+            .'<th style="text-align: left"></th><th style="text-align: left">Oficial</th><th style="text-align: left">Comparação</th></tr></thead><tbody>';
+        foreach ($rows as $label => [$left, $right]) {
+            $html .= sprintf('<tr><td style="font-weight: 600">%s</td><td>%s</td><td>%s</td></tr>', e($label), e($left), e($right));
+        }
+        $html .= '</tbody></table>';
+
+        return new HtmlString($html.'</div>');
+    }
+
+    /**
+     * Seconds of the sample instants (10 %, 35 %, 60 %, 85 % of the duration), by percent.
+     *
+     * @param  array<string, mixed>  $official
+     * @param  array<string, mixed>  $comparison
+     * @return array<int, float>
+     */
+    public static function sampleInstants(array $official, array $comparison): array
+    {
+        $durationMs = is_int($official['duration_ms'] ?? null) ? $official['duration_ms'] : (is_int($comparison['duration_ms'] ?? null) ? $comparison['duration_ms'] : 0);
+        $instants = [];
+
+        foreach (self::SAMPLE_PERCENTS as $percent) {
+            $instants[$percent] = round($durationMs * $percent / 100_000, 3);
+        }
+
+        return $instants;
+    }
+
+    /**
+     * @param  array<string, mixed>  $official
+     * @param  array<string, mixed>  $comparison
+     * @return array<string, array{0: string, 1: string}>
+     */
+    private static function comparisonRows(array $official, array $comparison): array
+    {
+        $figure = static function (array $meta): array {
+            $loudness = is_array($meta['loudness'] ?? null) ? $meta['loudness'] : [];
+            $render = self::seconds($meta['render_seconds'] ?? null);
+            $assembly = self::seconds($meta['assembly_seconds'] ?? null);
+            $warnings = self::warnings($meta);
+
+            return [
+                'Renderizador' => self::engineLabel($meta),
+                'Tempo das cenas' => $render === null ? '—' : self::elapsed((int) round($render)),
+                'Tempo da montagem' => $assembly === null ? '—' : self::elapsed((int) round($assembly)),
+                'Tempo total' => $render === null || $assembly === null ? '—' : self::elapsed((int) round($render + $assembly)),
+                'Tamanho' => is_int($meta['size_bytes'] ?? null) ? self::bytes($meta['size_bytes']) : '—',
+                'Taxa média' => self::bitrate($meta),
+                'Duração' => VideoFigures::duration(is_int($meta['duration_ms'] ?? null) ? $meta['duration_ms'] : null) ?? '—',
+                'Loudness' => sprintf(
+                    'I %s LUFS · TP %s dBTP · LRA %s LU',
+                    self::number($loudness['integrated'] ?? null),
+                    self::number($loudness['true_peak'] ?? null),
+                    self::number($loudness['lra'] ?? null),
+                ),
+                'Avisos' => $warnings === [] ? 'nenhum' : implode(' · ', $warnings),
+            ];
+        };
+
+        $left = $figure($official);
+        $right = $figure($comparison);
+        $rows = [];
+
+        foreach ($left as $label => $value) {
+            $rows[$label] = [$value, $right[$label]];
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Engine of a render's meta, with its version when known (e.g. «HyperFrames 0.10.15»).
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    public static function engineLabel(array $meta): string
+    {
+        $engine = Renderer::tryFrom(is_string($meta['engine'] ?? null) ? $meta['engine'] : '') ?? Renderer::HyperFrames;
+        $version = $meta['engine_version'] ?? ($engine === Renderer::HyperFrames ? ($meta['hyperframes'] ?? null) : null);
+
+        return $engine->label().(is_string($version) && $version !== '' ? ' '.$version : '');
+    }
+
+    /**
+     * Average bitrate of a final (size × 8 ÷ duration), in Mbit/s.
+     *
+     * @param  array<string, mixed>  $meta
+     */
+    private static function bitrate(array $meta): string
+    {
+        $size = $meta['size_bytes'] ?? null;
+        $duration = $meta['duration_ms'] ?? null;
+
+        if (! is_int($size) || ! is_int($duration) || $duration <= 0) {
+            return '—';
+        }
+
+        return number_format($size * 8 / ($duration / 1000) / 1_000_000, 1, ',', '.').' Mbit/s';
+    }
+
+    private static function seconds(mixed $value): ?float
+    {
+        return is_int($value) || is_float($value) ? (float) $value : null;
     }
 
     private static function status(PipelineStep $step): string

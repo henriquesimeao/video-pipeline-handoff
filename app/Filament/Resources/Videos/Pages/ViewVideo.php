@@ -52,10 +52,15 @@ final class ViewVideo extends ViewRecord
     /** @var list<string>|null blockers of «Renderizar» for this request */
     private ?array $renderBlockers = null;
 
+    /** @var list<string>|null blockers of «Renderizar também com…» for this request */
+    private ?array $comparisonBlockers = null;
+
     protected function getHeaderActions(): array
     {
         return [
             $this->renderAction(),
+            $this->compareAction(),
+            $this->makeOfficialAction(),
             $this->resumeAction(),
             $this->approveBudgetAction(),
             $this->approveCreditsAction(),
@@ -65,7 +70,8 @@ final class ViewVideo extends ViewRecord
 
     /**
      * «Renderizar» / «Renderizar de novo» (T14c, decision 91): enabled when every audio, image, music and captions
-     * step is done, the renderer answers and the video is a HyperFrames long video ({@see RenderProduction::blockers()}).
+     * step is done, the renderer answers with the video's engine (HyperFrames or Remotion) and the video is a long
+     * video ({@see RenderProduction::blockers()}).
      * The confirmation shows the scenes to render and to reuse, the estimated time and the disk space. Only the
      * scenes whose inputs changed are rendered again, then the assembly.
      */
@@ -80,8 +86,11 @@ final class ViewVideo extends ViewRecord
             ->requiresConfirmation()
             ->modalIcon(Heroicon::OutlinedFilm)
             ->modalHeading('Renderizar o vídeo')
-            ->modalDescription('Renderiza no HyperFrames as cenas que mudaram (as outras são reaproveitadas) e monta o vídeo final '
-                .'com a narração e a trilha (−14 LUFS). O vídeo vai para «Em revisão» quando a montagem terminar.')
+            ->modalDescription(fn (): string => sprintf(
+                'Renderiza no %s as cenas que mudaram (as outras são reaproveitadas) e monta o vídeo final '
+                .'com a narração e a trilha (−14 LUFS). O vídeo vai para «Em revisão» quando a montagem terminar.',
+                $this->video()->renderer->label(),
+            ))
             ->modalWidth('2xl')
             ->modalContent(function (): HtmlString {
                 try {
@@ -123,6 +132,125 @@ final class ViewVideo extends ViewRecord
     private function renderBlockers(): array
     {
         return $this->renderBlockers ??= app(RenderProduction::class)->blockers($this->video());
+    }
+
+    /**
+     * «Renderizar também com {outro motor}» (decision 102): the same rules as «Renderizar» for the other engine, plus
+     * an up-to-date official final ({@see RenderProduction::comparisonBlockers()}). The confirmation shows the scenes
+     * to render and to reuse with that engine and the estimated time. The comparison never changes the video status,
+     * the official final or the upload.
+     */
+    private function compareAction(): Action
+    {
+        return Action::make('renderCompare')
+            ->label(fn (): string => 'Renderizar também com '.RenderProduction::comparisonEngine($this->video())->label())
+            ->icon(Heroicon::OutlinedSquare2Stack)
+            ->color('gray')
+            ->disabled(fn (): bool => $this->comparisonBlockers() !== [])
+            ->tooltip(fn (): ?string => $this->comparisonBlockers() === [] ? null : implode(' ', $this->comparisonBlockers()))
+            ->requiresConfirmation()
+            ->modalIcon(Heroicon::OutlinedSquare2Stack)
+            ->modalHeading(fn (): string => 'Renderizar também com '.RenderProduction::comparisonEngine($this->video())->label())
+            ->modalDescription(fn (): string => sprintf(
+                'Renderiza as cenas com o %s (as já renderizadas com ele são reaproveitadas) e monta um vídeo de comparação com a mesma '
+                .'narração, trilha e montagem. O vídeo oficial (%s), o status e o upload não mudam.',
+                RenderProduction::comparisonEngine($this->video())->label(),
+                $this->video()->renderer->label(),
+            ))
+            ->modalWidth('2xl')
+            ->modalContent(function (): HtmlString {
+                $video = $this->video();
+
+                try {
+                    return RenderFigures::summary(app(RenderProduction::class)->plan($video, RenderProduction::comparisonEngine($video)));
+                } catch (ScenePlanException $exception) {
+                    return new HtmlString(sprintf('<p style="color: rgb(185 28 28)">%s</p>', e($exception->getMessage())));
+                }
+            })
+            ->modalSubmitActionLabel('Renderizar a comparação')
+            ->action(function (): void {
+                try {
+                    $queued = app(RenderProduction::class)->startComparison($this->video());
+                } catch (RenderBlocked $blocked) {
+                    Notification::make()->danger()->title('Comparação não iniciada')->body(e($blocked->getMessage()))->send();
+
+                    return;
+                } catch (RenderDispatchFailed $failed) {
+                    Notification::make()->danger()->title('A fila não aceitou o render')->body(e($failed->getMessage()))->persistent()->send();
+
+                    return;
+                } catch (Throwable $exception) {
+                    Log::error('«Renderizar também com» falhou com um erro inesperado.', ['video_id' => $this->getRecord()->getKey(), 'exception' => $exception]);
+                    Notification::make()->danger()->title('Comparação não iniciada')->body('Erro inesperado (registrado no log). Tente de novo em instantes.')->send();
+
+                    return;
+                } finally {
+                    $this->comparisonBlockers = null;
+                    $this->renderBlockers = null;
+                }
+
+                Notification::make()->success()->title('Comparação na fila')
+                    ->body(sprintf('%d cena(s) na fila de render; a montagem da comparação começa quando todas terminarem.', $queued))
+                    ->send();
+            });
+    }
+
+    /**
+     * «Tornar oficial» (decision 102): shown when there is a comparison final. The comparison's engine becomes the
+     * video's renderer and the two finals swap ({@see RenderProduction::makeOfficial()}).
+     */
+    private function makeOfficialAction(): Action
+    {
+        return Action::make('makeOfficial')
+            ->label('Tornar oficial')
+            ->icon(Heroicon::OutlinedArrowsRightLeft)
+            ->color('gray')
+            ->visible(fn (): bool => app(RenderAssets::class)->comparison($this->video()) !== null)
+            ->disabled(fn (): bool => app(RenderProduction::class)->officialBlockers($this->video()) !== [])
+            ->tooltip(function (): ?string {
+                $blockers = app(RenderProduction::class)->officialBlockers($this->video());
+
+                return $blockers === [] ? null : implode(' ', $blockers);
+            })
+            ->requiresConfirmation()
+            ->modalHeading('Tornar a comparação oficial')
+            ->modalDescription(function (): string {
+                $comparison = app(RenderAssets::class)->comparison($this->video());
+                $engine = $comparison === null ? RenderProduction::comparisonEngine($this->video()) : RenderAssets::engine($comparison);
+
+                return sprintf(
+                    'O vídeo de comparação (%s) passa a ser o vídeo final e o %s passa a ser o renderizador deste vídeo. O final atual (%s) '
+                    .'fica como comparação. O status do vídeo não muda.',
+                    $engine->label(),
+                    $engine->label(),
+                    $this->video()->renderer->label(),
+                );
+            })
+            ->modalSubmitActionLabel('Tornar oficial')
+            ->action(function (): void {
+                try {
+                    $engine = app(RenderProduction::class)->makeOfficial($this->video());
+                } catch (RenderBlocked $blocked) {
+                    Notification::make()->danger()->title('Nada foi trocado')->body(e($blocked->getMessage()))->send();
+
+                    return;
+                } finally {
+                    $this->renderBlockers = null;
+                    $this->comparisonBlockers = null;
+                }
+
+                Notification::make()->success()->title('Renderizador oficial: '.$engine->label())
+                    ->body('O vídeo de comparação agora é o vídeo final.')
+                    ->send();
+            });
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function comparisonBlockers(): array
+    {
+        return $this->comparisonBlockers ??= app(RenderProduction::class)->comparisonBlockers($this->video());
     }
 
     /**
