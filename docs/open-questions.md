@@ -145,12 +145,12 @@ Quando decidido, o item vai para `docs/decisions.md` (e `docs/data-model.md`, se
 - [x] `PriceUsage` consulta o `cost_ledger` (T07).
 - [x] Voz real cadastrada (VozTeste) e `ELEVENLABS_API_KEY` no `.env`.
 - [ ] Assinar o plano Pro da ElevenLabs antes do primeiro vídeo de produção (hoje free: sem 44,1 kHz e sem uso comercial; decisão 66).
-- [ ] Colocar `GEMINI_API_KEY` no `.env` (chave do Google AI Studio) antes de rodar `pipeline:image-spike` e a produção de imagens (decisão 85: Gemini confirmado; Anthropic não gera imagem).
+- [x] Colocar `GEMINI_API_KEY` no `.env` (feito em 05/12/2026; primeiras imagens geradas) (chave do Google AI Studio) antes de rodar `pipeline:image-spike` e a produção de imagens (decisão 85: Gemini confirmado; Anthropic não gera imagem).
 - [x] Modelo da ElevenLabs → teste comparativo com a voz real (decisão 50); formato WAV/PCM 44,1 kHz (decisão 53).
 - [x] `previous_text`/`next_text` → sim, e `previous_request_ids` quando suportado (decisão 51).
 - [x] Campo `delivery` → audio tags quando suportado (decisão 52).
 - [x] Legendas → SRT/VTT + tempos por palavra; queimar no longo é opção do canal (decisão 54).
-- [ ] Remover a opção «Queimar legendas no vídeo longo» do formulário do canal e `burnCaptionsLong` de `ChannelAudioStyle` (decisão 82) — depois que a T09b for integrada.
+- [x] Remover a opção «Queimar legendas no vídeo longo» (feito na T14b) do formulário do canal e `burnCaptionsLong` de `ChannelAudioStyle` (decisão 82) — depois que a T09b for integrada.
 - [x] Custo da assinatura → preço efetivo por caractere; cota mensal pausa e pede aprovação (decisões 57 e 60).
 
 ### Fase 3 — visuais e render
