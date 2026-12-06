@@ -87,7 +87,7 @@ T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo
 | T16b | concluída, revisada e integrada (com T16c); 2112 testes na main; Remotion bloqueado no painel até integrar a T16a (renderer) |
 | T18a | concluída, revisada e integrada (com T18f); 2346 testes na main; banco de clipes e cenas de personagem (clipe ou imagem com referências); upload de clipes depende do `/probe` (T18b) |
 | T18b | concluída, revisada e integrada (com T18g); 525 testes node; `/probe` + `character_clip` nos dois motores; `/health` com `clip_fit` |
-| T18h | Laravel: `clip_fit` no hash, regra 1,25× por quadros, 503 `busy` (Sonnet 5.5 high) — em execução no worktree t18h |
+| T18h | concluída e integrada; 2364 testes na main; `clip_fit` no hash, regra 1,25× por quadros, Remotion aceita `character_clip` |
 | T18c | concluída, revisada e integrada (com T18e); 2242 testes na main; `pipeline:clip-spike` pronto para o teste do C03 |
 | T17 | concluída, revisada e integrada (com T17b); 1998 testes; Professor Cogwick importado com `pipeline:character-import` (6 imagens, 9 expressões, pronto) |
 
