@@ -88,7 +88,8 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
 ## Fluxo de trabalho (Claude → Kiro)
 
 - O Claude especifica cada tarefa em `docs/tasks/Txx-*.md`, executa com o Kiro e integra.
-  Chamada: `kiro-cli chat --no-interactive --agent <agente> --model claude-opus-5.5 --effort high --trust-workspace "<tarefa>"`.
+  Chamada: `kiro-cli chat --no-interactive --agent <agente> --model <modelo> --effort <effort> --trust-workspace "<tarefa>"`;
+  modelo e effort por tarefa conforme a decisão 103 (Opus 5.5 ou Sonnet 5.5, quase sempre `high`), anotados na especificação.
 - Agentes em `.kiro/agents/`: `laravel-dev` (implementa), `laravel-dev-worktree` (implementa em paralelo, num git worktree),
   `reviewer` (só lê e roda testes). Regras para os agentes em `.kiro/steering/project.md`.
 - Shell dos agentes restrito ao `docker compose` deste projeto; o `container_mysql` (outro projeto, porta 3306) nunca é tocado.
