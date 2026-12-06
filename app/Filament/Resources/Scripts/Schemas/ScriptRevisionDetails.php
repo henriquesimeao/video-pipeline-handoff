@@ -5,10 +5,12 @@ declare(strict_types=1);
 namespace App\Filament\Resources\Scripts\Schemas;
 
 use App\Domain\Scripts\NarrationDuration;
+use App\Enums\CharacterKind;
 use App\Filament\Resources\Scripts\Support\ImportIssueGroups;
 use App\Filament\Resources\Scripts\Support\RevisionAttributes;
 use App\Filament\Resources\Scripts\Support\RevisionSummary;
 use App\Models\Channel;
+use App\Models\Character;
 use App\Models\ScriptRevision;
 use Filament\Infolists\Components\RepeatableEntry;
 use Filament\Infolists\Components\RepeatableEntry\TableColumn;
@@ -35,10 +37,26 @@ final class ScriptRevisionDetails
             ]);
         }
 
-        $channelHasCharacter = self::channelHasCharacter($revision);
-        $summary = new RevisionSummary(RevisionAttributes::payload($revision), $channelHasCharacter);
+        $character = self::channelCharacter($revision);
+        $channelHasCharacter = $character !== null;
+        $reference = $character !== null && $character->kind === CharacterKind::Reference ? $character : null;
+        $summary = new RevisionSummary(
+            RevisionAttributes::payload($revision),
+            $channelHasCharacter,
+            $reference?->expressionDescriptions() ?? [],
+        );
         $isCurrent = $revision->revision === $revision->script?->current_revision;
         $warnings = RevisionAttributes::warnings($revision);
+
+        $sections = [
+            self::warningsSection($warnings),
+            self::totalsSection($summary),
+            self::scenesSection($summary, $channelHasCharacter, $reference !== null),
+        ];
+
+        if ($reference !== null) {
+            $sections[] = self::expressionsSection($reference);
+        }
 
         return $schema
             ->record($revision)
@@ -51,13 +69,43 @@ final class ScriptRevisionDetails
                     ))
                     ->columnSpanFull()
                     ->schema([
-                        self::warningsSection($warnings),
-                        self::totalsSection($summary),
-                        self::scenesSection($summary, $channelHasCharacter),
+                        ...$sections,
                         self::shortsSection($summary),
                         self::sourcesSection($summary),
                     ]),
             ]);
+    }
+
+    /**
+     * Expression and gesture codes of a `reference` character (decision 100), with their descriptions.
+     */
+    private static function expressionsSection(Character $character): Section
+    {
+        $rows = [];
+        foreach ($character->expressionDescriptions() as $code => $description) {
+            $rows[] = ['code' => $code, 'description' => $description];
+        }
+
+        return Section::make(sprintf('Expressões e gestos de %s (%d)', $character->name, count($rows)))
+            ->description('Códigos aceitos em «pose» e «emotion» das cenas (maiúsculas ou minúsculas).')
+            ->compact()
+            ->secondary()
+            ->collapsible()
+            ->schema($rows === []
+                ? [Text::make('O personagem não tem expressões cadastradas.')]
+                : [
+                    RepeatableEntry::make('expressions_list')
+                        ->hiddenLabel()
+                        ->state($rows)
+                        ->table([
+                            TableColumn::make('Código')->width('6rem'),
+                            TableColumn::make('Expressão ou gesto'),
+                        ])
+                        ->schema([
+                            TextEntry::make('code')->fontFamily(FontFamily::Mono),
+                            TextEntry::make('description')->placeholder('—'),
+                        ]),
+                ]);
     }
 
     /**
@@ -118,22 +166,49 @@ final class ScriptRevisionDetails
     }
 
     /**
-     * Whether the script's channel (soft-deleted or not) has a character that is not soft-deleted.
+     * The character of the script's channel (soft-deleted channel or not), or null when there is none or the
+     * character is soft-deleted.
      */
-    private static function channelHasCharacter(ScriptRevision $revision): bool
+    private static function channelCharacter(ScriptRevision $revision): ?Character
     {
         $channelId = $revision->script?->channel_id;
 
         if ($channelId === null) {
-            return false;
+            return null;
         }
 
         // `Channel::character()` hides soft-deleted characters.
-        return Channel::withTrashed()->find($channelId)?->character !== null;
+        return Channel::withTrashed()->find($channelId)?->character;
     }
 
-    private static function scenesSection(RevisionSummary $summary, bool $channelHasCharacter): Section
+    private static function scenesSection(RevisionSummary $summary, bool $channelHasCharacter, bool $referenceCharacter = false): Section
     {
+        $columns = [
+            TableColumn::make('Cena')->width('5rem'),
+            TableColumn::make('Seção'),
+            TableColumn::make('Narração'),
+            TableColumn::make('Palavras')->width('6rem'),
+            TableColumn::make('Duração est.')->width('7rem'),
+            TableColumn::make('Visual'),
+            TableColumn::make('Pose'),
+        ];
+        $entries = [
+            TextEntry::make('scene_id')->fontFamily(FontFamily::Mono),
+            TextEntry::make('section')->placeholder('—'),
+            TextEntry::make('narration')
+                ->formatStateUsing(fn (string $state): string|HtmlString => RevisionSummary::narrationExcerpt($state)),
+            TextEntry::make('words'),
+            TextEntry::make('estimated'),
+            TextEntry::make('visual'),
+            TextEntry::make('pose')->placeholder('—'),
+        ];
+
+        // Reference characters: pose and emotion are expression codes, shown with their descriptions (decision 100).
+        if ($referenceCharacter) {
+            $columns[] = TableColumn::make('Emoção');
+            $entries[] = TextEntry::make('emotion')->placeholder('—');
+        }
+
         return Section::make('Cenas')
             ->description($channelHasCharacter
                 ? null
@@ -144,25 +219,8 @@ final class ScriptRevisionDetails
                 RepeatableEntry::make('scenes_list')
                     ->hiddenLabel()
                     ->state($summary->scenes())
-                    ->table([
-                        TableColumn::make('Cena')->width('5rem'),
-                        TableColumn::make('Seção'),
-                        TableColumn::make('Narração'),
-                        TableColumn::make('Palavras')->width('6rem'),
-                        TableColumn::make('Duração est.')->width('7rem'),
-                        TableColumn::make('Visual'),
-                        TableColumn::make('Pose'),
-                    ])
-                    ->schema([
-                        TextEntry::make('scene_id')->fontFamily(FontFamily::Mono),
-                        TextEntry::make('section')->placeholder('—'),
-                        TextEntry::make('narration')
-                            ->formatStateUsing(fn (string $state): string|HtmlString => RevisionSummary::narrationExcerpt($state)),
-                        TextEntry::make('words'),
-                        TextEntry::make('estimated'),
-                        TextEntry::make('visual'),
-                        TextEntry::make('pose')->placeholder('—'),
-                    ]),
+                    ->table($columns)
+                    ->schema($entries),
             ]);
     }
 

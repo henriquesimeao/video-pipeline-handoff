@@ -48,7 +48,8 @@ no Claude, no formato `docs/contracts/script.schema.v1.json`.
   renderizador padrão, bíblia do canal, conta do YouTube, orçamento por vídeo.
 - **A voz pertence ao canal.** O roteiro traz só `channel_id`; o áudio sempre usa a voz do canal.
 - **Personagem opcional.** Canais sem personagem pulam a etapa e usam só narração + visuais.
-  Personagem = sprites em camadas (poses + 6 a 9 bocas) animados com Rhubarb Lip Sync.
+  Dois tipos (decisão 100): **sprites** em camadas (poses + 6 a 9 bocas) animados com Rhubarb Lip Sync, ou
+  **referências** (folha de personagem + cenário aprovados, retratos, bíblia em markdown; padrão em `docs/personagem/`).
 - **Renderizador selecionável.** Padrão vem do canal; `renderer` no roteiro sobrepõe por vídeo.
   Implementar como interface (`Renderer`) com dois adaptadores. Templates ficam num formato
   neutro (chave + `params_schema`) e cada adaptador os traduz (HTML para HyperFrames,

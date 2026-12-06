@@ -13,7 +13,7 @@ use Illuminate\Support\Str;
  * Durations are estimates at {@see NarrationDuration::WORDS_PER_MINUTE} words per minute; the real ones
  * come from the audio (Phase 2).
  *
- * @phpstan-type SceneRow array{scene_id: string, section: ?string, narration: string, words: int, estimated: string, visual: string, pose: ?string}
+ * @phpstan-type SceneRow array{scene_id: string, section: ?string, narration: string, words: int, estimated: string, visual: string, pose: ?string, emotion: ?string}
  * @phpstan-type ShortRow array{short_id: string, title: string, scene_ids: list<string>, words: int, estimated: string}
  * @phpstan-type SourceRow array{source_id: string, title: string, url: ?string, accessed_on: ?string}
  * @phpstan-type Totals array{scenes: int, words: int, estimated: string, target: ?string}
@@ -26,8 +26,14 @@ final readonly class RevisionSummary
      * @param  array<array-key, mixed>  $payload  the revision payload (decoded JSON)
      * @param  bool  $channelHasCharacter  false when the script's channel has no character (or it was soft-deleted):
      *                                     `character` objects are then ignored, as the importer does, so no pose is shown
+     * @param  array<string, string>  $expressions  description by code of a `reference` character's expressions and
+     *                                              gestures (decision 100): pose and emotion codes are shown with them
      */
-    public function __construct(private array $payload, private bool $channelHasCharacter = true) {}
+    public function __construct(
+        private array $payload,
+        private bool $channelHasCharacter = true,
+        private array $expressions = [],
+    ) {}
 
     /**
      * @return list<SceneRow>
@@ -48,11 +54,30 @@ final readonly class RevisionSummary
                 'words' => $words,
                 'estimated' => NarrationDuration::format(NarrationDuration::estimatedSeconds($words)),
                 'visual' => $visualType === 'template' && $template !== null ? "template · {$template}" : $visualType,
-                'pose' => $this->channelHasCharacter ? self::string($scene, 'character.pose') : null,
+                'pose' => $this->channelHasCharacter ? $this->expression(self::string($scene, 'character.pose')) : null,
+                'emotion' => $this->channelHasCharacter ? $this->expression(self::string($scene, 'character.emotion')) : null,
             ];
         }
 
         return $rows;
+    }
+
+    /**
+     * A pose or emotion as written, or "E1 — description" when it is a known expression code (case-insensitive).
+     */
+    private function expression(?string $value): ?string
+    {
+        if ($value === null || $this->expressions === []) {
+            return $value;
+        }
+
+        foreach ($this->expressions as $code => $description) {
+            if (mb_strtoupper($value) === mb_strtoupper($code)) {
+                return $description === '' ? $code : "{$code} — {$description}";
+            }
+        }
+
+        return $value;
     }
 
     /**

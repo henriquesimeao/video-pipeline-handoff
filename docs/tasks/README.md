@@ -65,6 +65,7 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
  └─ T14c Orquestração do render no Laravel + «Renderizar» (depois de T12c, T14a, T14b)
      ├─ T15 Thumbnail
      └─ T16 Teste lado a lado HyperFrames × Remotion
+T17 Personagem por referências (folha + cenário + retratos + bíblia; paralelo com T15)
 ```
 
 | Tarefa | Status |
@@ -77,7 +78,9 @@ T13 Trilha (ElevenLabs Music) + SEO com capítulos         ┘
 | T14c | concluída, revisada e integrada (com T14f); 1859 testes na main; «Renderizar» e worker `supervisor-render` no ar |
 | T14f | concluída e integrada: cauda de 1 s após a última palavra, ids de render por etapa, prazo contado do início no serviço, final desatualizado bloqueia upload, planejamento O(N) |
 | T13 | concluída, revisada e integrada (com T13b); 1570 testes na main |
-| T15 | thumbnail: 1 arte × 3 layouts (decisão 99) — em execução no worktree t15 |
+| T15 | thumbnail: 1 arte × 3 layouts (decisão 99) — implementada (1897 testes), revisada: 2 médias + baixas → T15b |
+| T15b | correções da revisão da T15 (composição perdida após «Refazer arte», Shorts sem thumbnail, texto editado preservado) — em execução no worktree t15 |
+| T17 | concluída, revisada e integrada (com T17b); 1998 testes; Professor Cogwick importado com `pipeline:character-import` (6 imagens, 9 expressões, pronto) |
 | T16 | a especificar |
 
 ### Ganchos para a integração da Fase 3 (fazer na T14 ou numa tarefa de integração)

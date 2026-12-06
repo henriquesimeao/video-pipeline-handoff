@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Filament\Resources\Channels\Schemas;
 
 use App\Domain\Channels\ChannelAudioStyle;
+use App\Enums\CharacterKind;
 use App\Enums\Renderer;
 use App\Filament\Forms\JsonEditor;
 use App\Filament\Support\Language;
@@ -37,6 +38,8 @@ final class ChannelForm
     public const string TRASHED_CHARACTER_MESSAGE = 'O personagem deste canal foi excluído — restaure-o em Personagens, escolha outro ou selecione «Sem personagem».';
 
     public const string TRASHED_CHARACTER_HINT = 'Personagem excluído: restaure-o em Personagens, escolha outro ou «Sem personagem».';
+
+    public const string CHARACTER_NOT_READY_HINT = 'O personagem %s ainda não tem folha e cenário aprovados: aprove-os em Personagens antes de produzir.';
 
     /** Form state key of the «Áudio» section; saved into `style.audio` by {@see withAudioStyle()}. */
     public const string AUDIO_STATE = 'audio_style';
@@ -114,13 +117,13 @@ final class ChannelForm
                             ->options(fn (?Channel $record): array => self::characterOptions($record))
                             ->searchable()
                             ->live()
-                            ->hint(fn (mixed $state): ?string => TrashedSelection::isTrashed(Character::withTrashed(), $state)
-                                ? self::TRASHED_CHARACTER_HINT
-                                : null)
-                            ->hintIcon(fn (mixed $state): ?Heroicon => TrashedSelection::isTrashed(Character::withTrashed(), $state)
+                            ->hint(fn (mixed $state): ?string => self::characterHint($state))
+                            ->hintIcon(fn (mixed $state): ?Heroicon => self::characterHint($state) !== null
                                 ? Heroicon::ExclamationTriangle
                                 : null)
-                            ->hintColor('danger')
+                            ->hintColor(fn (mixed $state): string => TrashedSelection::isTrashed(Character::withTrashed(), $state)
+                                ? 'danger'
+                                : 'warning')
                             ->rule(new NotTrashed(Character::withTrashed(), self::TRASHED_CHARACTER_MESSAGE)),
                     ]),
                 Section::make('Produção')
@@ -185,6 +188,33 @@ final class ChannelForm
             ->all();
 
         return TrashedSelection::withCurrent($options, Voice::withTrashed(), $record?->voice_id, self::voiceLabel(...));
+    }
+
+    /**
+     * Hint of the character select: trashed (decision 44), or a `reference` character without approved sheet and
+     * set (decision 100; informative only, saving is allowed).
+     */
+    public static function characterHint(mixed $state): ?string
+    {
+        if (! is_string($state) || $state === '') {
+            return null;
+        }
+
+        $character = Character::withTrashed()->find($state);
+
+        if ($character === null) {
+            return null;
+        }
+
+        if ($character->trashed()) {
+            return self::TRASHED_CHARACTER_HINT;
+        }
+
+        if ($character->kind === CharacterKind::Reference && ! $character->isReady()) {
+            return sprintf(self::CHARACTER_NOT_READY_HINT, $character->name);
+        }
+
+        return null;
     }
 
     /**
