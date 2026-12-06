@@ -1,0 +1,130 @@
+<!doctype html>
+<!--
+  thumbnail (T15; decisions 73, 99): a YouTube thumbnail, 1280×720, from one AI background art (no text) and the
+  headline, in the channel's colours and heading font. Three layouts share this file (variable `layout`):
+    left   — headline in a box over the left 45 %, on a gradient scrim of the background colour;
+    bottom — headline in a band across the lower third, with an accent stripe on top;
+    center — darkened art, headline centred, accent chip under it.
+  The headline is auto-fitted: the largest size (124 px down to 40 px) that fits in at most 3 lines in its box.
+  Static: the final state is drawn from t = 0 (snapshots are taken at 0.5 s). The root data-duration is 1 and the
+  only data-duration in the file. Folder: this file, _shared/, media/art.jpg, media/logo.<ext> (optional).
+-->
+<html lang="en" data-composition-variables='[
+  {"id":"art","type":"string","label":"Background art (media/...)","default":""},
+  {"id":"text","type":"string","label":"Headline","default":""},
+  {"id":"layout","type":"string","label":"Layout: left, bottom, center","default":"left"},
+  {"id":"color_primary","type":"color","label":"Primary colour","default":"#1e40af"},
+  {"id":"color_background","type":"color","label":"Background colour","default":"#0f172a"},
+  {"id":"color_text","type":"color","label":"Text colour","default":"#f8fafc"},
+  {"id":"font_heading","type":"string","label":"Heading font","default":"Inter"},
+  {"id":"logo","type":"string","label":"Logo (media/...)","default":""}
+]'>
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="_shared/scene.css">
+  <style>
+    html, body, #root { width: 1280px; height: 720px; }
+    #art { object-fit: cover; object-position: center; }
+    #scrim { left: 0; top: 0; width: 100%; height: 100%; }
+    #panel { display: flex; flex-direction: column; }
+    #accent { flex: none; background: var(--color-primary); border-radius: 6px; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45); }
+    #headline {
+      flex: none;
+      font-family: var(--font-heading);
+      font-weight: 900;
+      text-transform: none;
+      letter-spacing: -0.01em;
+      color: var(--color-text);
+      overflow-wrap: normal;
+      word-break: normal;
+      hyphens: none;
+      /* Thick outline for phone readability, then a soft drop shadow. */
+      text-shadow:
+        -4px -4px 0 rgba(0, 0, 0, 0.88), 0 -4px 0 rgba(0, 0, 0, 0.88), 4px -4px 0 rgba(0, 0, 0, 0.88),
+        -4px 0 0 rgba(0, 0, 0, 0.88), 4px 0 0 rgba(0, 0, 0, 0.88),
+        -4px 4px 0 rgba(0, 0, 0, 0.88), 0 4px 0 rgba(0, 0, 0, 0.88), 4px 4px 0 rgba(0, 0, 0, 0.88),
+        0 10px 28px rgba(0, 0, 0, 0.7);
+    }
+    #headline.is-clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+    #brand-logo { top: 32px; right: 36px; width: 180px; height: 60px; object-fit: contain; object-position: right center; opacity: 0; }
+
+    /* left: box over the left 45 %. */
+    .layout-left #scrim { background: linear-gradient(90deg, rgba(var(--color-background-rgb), 0.94) 0%, rgba(var(--color-background-rgb), 0.82) 36%, rgba(var(--color-background-rgb), 0) 62%); }
+    .layout-left #panel { left: 56px; top: 60px; width: 520px; height: 600px; justify-content: center; align-items: flex-start; gap: 22px; }
+    .layout-left #accent { width: 120px; height: 14px; }
+    .layout-left #headline { width: 520px; text-align: left; }
+
+    /* bottom: band across the lower third. */
+    .layout-bottom #scrim { background: linear-gradient(180deg, rgba(0, 0, 0, 0.35) 0%, rgba(0, 0, 0, 0) 24%); }
+    .layout-bottom #panel {
+      left: 0; top: 480px; width: 1280px; height: 240px; padding: 26px 56px 26px 56px;
+      justify-content: center; align-items: flex-start;
+      background: rgba(var(--color-background-rgb), 0.88);
+    }
+    .layout-bottom #accent { position: absolute; left: 0; top: -12px; width: 1280px; height: 12px; border-radius: 0; }
+    .layout-bottom #headline { width: 1168px; text-align: left; }
+
+    /* center: darkened art, centred headline and a chip under it. */
+    .layout-center #scrim { background: radial-gradient(ellipse at center, rgba(0, 0, 0, 0.42) 0%, rgba(0, 0, 0, 0.62) 70%, rgba(0, 0, 0, 0.75) 100%); }
+    .layout-center #panel { left: 100px; top: 70px; width: 1080px; height: 580px; justify-content: center; align-items: center; gap: 26px; }
+    .layout-center #accent { order: 2; width: 160px; height: 14px; }
+    .layout-center #headline { order: 1; width: 1080px; text-align: center; }
+  </style>
+</head>
+<body>
+  <div id="root" class="layout-left" data-composition-id="thumbnail" data-width="1280" data-height="720" data-duration="1">
+    <img id="art" class="layer full" alt="">
+    <div id="scrim" class="layer"></div>
+    <div id="panel" class="layer">
+      <div id="accent"></div>
+      <div id="headline"></div>
+    </div>
+    <img id="brand-logo" class="layer" alt="" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  </div>
+  <script src="_vendor/gsap.min.js"></script>
+  <script src="_shared/scene.js"></script>
+  <script>
+    (function () {
+      var kit = window.SceneKit;
+      var vars = window.__hyperframes.getVariables();
+      var scene = kit.common(vars);
+      var root = kit.byId('root');
+      var layout = kit.choice(vars.layout, ['left', 'bottom', 'center'], 'left');
+      var text = kit.text(vars.text, 120);
+
+      kit.brand(root, scene);
+      root.className = 'layout-' + layout;
+      kit.image(kit.byId('art'), kit.media(vars.art));
+      kit.image(kit.byId('brand-logo'), scene.logo, 0.95);
+
+      var headline = kit.byId('headline');
+      kit.setText(headline, text);
+
+      // Largest size whose text fits the box in at most 3 lines without breaking a word; below the minimum, clamp.
+      var boxes = { left: [520, 520], bottom: [1168, 188], center: [1080, 500] };
+      var box = boxes[layout];
+      var fitted = false;
+      for (var size = 124; size >= 40; size -= 2) {
+        var lineHeight = Math.round(size * 1.06);
+        headline.style.fontSize = size + 'px';
+        headline.style.lineHeight = lineHeight + 'px';
+        var lines = Math.round(headline.scrollHeight / lineHeight);
+        if (lines <= 3 && headline.scrollWidth <= box[0] && headline.scrollHeight <= box[1]) {
+          fitted = true;
+          break;
+        }
+      }
+      if (!fitted) {
+        headline.classList.add('is-clamped');
+      }
+
+      // Static: everything is drawn from t = 0; the timeline only spans the composition.
+      var tl = gsap.timeline({ paused: true });
+      tl.set(headline, { opacity: 1 }, 0);
+      kit.finish(tl, scene);
+      window.__timelines = window.__timelines || {};
+      window.__timelines['thumbnail'] = tl;
+    })();
+  </script>
+</body>
+</html>

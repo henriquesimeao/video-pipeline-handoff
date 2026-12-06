@@ -66,28 +66,47 @@ final readonly class SceneCompositionWriter
      */
     public function write(string $videoId, PlannedScene $scene, string $renderId): SceneComposition
     {
-        $disk = self::disk();
-        $final = self::compositionDir($videoId, $scene);
         $composition = new SceneComposition(
             id: $renderId,
-            compositionDir: $final,
+            compositionDir: self::compositionDir($videoId, $scene),
             output: self::outputPath($videoId, $scene),
             fps: $scene->fps,
             frames: $scene->frames(),
             variables: $scene->variables,
         );
 
+        $this->writeFolder($scene->template, $composition->compositionDir, $scene->media, $scene->durationSeconds(), "scene {$scene->sceneId}");
+
+        return $composition;
+    }
+
+    /**
+     * Writes a content-addressed composition folder (`$final`, on disk `local`) when it does not exist yet: the files
+     * of `<template>/landscape/` with the root `data-duration` set to `$durationSeconds`, `_shared/`, and `$media`
+     * (path inside the folder → file to copy). Built in a temporary sibling folder and renamed into place. Also used
+     * for the thumbnail composition (T15).
+     *
+     * @param  array<string, array{disk: string, path: string, checksum?: string}>  $media
+     * @param  string  $label  what the folder is for, in error messages (e.g. `scene s001`)
+     *
+     * @throws ScenePlanException when the template is unknown or its `data-duration` is not exactly one attribute
+     * @throws RuntimeException when a file cannot be read or written
+     */
+    public function writeFolder(string $template, string $final, array $media, string $durationSeconds, string $label): void
+    {
+        $disk = self::disk();
+
         if ($disk->exists($final.'/index.html')) {
-            return $composition;
+            return;
         }
 
-        $temporary = self::baseDir($videoId, $scene).'/composition.tmp-'.Str::lower((string) Str::ulid());
+        $temporary = $final.'.tmp-'.Str::lower((string) Str::ulid());
 
         try {
-            $this->copyTemplate($disk, $scene, $temporary);
-            $this->copyMedia($disk, $scene, $temporary);
+            $this->copyTemplate($disk, $template, $durationSeconds, $temporary);
+            $this->copyMedia($disk, $media, $label, $temporary);
 
-            // Another job of the same scene may have finished first: its folder is identical (same input hash). A folder
+            // Another job of the same inputs may have finished first: its folder is identical (same hash). A folder
             // without index.html is what a crash left half-written (rename never replaces a non-empty folder): remove it.
             if (! self::isReady($disk, $final)) {
                 if ($disk->exists($final)) {
@@ -95,7 +114,7 @@ final readonly class SceneCompositionWriter
                 }
 
                 if (! @rename($disk->path($temporary), $disk->path($final)) && ! self::isReady($disk, $final)) {
-                    throw new RuntimeException("Cannot move the composition of scene {$scene->sceneId} into place.");
+                    throw new RuntimeException("Cannot move the composition of {$label} into place.");
                 }
             }
         } finally {
@@ -103,8 +122,6 @@ final readonly class SceneCompositionWriter
                 $disk->deleteDirectory($temporary);
             }
         }
-
-        return $composition;
     }
 
     /**
@@ -130,32 +147,35 @@ final readonly class SceneCompositionWriter
     /**
      * @throws ScenePlanException
      */
-    private function copyTemplate(Filesystem $disk, PlannedScene $scene, string $directory): void
+    private function copyTemplate(Filesystem $disk, string $template, string $durationSeconds, string $directory): void
     {
-        $files = $this->templates->files($scene->template);
+        $files = $this->templates->files($template);
 
         if (! isset($files['index.html'])) {
-            throw ScenePlanException::unknownTemplate($scene->template);
+            throw ScenePlanException::unknownTemplate($template);
         }
 
         foreach ($files as $target => $source) {
             $contents = @file_get_contents($source);
 
             if ($contents === false) {
-                throw new RuntimeException("Cannot read the template file {$scene->template}/{$target}.");
+                throw new RuntimeException("Cannot read the template file {$template}/{$target}.");
             }
 
             if ($target === 'index.html') {
-                $contents = self::withDuration($contents, $scene->durationSeconds(), $scene->template);
+                $contents = self::withDuration($contents, $durationSeconds, $template);
             }
 
             self::put($disk, "{$directory}/{$target}", $contents);
         }
     }
 
-    private function copyMedia(Filesystem $disk, PlannedScene $scene, string $directory): void
+    /**
+     * @param  array<string, array{disk: string, path: string, checksum?: string}>  $media
+     */
+    private function copyMedia(Filesystem $disk, array $media, string $label, string $directory): void
     {
-        foreach ($scene->media as $target => $file) {
+        foreach ($media as $target => $file) {
             try {
                 $stream = Storage::disk($file['disk'])->readStream($file['path']);
             } catch (Throwable) {
@@ -163,12 +183,12 @@ final readonly class SceneCompositionWriter
             }
 
             if (! is_resource($stream)) {
-                throw new RuntimeException("Cannot read the media file {$target} of scene {$scene->sceneId}.");
+                throw new RuntimeException("Cannot read the media file {$target} of {$label}.");
             }
 
             try {
                 if (! $disk->writeStream("{$directory}/{$target}", $stream)) {
-                    throw new RuntimeException("Cannot write the media file {$target} of scene {$scene->sceneId}.");
+                    throw new RuntimeException("Cannot write the media file {$target} of {$label}.");
                 }
             } finally {
                 // The adapter may have closed it already.

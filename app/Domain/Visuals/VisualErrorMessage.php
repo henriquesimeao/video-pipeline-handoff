@@ -13,19 +13,24 @@ use App\Domain\Visuals\Gemini\GeminiServerError;
 use Throwable;
 
 /**
- * pt_BR messages stored in `pipeline_steps.error` for failed `visual` steps. Gemini exception messages are safe
- * (never the API key), so they are appended as the technical detail.
+ * pt_BR messages stored in `pipeline_steps.error` for failed `visual` steps (and, with `$thumbnail`, for the art of
+ * the `thumbnail` step, T15). Gemini exception messages are safe (never the API key), so they are appended as the
+ * technical detail.
  */
 final class VisualErrorMessage
 {
     public const string BLOCKED_PREFIX = 'A Gemini recusou gerar a imagem desta cena:';
 
+    public const string THUMBNAIL_BLOCKED_PREFIX = 'A Gemini recusou gerar a arte da thumbnail:';
+
     private const int MAX_DETAIL_LENGTH = 300;
 
-    public static function forGemini(GeminiException $exception, int $attempts): string
+    public static function forGemini(GeminiException $exception, int $attempts, bool $thumbnail = false): string
     {
         if ($exception instanceof GeminiBlocked) {
-            return self::BLOCKED_PREFIX.' «'.self::detail($exception->refusal).'». Ajuste o prompt da cena no roteiro.';
+            return $thumbnail
+                ? self::THUMBNAIL_BLOCKED_PREFIX.' «'.self::detail($exception->refusal).'». Ajuste «seo.thumbnail.concept» (ou o título) no roteiro.'
+                : self::BLOCKED_PREFIX.' «'.self::detail($exception->refusal).'». Ajuste o prompt da cena no roteiro.';
         }
 
         $message = match (true) {
@@ -37,16 +42,17 @@ final class VisualErrorMessage
             $exception instanceof GeminiRateLimited => sprintf('A Gemini recusou por limite de uso (HTTP 429) em %d tentativa(s).', $attempts),
             $exception instanceof GeminiServerError => sprintf('A Gemini falhou ou não respondeu em %d tentativa(s).', $attempts),
             $exception instanceof GeminiAuthFailed => 'A Gemini recusou a chave da API: confira GEMINI_API_KEY no .env.',
-            default => 'A Gemini recusou o pedido desta cena.',
+            default => $thumbnail ? 'A Gemini recusou o pedido da arte da thumbnail.' : 'A Gemini recusou o pedido desta cena.',
         };
 
         return $message.' Detalhe: '.self::detail($exception->getMessage());
     }
 
-    public static function unexpected(Throwable $exception): string
+    public static function unexpected(Throwable $exception, bool $thumbnail = false): string
     {
         return sprintf(
-            'Erro inesperado ao gerar a imagem desta cena (%s): %s',
+            'Erro inesperado ao gerar %s (%s): %s',
+            $thumbnail ? 'a arte da thumbnail' : 'a imagem desta cena',
             class_basename($exception),
             self::detail($exception->getMessage()),
         );

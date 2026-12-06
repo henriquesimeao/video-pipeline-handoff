@@ -33,8 +33,8 @@ use Illuminate\Support\HtmlString;
 
 /**
  * Header of the video page: the video, its budget (decision 59), the ElevenLabs credits (decision 60), the SEO
- * (decisions 69, 81) and the full narration player. The steps (audio, images, music, captions, SEO) are in
- * {@see StepsRelationManager}.
+ * (decisions 69, 81), the thumbnail options (decision 99, {@see ThumbnailSection}) and the full narration player. The
+ * steps (audio, images, music, captions, SEO, thumbnail) are in {@see StepsRelationManager}.
  */
 final class VideoInfolist
 {
@@ -117,6 +117,7 @@ final class VideoInfolist
                             ->hiddenLabel()
                             ->state(fn (Video $record): HtmlString|string => self::seo($record)),
                     ]),
+                ThumbnailSection::make(),
                 Section::make('Narração completa')
                     ->columnSpanFull()
                     ->schema([

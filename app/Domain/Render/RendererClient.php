@@ -126,12 +126,13 @@ final class RendererClient
      *
      * @param  list<float|int>  $at  seconds
      * @param  array<string, mixed>  $variables
+     * @param  int|null  $timeoutSeconds  HTTP timeout of this call (default `services.renderer.snapshot_timeout`)
      * @return list<string>
      *
      * @throws InvalidArgumentException when a path is not relative (nothing is sent)
      * @throws RendererException
      */
-    public function snapshot(string $compositionDir, array $at, string $outputDir, array $variables = []): array
+    public function snapshot(string $compositionDir, array $at, string $outputDir, array $variables = [], ?int $timeoutSeconds = null): array
     {
         RenderRequest::assertRelative($compositionDir, 'compositionDir');
         RenderRequest::assertRelative($outputDir, 'outputDir');
@@ -141,7 +142,8 @@ final class RendererClient
             $body['variables'] = (object) $variables;
         }
 
-        $data = $this->send(fn (PendingRequest $http): Response => $http->timeout($this->snapshotTimeoutSeconds)->post('/snapshots', $body))->json();
+        $timeout = $timeoutSeconds !== null && $timeoutSeconds > 0 ? $timeoutSeconds : $this->snapshotTimeoutSeconds;
+        $data = $this->send(fn (PendingRequest $http): Response => $http->timeout($timeout)->post('/snapshots', $body))->json();
         $paths = is_array($data) ? ($data['paths'] ?? null) : null;
 
         if (! is_array($paths) || ! array_is_list($paths) || array_filter($paths, is_string(...)) !== $paths) {

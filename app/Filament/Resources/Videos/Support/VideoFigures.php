@@ -55,12 +55,12 @@ final class VideoFigures
     }
 
     /**
-     * Preview of a scene image asset through the authenticated media route (never a disk path), linking to the full
-     * image in a new tab.
+     * Preview of a scene image or thumbnail asset through the authenticated media route (never a disk path), linking
+     * to the full image in a new tab.
      */
     public static function image(?Asset $asset): ?string
     {
-        if ($asset === null || $asset->type !== AssetType::Visual || ! AssetMediaController::serves($asset)) {
+        if ($asset === null || ! in_array($asset->type, [AssetType::Visual, AssetType::Thumbnail], true) || ! AssetMediaController::serves($asset)) {
             return null;
         }
 
@@ -71,7 +71,7 @@ final class VideoFigures
             .'style="max-width: 10rem; max-height: 6rem; border-radius: 0.25rem"></a>',
             $url,
             $url,
-            e('Imagem da cena '.($asset->scene_key ?? '')),
+            e($asset->type === AssetType::Thumbnail ? 'Arte da thumbnail' : 'Imagem da cena '.($asset->scene_key ?? '')),
         );
     }
 

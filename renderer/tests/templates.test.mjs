@@ -38,9 +38,9 @@ async function sceneKit() {
 }
 
 describe('scene templates (static)', () => {
-  it('has the four keys of decisions 76–78 and 89, and only them', async () => {
+  it('has the four scene keys of decisions 76–78 and 89 plus the thumbnail still (decision 99), and only them', async () => {
     const folders = (await readdir(TEMPLATES_ROOT, { withFileTypes: true })).filter((entry) => entry.isDirectory()).map((entry) => entry.name).sort();
-    assert.deepEqual(folders, [SHARED_DIR, ...TEMPLATE_KEYS].sort());
+    assert.deepEqual(folders, [SHARED_DIR, 'thumbnail', ...TEMPLATE_KEYS].sort());
   });
 
   for (const key of TEMPLATE_KEYS) {

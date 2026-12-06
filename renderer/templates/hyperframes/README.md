@@ -10,6 +10,7 @@ renderer/templates/hyperframes/
   timeline/landscape/index.html         template scene `timeline` (params year, label)
   labeled_diagram/landscape/index.html  template scene `labeled_diagram` (decision 89)
   narrator_card/landscape/index.html    character scenes until Phase 4 (decision 78)
+  thumbnail/landscape/index.html        YouTube thumbnail 1280×720, snapshots only (T15, decision 99; see below)
 ```
 
 Only `landscape/` (1920×1080, decision 67) exists today; `portrait/` (1080×1920) comes with the Shorts (Phase 5).
@@ -125,6 +126,31 @@ When both fades do not fit in the scene length, they are scaled down to fit.
 | | `title` | string ≤ 80 | `""` | humanised `visual.params.diagram` (`safety_brake` → `Safety brake`) |
 | | `highlight_label` | string ≤ 40 | `""` | humanised `visual.params.highlight` |
 | `narrator_card` | `channel_name` | string ≤ 60 | `""` | `channels.name` |
+
+## `thumbnail` (T15, decisions 73, 99)
+
+`thumbnail/landscape/index.html` is not a scene: it is the YouTube thumbnail, **1280×720**, captured with
+`POST /snapshots` (never rendered to video), and `bin/lint-templates.mjs` / `stageTemplate()` do not know it (they
+list the scene keys). Lint it with `hyperframes lint renderer/templates/hyperframes/thumbnail/landscape` (0 errors,
+0 warnings; a staged folder too).
+
+Folder (written by the Laravel side, `ThumbnailCompositor`): `thumbnails/<video_id>/<hash>/composition/` with this
+`index.html` (its single `data-duration="1"` kept), `_shared/`, `media/art.jpg` (the Gemini art, 16:9, no text) and
+`media/logo.<ext>` when the channel has one. One snapshot per layout at `0.5` s; the page is static (final state from
+t = 0).
+
+| Variable | Type | Default | Notes |
+|---|---|---|---|
+| `art` | `media/…` | `""` | background, cover-fit |
+| `text` | string ≤ 120 | `""` | headline as given (no uppercase), heavy weight, thick outline + shadow; auto-fit: the largest size from 124 px down to 40 px that fits its box in at most 3 lines without breaking a word (clamped to 3 lines below that) |
+| `layout` | `left` \| `bottom` \| `center` | `left` | `left`: text box over the left 45 % on a gradient scrim of `color_background`, accent bar above; `bottom`: band of `color_background` across the lower third with a `color_primary` stripe on top; `center`: darkened art, centred text, accent chip under it |
+| `color_primary`, `color_background`, `color_text` | `#rrggbb` | as above | accent, scrim/band, text |
+| `font_heading` | string | `Inter` | headline font |
+| `logo` | `media/…` | `""` | small, top right |
+
+Measured on the arm64 Mac (05/12/2026, 1376×768 sample art): every snapshot 1280×720 PNG, ~1 s each (2 s for the
+first of a run); 0.47–0.64 MB with a smooth illustration, ~1.6 MB with a noisy worst case. The Laravel side keeps a
+PNG up to 2 MB and converts a bigger one to JPEG (q90, then q80).
 
 ## Rules for templates
 

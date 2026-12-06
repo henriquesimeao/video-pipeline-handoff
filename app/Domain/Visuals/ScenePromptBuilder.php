@@ -175,6 +175,15 @@ final class ScenePromptBuilder
         return is_string($model) && $model !== '' ? $model : GeminiImageClient::DEFAULT_MODEL;
     }
 
+    /**
+     * The channel's `style.visual.image_style` (cleaned, at most {@see MAX_STYLE_LENGTH} characters), else
+     * {@see DEFAULT_IMAGE_STYLE}. Also used by the thumbnail art (T15).
+     */
+    public static function imageStyle(Channel $channel): string
+    {
+        return self::channelStyle($channel, 'image_style', self::DEFAULT_IMAGE_STYLE);
+    }
+
     private static function channelStyle(Channel $channel, string $key, string $default): string
     {
         $style = $channel->getAttribute('style');
@@ -184,7 +193,11 @@ final class ScenePromptBuilder
         return $value === '' ? $default : mb_substr($value, 0, self::MAX_STYLE_LENGTH);
     }
 
-    private static function clean(mixed $text): string
+    /**
+     * One line of prompt text: whitespace and control/format characters collapsed to single spaces, trimmed; `''` for
+     * a non-string.
+     */
+    public static function clean(mixed $text): string
     {
         if (! is_string($text)) {
             return '';

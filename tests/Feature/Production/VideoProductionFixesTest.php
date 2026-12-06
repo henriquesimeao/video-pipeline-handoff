@@ -25,6 +25,7 @@ use App\Jobs\Audio\GenerateSceneAudio;
 use App\Jobs\Music\GenerateMusic;
 use App\Jobs\Seo\BuildSeo;
 use App\Jobs\Visuals\GenerateSceneImage;
+use App\Jobs\Visuals\GenerateThumbnailArt;
 use App\Models\Asset;
 use App\Models\BudgetApproval;
 use App\Models\PipelineStep;
@@ -118,7 +119,7 @@ function t14dPaused(array $pauses, ?ScriptRevision $revision = null): Video
         SceneImageMarkers::clearQueued((string) $step->getKey());
         (new UniqueLock(app(Repository::class)))->release(new GenerateMusic((string) $step->getKey()));
 
-        if (in_array($step->step, [PipelineStepName::Visual, PipelineStepName::Music], true)) {
+        if (in_array($step->step, [PipelineStepName::Visual, PipelineStepName::Music, PipelineStepName::Thumbnail], true)) {
             $step->forceFill(['status' => PipelineStepStatus::Done, 'finished_at' => now()])->save();
         }
     }
@@ -168,7 +169,8 @@ describe('M1 — the queue refuses the jobs at «Produzir»', function (): void 
         $video = t14d()->start(t14dRevision());
 
         expect(MusicFakes::musicRequests())->toHaveCount(1)
-            ->and(VisualFakes::requests())->toHaveCount(3)
+            // Three scene images and the thumbnail art (decision 99).
+            ->and(VisualFakes::requests())->toHaveCount(4)
             ->and(t14dStep($video, PipelineStepName::Music)->status)->toBe(PipelineStepStatus::Done);
     });
 
@@ -181,7 +183,8 @@ describe('M1 — the queue refuses the jobs at «Produzir»', function (): void 
             $this->fail('ProductionDispatchFailed expected');
         } catch (ProductionDispatchFailed $failed) {
             $video = $failed->video;
-            expect($failed->failedSteps)->toBe(10)
+            // Six audio, three images, the track and the thumbnail.
+            expect($failed->failedSteps)->toBe(11)
                 ->and($failed->getMessage())->toContain('«Retomar»')
                 ->and($failed->getMessage())->not->toContain(UnavailableQueue::ERROR)
                 ->and($failed->getPrevious()?->getMessage())->toBe(UnavailableQueue::ERROR);
@@ -209,12 +212,14 @@ describe('M1 — the queue refuses the jobs at «Produzir»', function (): void 
         $attempt = t14d()->resumeWithoutApproval($video);
 
         expect($attempt->resumed)->toBeTrue()
-            ->and($attempt->queued)->toBe(10)
+            ->and($attempt->queued)->toBe(11)
             ->and(collect($paid)->map(fn (PipelineStep $step): PipelineStepStatus => $step->refresh()->status)->unique()->all())->toBe([PipelineStepStatus::Pending])
+            ->and(t14dStep($video, PipelineStepName::Thumbnail)->status)->toBe(PipelineStepStatus::Pending)
             ->and(t14d()->hasStuckSteps($video))->toBeFalse();
         Bus::assertChained(array_fill(0, 6, GenerateSceneAudio::class));
         Bus::assertBatched(fn (PendingBatch $batch): bool => $batch->jobs->count() === 3);
         Bus::assertDispatched(GenerateMusic::class);
+        Bus::assertDispatched(GenerateThumbnailArt::class);
     });
 
     it('fails only the audio when only the audio push is refused', function (): void {
@@ -240,7 +245,7 @@ describe('M1 — the queue refuses the jobs at «Produzir»', function (): void 
             ->and(t14dMusicLocked(t14dStep($video, PipelineStepName::Music)))->toBeTrue()
             ->and(app(AudioStepMarkers::class)->chainRunning((string) $video->getKey()))->toBeFalse()
             ->and(collect(UnavailableQueue::$pushed)->map(fn (mixed $job): string => is_object($job) ? $job::class : $job)->countBy()->all())
-            ->toEqual([GenerateMusic::class => 1, GenerateSceneImage::class => 3]);
+            ->toEqual([GenerateMusic::class => 1, GenerateSceneImage::class => 3, GenerateThumbnailArt::class => 1]);
     });
 
     it('rethrows an error raised inside the transaction, with nothing created', function (): void {
